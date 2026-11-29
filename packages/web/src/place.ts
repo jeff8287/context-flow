@@ -7,8 +7,13 @@
 import type { Session } from "../../core/src/model.ts";
 import type { Flow, Share } from "./state.ts";
 
-export const W = 172; // a tile
+export const W = 172; // a tile, of a session of one turn
 export const H = 76;
+/** A session's tile grows longer with its turns, slowly (by the logarithm of how many), so that a long session looks
+ *  long from far off without taking the map: its turns are laid out along it, left to right (flow.ts). */
+export const WMAX = 480;
+export const tileWidth = (turns: number) => Math.round(Math.min(WMAX, W + 34 * Math.log2(Math.max(1, turns))));
+export const widthOf = (session: Session) => tileWidth(session.counts.prompts);
 export const GX = 88; // between columns of tied sessions: room for the line and its label
 export const GY = 24;
 export const GAP = 14; // between sessions nothing ties
@@ -25,6 +30,7 @@ const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
 /** Where each session's tile goes, from the upper left corner on. room: how wide the picture may be before a row is begun. */
 export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number): Map<string, Spot> {
   const spots = new Map<string, Spot>();
+  const width = new Map(sessions.map((session) => [session.id, widthOf(session)]));
   const root = new Map(sessions.map((session) => [session.id, session.id]));
   const find = (id: string): string => { let at = id; while (root.get(at) !== at) at = root.get(at)!; return at; };
   for (const flow of flows) root.set(find(flow.from), find(flow.to));
@@ -39,9 +45,17 @@ export function layout(sessions: Session[], flows: Flow[], shares: Share[], room
   const alone = groups.filter((group) => group.length === 1).map((group) => group[0]).sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   let y = 0;
   const grid = (reach: number) => {
-    const per = Math.max(1, Math.floor((Math.max(room, reach) + GAP) / (W + GAP)));
-    alone.forEach((session, at) => spots.set(session.id, { x: (at % per) * (W + GAP), y: y + Math.floor(at / per) * (H + GAP) }));
-    if (alone.length) y += Math.ceil(alone.length / per) * (H + GAP) - GAP + 40;
+    // row after row, as many as there is room for (the tiles are not all as wide)
+    const limit = Math.max(room, reach);
+    let x = 0;
+    let line = 0;
+    for (const session of alone) {
+      const w = width.get(session.id)!;
+      if (x > 0 && x + w > limit) { x = 0; line += H + GAP; }
+      spots.set(session.id, { x, y: y + line });
+      x += w + GAP;
+    }
+    if (alone.length) y += line + H + 40;
   };
   // What is at work goes on top: the untied sessions first when one of them is running and no tied group has a running one.
   const aloneFirst = alone.some((session) => session.activity === "running") && !tied.some((group) => first(group) === 0);
@@ -105,23 +119,26 @@ export function layout(sessions: Session[], flows: Flow[], shares: Share[], room
     }
     const tallest = Math.max(...depths.map((at) => columns.get(at)!.length));
     const height = tallest * H + (tallest - 1) * GY;
-    const width = depths.length * W + (depths.length - 1) * GX;
+    // a column is as wide as its widest tile; the tiles of a column stand flush on its left
+    const columnWide = depths.map((at) => Math.max(...columns.get(at)!.map((id) => width.get(id)!)));
+    const columnAt = columnWide.map((_, place) => columnWide.slice(0, place).reduce((sum, w) => sum + w + GX, 0));
+    const span = columnWide.reduce((sum, w) => sum + w, 0) + (depths.length - 1) * GX;
     // under an earlier group of the row: the last stack may grow wider for it, the others may not (the next stands right beside them)
-    let stack = stacks.find((one, at) => one.used + 40 + height <= tall && (at === stacks.length - 1 ? one.x + Math.max(one.w, width) <= room : width <= one.w));
+    let stack = stacks.find((one, at) => one.used + 40 + height <= tall && (at === stacks.length - 1 ? one.x + Math.max(one.w, span) <= room : span <= one.w));
     let top = y;
     if (stack) {
       top = y + stack.used + 40;
       stack.used += 40 + height;
-      stack.w = Math.max(stack.w, width);
+      stack.w = Math.max(stack.w, span);
     } else {
-      if (across > 0 && across + width > room) { // no room beside the last group either: a new row
+      if (across > 0 && across + span > room) { // no room beside the last group either: a new row
         y += tall + 40;
         top = y;
         across = 0;
         tall = 0;
         stacks = [];
       }
-      stack = { x: across, w: width, used: height };
+      stack = { x: across, w: span, used: height };
       stacks.push(stack);
       tall = Math.max(tall, height);
     }
@@ -129,12 +146,12 @@ export function layout(sessions: Session[], flows: Flow[], shares: Share[], room
     depths.forEach((at, place) => {
       const column = columns.get(at)!;
       const own = column.length * H + (column.length - 1) * GY;
-      column.forEach((id, line) => spots.set(id, { x: from + place * (W + GX), y: top + (height - own) / 2 + line * (H + GY) }));
+      column.forEach((id, line) => spots.set(id, { x: from + columnAt[place], y: top + (height - own) / 2 + line * (H + GY) }));
     });
     across = Math.max(across, stack.x + stack.w + GG);
   }
   if (tied.length) y += tall + 40;
-  if (!aloneFirst) grid(spots.size ? Math.max(...[...spots.values()].map((spot) => spot.x)) + W : 0);
+  if (!aloneFirst) grid(spots.size ? Math.max(...[...spots].map(([id, spot]) => spot.x + width.get(id)!)) : 0);
   return spots;
 }
 
@@ -181,9 +198,10 @@ export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: 
       const local = laid?.get(id) ?? layout(zone.sessions, flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to)), shares.filter((share) => ids.has(share.a) && ids.has(share.b)), plan.each);
       const at = (session: string) => pins.get(session) ?? local.get(session)!;
       const all = [...ids].map(at);
+      const width = new Map(zone.sessions.map((session) => [session.id, widthOf(session)]));
       const left = Math.min(...all.map((spot) => spot.x));
       const top = Math.min(...all.map((spot) => spot.y));
-      const wide = Math.max(...all.map((spot) => spot.x)) + W - left;
+      const wide = Math.max(...[...ids].map((session) => at(session).x + width.get(session)!)) - left;
       const high = Math.max(...all.map((spot) => spot.y)) + H - top;
       // the zone's upper left corner stays where its row puts it: what was moved up or to the left of the rest pushes the rest
       const off = { x: x - left, y: y - top };

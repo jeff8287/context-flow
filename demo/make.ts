@@ -153,9 +153,16 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const reserve = join(api.root, "app", "reserve.py");
 
   // seat-api, Codex: the cause is found; a fork of that session fixes it
+  // It went on after the fork was made: it was asked how to reproduce the bug, and then to weigh the two ways of fixing it.
   codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
     at: now - 20 * HOUR, prompt: "같은 좌석이 두 번 예약되는 일이 가끔 있어. 원인부터 찾아줘. 아직 고치지는 마.",
     steps: [{ say: "`app/reserve.py`와 예약 테이블 정의를 읽어 보겠습니다." }, { say: CAUSE, last: true }],
+  }, {
+    at: now - 19 * HOUR - 30 * MINUTE, prompt: "재현하는 방법을 단계로 정리해줘.",
+    steps: [{ say: "1. 좌석 하나를 비워 둡니다.\n2. 같은 좌석·시간대로 `POST /reservations`를 두 번, 50ms 안에 보냅니다.\n3. `reservations`에 그 좌석의 행이 둘 생겼는지 봅니다.\n\n열 번 중 서너 번 중복됩니다.", last: true }],
+  }, {
+    at: now - 18 * HOUR, prompt: "행을 잠그는 방법과 유일 제약을 거는 방법을 비교해줘.",
+    steps: [{ say: "`SELECT … FOR UPDATE`는 기존 코드의 흐름을 그대로 두지만 예약마다 잠금을 잡아 느려지고, 잠금을 빠뜨린 다른 경로는 막지 못합니다. 유일 제약은 데이터베이스가 어느 경로든 막아 주고 빠르지만, 이미 들어 있는 중복을 먼저 정리해야 마이그레이션이 됩니다. 유일 제약을 권합니다.", last: true }],
   }]);
   codexThread(db, { id: S.fix.id, cwd: api.root, title: S.fix.title, at: now - 19 * HOUR, forkedFrom: S.cause.id }, [{
     at: now - 19 * HOUR, prompt: "유일 제약으로 막는 쪽으로 고쳐줘. 마이그레이션도 같이 만들어줘.",
@@ -188,6 +195,8 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   ] });
   // at work right now, and stopped until the person allows something: what the live files written by run.ts say
   claudeSession({ id: S.batch.id, cwd: api.root, title: S.batch.title }, [
+    { at: now - 50 * MINUTE, user: "결제되지 않은 채 남은 예약이 얼마나 쌓여 있는지 먼저 봐줘." },
+    { at: now - 47 * MINUTE, text: "결제되지 않은 예약이 312건이고, 그중 30분이 넘은 것이 287건입니다. 가장 오래된 것은 9일 전입니다.", bash: "python -m app.stats unpaid", end: true },
     { at: now - 18 * MINUTE, user: "30분 넘게 결제되지 않은 예약을 지우는 배치를 만들어줘. 먼저 지울 대상을 세는 것부터." },
     { at: now - 15 * MINUTE, text: "대상을 세는 쿼리부터 넣겠습니다.", edit: { path: join(api.root, "app", "cleanup.py"), lines: ["+def count_expired(db, now):", "+    return db.scalar(\"SELECT count(*) FROM reservations WHERE paid_at IS NULL AND created_at < ?\", now - HOLD)"] } },
     { at: now - 40_000, text: "대상을 세는 부분은 됐습니다. 이제 실제로 지우는 부분을 만들고 시험을 돌리는 중입니다.", bash: "pytest tests/test_cleanup.py -q" },

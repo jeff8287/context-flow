@@ -1,0 +1,86 @@
+// A session as its turns, along a tile that grows with them: tried with made-up items and sessions, without a page.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ItemHead, Session } from "../../core/src/model.ts";
+import { bandOf, CARD, FOLD, inWindow, ROW, stripOf, turnsBySession, turnsOf } from "../src/flow.ts";
+import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
+import type { Flow } from "../src/state.ts";
+
+const item = (sessionId: string, n: number, kind: ItemHead["kind"], at = n): ItemHead => ({ id: sessionId + ":" + n, sessionId, turnId: null, kind, at, size: 10, label: kind + " " + n });
+const session = (id: string, prompts = 1): Session => ({
+  id, client: "claude", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
+  activity: "idle", nowFile: null, recordPath: null, counts: { prompts, answers: prompts, changes: 0 },
+});
+const flow = (from: string, to: string): Flow => ({ from, to, links: [{ id: from + ">" + to, grade: "recorded", kind: "fork", from: { sessionId: from, at: 1 }, to: { sessionId: to, at: 1 } }], waiting: [], at: 1 });
+
+test("a turn is a request and what came after it; what came before any request is a turn of its own", () => {
+  const turns = turnsOf([item("s", 0, "answer"), item("s", 1, "prompt"), item("s", 2, "answer"), item("s", 3, "change"), item("s", 4, "change"), item("s", 5, "prompt"), item("s", 6, "prompt"), item("s", 7, "answer")]);
+  assert.deepEqual(turns.map((turn) => [turn.n, turn.id, turn.items.length, turn.answers, turn.changes]), [[0, "s:0", 1, 1, 0], [1, "s:1", 4, 1, 2], [2, "s:5", 1, 0, 0], [3, "s:6", 2, 1, 0]]);
+  assert.equal(turns[0].prompt, null);
+  assert.equal(turns[2].prompt?.id, "s:5"); // a request with nothing after it yet (the turn under way)
+  assert.deepEqual(turnsOf([]), []);
+  // the items of many sessions, as the snapshot has them: each session's in its own order
+  const by = turnsBySession([item("a", 0, "prompt"), item("b", 0, "prompt"), item("a", 1, "answer"), item("a", 2, "prompt"), item("b", 1, "answer")]);
+  assert.deepEqual([...by].map(([id, turns]) => [id, turns.map((turn) => turn.id)]), [["a", ["a:0", "a:2"]], ["b", ["b:0"]]]);
+});
+
+test("a tile grows with its session's turns, slowly, and never past its longest", () => {
+  assert.equal(tileWidth(0), W);
+  assert.equal(tileWidth(1), W);
+  const steps = [2, 4, 8, 16, 32, 64].map(tileWidth);
+  assert.ok(steps.every((w, at) => at === 0 || w > steps[at - 1]), "longer with more turns");
+  assert.ok(steps[1] - steps[0] === steps[2] - steps[1], "each doubling adds the same");
+  assert.ok(tileWidth(2) - W < 40, "slowly");
+  assert.equal(tileWidth(100_000), WMAX);
+  assert.equal(widthOf(session("x", 8)), tileWidth(8));
+});
+
+test("tiles that are not all as wide still stand apart: a column is as wide as its widest tile", () => {
+  const sessions = [session("a", 40), session("b", 1), session("c", 1), session("d", 300), session("e", 3), session("f", 1)];
+  const spots = layout(sessions, [flow("a", "b"), flow("a", "c")], [], 2000);
+  const box = (id: string) => ({ x: spots.get(id)!.x, y: spots.get(id)!.y, r: spots.get(id)!.x + widthOf(sessions.find((one) => one.id === id)!), b: spots.get(id)!.y + H });
+  const ids = sessions.map((one) => one.id);
+  for (const one of ids) for (const other of ids) {
+    if (one === other) continue;
+    const [p, q] = [box(one), box(other)];
+    assert.ok(p.r <= q.x || q.r <= p.x || p.b <= q.y || q.b <= p.y, one + " and " + other + " overlap");
+  }
+  // b and c stand one column on from a, past a's whole width and the room for the line between
+  assert.equal(spots.get("b")!.x, tileWidth(40) + GX);
+  assert.equal(spots.get("c")!.x, spots.get("b")!.x);
+  // what nothing ties goes row after row, each as wide as its tile
+  assert.equal(spots.get("e")!.x - spots.get("d")!.x, tileWidth(300) + 14);
+  // a project's frame holds its widest tile
+  const placed = placeZones([{ id: "p", sessions }], [flow("a", "b"), flow("a", "c")], [], { each: 2000, rows: [["p"]] });
+  const frame = placed.frames.get("p")!;
+  for (const id of ids) assert.ok(box(id).r + placed.shift.get("p")!.x <= frame.x + frame.w, id + " sticks out of its frame");
+});
+
+test("a tile shows ticks from far off, cards close up, and folds the oldest turns that do not fit", () => {
+  assert.deepEqual(stripOf(12, 150, 3), { look: "ticks", per: 1 }); // no room in height for cards
+  assert.deepEqual(stripOf(200, 150, 3), { look: "ticks", per: 6 }); // a tick for every few turns where each would be too thin
+  assert.deepEqual(stripOf(5, CARD * 1.5, 80), { look: "ticks", per: 1 }); // not wide enough for two cards
+  assert.deepEqual(stripOf(5, CARD * 5, ROW), { look: "cards", from: 0 }); // all fit
+  const some = stripOf(40, CARD * 6, 60);
+  assert.equal(some.look, "cards");
+  if (some.look === "cards") {
+    assert.equal(40 - some.from, Math.floor((CARD * 6 - FOLD) / CARD)); // the newest that fit beside the folded ones
+    assert.ok(some.from > 0);
+  }
+  // zoomed further in, fewer are folded, and in the end none
+  const room = (k: number) => bandOf(400, H, k);
+  const folded = [1, 2, 4, 8, 16, 32].map((k) => { const band = room(k); const strip = stripOf(60, band.w * k, band.h * k); return strip.look === "cards" ? strip.from : 60; });
+  assert.ok(folded.every((n, at) => at === 0 || n <= folded[at - 1]), "fewer folded the further in: " + folded);
+  assert.equal(folded.at(-1), 0);
+  assert.equal(folded[0], 60, "from the fitted map only ticks");
+  // the room for the turns grows as the map is zoomed in, and is none at all from far off
+  assert.equal(room(0.5).h, 0);
+  assert.ok(room(1.4).h * 1.4 >= ROW);
+});
+
+test("of hundreds of cards only those in the window, and a few beside it, are made", () => {
+  assert.deepEqual(inWindow(100, 0, 10_000, 1000), [0, 14]); // a hundred pixels each, the window the first ten of them
+  assert.deepEqual(inWindow(100, -5000, 5000, 1000), [46, 64]);
+  assert.deepEqual(inWindow(100, 2000, 12_000, 1000), [0, 0]); // all of it beyond the window
+  assert.deepEqual(inWindow(0, 0, 100, 1000), [0, 0]);
+});

@@ -11,9 +11,10 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session } from "../../core/src/model.ts";
-import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
+import { bandOf, FOLD, inWindow, stripOf, turnsBySession, type Turn } from "./flow.ts";
+import { GX, GY, H, W, layout, placeZones, planZones, widthOf, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
+import { act, ago, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
  *  With one project on the map it is a place on the map. With several, a place within the tile's own project's part
@@ -42,8 +43,12 @@ function inView(): boolean {
 let moving: string | null = null;
 let movedAt = 0;
 const SNAP = 11; // half the board's dot grid
-/** Where each tile now on the map stands, as last drawn. */
+/** Where each tile now on the map stands, as last drawn, and how wide it is (it grows with the session's turns). */
 let placed = new Map<string, Spot>();
+let widths = new Map<string, number>();
+const wideOf = (id: string) => widths.get(id) ?? W;
+/** Each session's turns, as last drawn. */
+let turnsBy = new Map<string, Turn[]>();
 
 /** A tile let go on top of another is moved to the nearest place where it lies on none. */
 function settle(id: string) {
@@ -51,8 +56,9 @@ function settle(id: string) {
   if (!spot) return;
   // (with several projects on the map: among the tiles of its own project, by their places within that project's part)
   const off = shiftOf(id);
-  const others = [...placed].filter(([other]) => other !== id && zoneOf.get(other) === zoneOf.get(id)).map(([, at]) => ({ x: at.x - off.x, y: at.y - off.y }));
-  const hits = (x: number, y: number) => others.some((at) => x < at.x + W + 10 && at.x < x + W + 10 && y < at.y + H + 10 && at.y < y + H + 10);
+  const others = [...placed].filter(([other]) => other !== id && zoneOf.get(other) === zoneOf.get(id)).map(([other, at]) => ({ x: at.x - off.x, y: at.y - off.y, w: wideOf(other) }));
+  const mine = wideOf(id);
+  const hits = (x: number, y: number) => others.some((at) => x < at.x + at.w + 10 && at.x < x + mine + 10 && y < at.y + H + 10 && at.y < y + H + 10);
   if (!hits(spot.x, spot.y)) return;
   let best: Spot | null = null;
   let least = Infinity;
@@ -198,13 +204,15 @@ const NEAR = 1.35;
 const MORE = 64;
 const levelOf = (k: number) => (k < FAR ? "far" : k < NEAR ? "mid" : "near");
 
-/** One step in or out: to the middle of the next level, about the middle of the window. */
+/** How far in the map can be zoomed: far enough to read one turn of a long session. */
+const DEEPEST = 32;
+/** One step in or out: to the middle of the next level, about the middle of the window. Past the levels, twice as far each step. */
 export function stepZoom(dir: 1 | -1) {
   if (!zoom) return;
   const host = el<HTMLElement>("map");
   const k = d3.zoomTransform(host).k;
-  const stops = [0.55, 1, 1.6];
-  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? 2 : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
+  const stops = [0.55, 1, 1.6, 3, 6, 12, 24];
+  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? DEEPEST : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
   d3.select(host).transition().duration(240).call(zoom.scaleTo, next);
 }
 
@@ -219,10 +227,11 @@ export function drawMap() {
   hidePeek();
   svg.selectAll("*").remove();
   if (!zoom) {
-    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 2]).on("zoom", (event) => {
+    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, DEEPEST]).on("zoom", (event) => {
       hidePeek();
       world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
+      laterFlows(); // each tile shows as much of its turns as it now has room for
       const level = levelOf(event.transform.k);
       if (world.dataset.level === level) return;
       const first = !world.dataset.level;
@@ -269,11 +278,13 @@ export function drawMap() {
     shifts = new Map();
   }
   placed = spots;
+  widths = new Map(sessions.map((session) => [session.id, widthOf(session)]));
+  turnsBy = turnsBySession(state.snap!.items);
   el<HTMLElement>("tidy").hidden = ![...pins.keys()].some((id) => ids.has(id));
   // Fit the whole picture in the window; it is set again only when the sessions shown, what ties them, or the window
   // changed, so that a refresh does not undo where the user moved to. (Worked out before the lines are drawn: how
   // wide a label is on the map goes by the zoom.)
-  const all = [...spots.values()].map((spot): Frame => ({ x: spot.x, y: spot.y, w: W, h: H })); // a tile may have been dragged up or to the left of where the layout begins
+  const all = [...spots].map(([id, spot]): Frame => ({ x: spot.x, y: spot.y, w: wideOf(id), h: H })); // a tile may have been dragged up or to the left of where the layout begins
   const bounds = zones ? [...frames.values()].map((frame): Frame => ({ x: frame.x - 4, y: frame.y - 10, w: frame.w + 8, h: frame.h + 14 })) : all; // the frames of the projects, and their names, are part of the picture
   const left = Math.min(...bounds.map((one) => one.x));
   const top = Math.min(...bounds.map((one) => one.y));
@@ -287,7 +298,7 @@ export function drawMap() {
   const level = levelOf(scale);
   const zoomed = Math.max(FAR, scale); // labels are not shown below FAR
   const name = (id: string) => state.sessions.get(id)?.title ?? "";
-  const at = (id: string) => { const spot = spots.get(id)!; return { x: spot.x, y: spot.y, r: spot.x + W, b: spot.y + H, cx: spot.x + W / 2, cy: spot.y + H / 2 }; };
+  const at = (id: string) => { const spot = spots.get(id)!; const w = wideOf(id); return { x: spot.x, y: spot.y, r: spot.x + w, b: spot.y + H, cx: spot.x + w / 2, cy: spot.y + H / 2 }; };
   const short = (text: string, room: number) => { const one = text.replace(/\s+/g, " ").trim(); return one.length > room ? one.slice(0, room - 1) + "…" : one; };
   /** more: what a label says besides, close up (the pieces that went along a line, the files two sessions both changed).
    *  brief: there is no room for the label where it belongs, and it has come down to this mark (a number, or nothing
@@ -600,6 +611,7 @@ export function drawMap() {
     tile.dataset.id = session.id;
     tile.style.left = spot.x + "px";
     tile.style.top = spot.y + "px";
+    tile.style.width = wideOf(session.id) + "px";
     tile.style.setProperty("--c", colorOf(session.id));
     tile.append(h("span", "tile-title", session.title));
     const ask = asked.get(session.id);
@@ -652,6 +664,7 @@ export function drawMap() {
     client.setAttribute("aria-label", CLIENT[session.client]);
     meta.append(client);
     tile.append(meta);
+    tile.append(h("span", "tile-flow")); // its turns: drawn by drawFlows, as much of them as the tile has room for
     if (moving === session.id) tile.classList.add("moving");
     tile.onpointerdown = (event) => grab(event, session.id, spot);
     tile.onclick = () => { if (Date.now() - movedAt < 350) return; hidePeek(); act.openChat(session.id); };
@@ -666,6 +679,88 @@ export function drawMap() {
   }
   markTrace();
   if (moving) focusMap(moving); // the tile under the hand, and its lines, stay lit while everything is drawn again
+  drawFlows();
+}
+
+let flowing = 0;
+function laterFlows() {
+  cancelAnimationFrame(flowing);
+  flowing = requestAnimationFrame(drawFlows);
+}
+
+/** Zoom in on one session until its tile spans the window, about its middle. */
+function zoomInto(id: string) {
+  const spot = placed.get(id);
+  if (!zoom || !spot) return;
+  const host = el<HTMLElement>("map");
+  const box = host.getBoundingClientRect();
+  const w = wideOf(id);
+  const k = Math.min(DEEPEST, Math.max(d3.zoomTransform(host).k * 1.5, (box.width - 60) / w));
+  const to = d3.zoomIdentity.translate(box.width / 2 - (spot.x + w / 2) * k, box.height / 2 - (spot.y + H / 2) * k).scale(k);
+  d3.select(host).transition().duration(320).call(zoom.transform, to);
+}
+
+/** Each tile in the window shows its turns, as many as it has room for on the screen: ticks along its foot from far
+ *  off, cards with what was asked close up. A tile outside the window keeps what it last showed. */
+function drawFlows() {
+  const host = el<HTMLElement>("map");
+  const view = d3.zoomTransform(host);
+  const room = host.getBoundingClientRect();
+  el<HTMLElement>("world").querySelectorAll<HTMLElement>(".tile").forEach((tile) => {
+    const id = tile.dataset.id!;
+    const spot = placed.get(id);
+    const box = tile.querySelector<HTMLElement>(".tile-flow");
+    const session = state.sessions.get(id);
+    if (!spot || !box || !session) return;
+    const w = wideOf(id);
+    const left = view.applyX(spot.x);
+    if (left + w * view.k < 0 || left > room.width || view.applyY(spot.y + H) < 0 || view.applyY(spot.y) > room.height) return;
+    const turns = turnsBy.get(id) ?? [];
+    const band = bandOf(w, H, view.k);
+    const strip = stripOf(turns.length, band.w * view.k, band.h * view.k);
+    const live = session.activity === "running" ? (session.needs ? "needs" : "live") : "";
+    if (strip.look === "ticks") {
+      const sig = "t" + strip.per + "/" + turns.length + "/" + live;
+      if (box.dataset.sig === sig) return;
+      box.dataset.sig = sig;
+      tile.classList.remove("flowing");
+      box.className = "tile-flow ticks";
+      box.textContent = "";
+      for (let at = 0; at < turns.length; at += strip.per) box.append(h("i", "tick" + (live && at + strip.per >= turns.length ? " " + live : "")));
+      return;
+    }
+    // Cards. With hundreds of turns only those in the window are made; the rest of the row is room kept for them.
+    const shown = turns.length - strip.from;
+    const x0 = left + (band.x * view.k) + (strip.from ? FOLD : 0);
+    const x1 = left + (band.x + band.w) * view.k;
+    const [lo, hi] = shown > 24 ? inWindow(shown, x0, x1, room.width) : [0, shown];
+    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live;
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    tile.classList.add("flowing");
+    box.className = "tile-flow cards";
+    box.textContent = "";
+    if (strip.from) {
+      const fold = h("span", "turn-fold", "턴 " + strip.from + "개");
+      fold.title = "앞의 턴 " + strip.from + "개가 접혀 있습니다. 더 확대하면 펴집니다. 누르면 이 세션을 창에 맞게 키웁니다";
+      fold.onclick = (event) => { event.stopPropagation(); zoomInto(id); };
+      box.append(fold);
+    }
+    const row = h("span", "turn-row");
+    for (let at = lo; at < hi; at += 1) {
+      const turn = turns[strip.from + at];
+      const last = strip.from + at === turns.length - 1;
+      const card = h("span", "turn" + (last && live ? " " + live : ""));
+      card.style.left = (at / shown) * 100 + "%";
+      card.style.width = "calc(" + 100 / shown + "% - 4px / var(--k))";
+      const asked = turn.prompt?.label ?? "앞선 대화";
+      card.append(h("b", "", turn.n ? String(turn.n) : "·"), h("span", "", asked));
+      card.title = (turn.n ? "턴 " + turn.n : "첫 요청 앞") + " · " + clock(turn.at) + (turn.answers ? " · 답 " + turn.answers : "") + (turn.changes ? " · 변경 " + turn.changes : "") + "\n" + asked;
+      card.onclick = (event) => { event.stopPropagation(); hidePeek(); act.openChat(id, turn.id); };
+      row.append(card);
+    }
+    box.append(row);
+  });
 }
 
 /** A press on a tile that may turn into moving it: it does once the pointer has gone a little way. The tile follows

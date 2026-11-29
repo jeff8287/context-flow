@@ -32,6 +32,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 새 세션 창에서 모델을 권한과 떼어 고릅니다. 권한은 어느 세션처럼 할지 고르고, 모델은 그 클라이언트가 내주는 모델 가운데서 따로 고릅니다 | 새 세션 창의 '모델'과 '권한' | [USAGE.md](USAGE.md) 3절 | [#56](https://github.com/jeff8287/context-flow/pull/56) |
 | 첫 세션 창에서 모델을 고릅니다. 그 클라이언트가 내주는 모델이 목록에 나오고, 고르지 않으면 기본 모델입니다 | 첫 세션 창의 '모델' | [USAGE.md](USAGE.md) 1절 | [#52](https://github.com/jeff8287/context-flow/pull/52) |
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
+| 지도를 확대하면 세션이 턴의 카드 열로 펼쳐집니다. 멀리서는 타일 아래에 턴 눈금이 보이고, 턴이 많은 세션은 타일이 조금 더 깁니다. 카드를 누르면 대화가 그 턴으로 갑니다. 다 들어가지 않는 앞의 턴은 '턴 N개'로 접혔다가 더 확대하면 펴집니다 | 지도의 휠, − 와 + | [USAGE.md](USAGE.md) 2절, [DEMO.md](DEMO.md) 11절 | [#61](https://github.com/jeff8287/context-flow/pull/61) |
 
 ## 기록을 읽는 법이 바뀐 것
 
