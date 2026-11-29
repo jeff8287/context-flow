@@ -633,3 +633,39 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .composer-foot select:hover { border-color: var(--edge-strong); }
 .composer-foot select.set { border-color: var(--ink); color: var(--ink); font-weight: 600; }
 #chat.dropping .composer { outline: 2px dashed var(--ink); outline-offset: 3px; }
+
+/* ---------- a session's turns, along its tile (flow.ts; map.ts draws them, as many as there is room for) ---------- */
+/* close up, the tile's own padding, edge and corners keep their size on the screen too, so that the room inside it grows */
+.tile { padding: min(10px, calc(10px / var(--k))) min(11px, calc(11px / var(--k))) min(9px, calc(9px / var(--k))) min(15px, calc(15px / var(--k)));
+  border-width: min(1.5px, calc(1.5px / var(--k))); border-radius: min(14px, calc(14px / var(--k))); box-shadow: var(--lift), inset min(4px, calc(4px / var(--k))) 0 0 var(--c); }
+/* and so do the lines: they do not swell as the map is zoomed far in */
+.pipe { stroke-width: min(max(4px, calc(2.6px / var(--k))), calc(6px / var(--k))); }
+.link.found .pipe { stroke-width: min(max(3.2px, calc(2.3px / var(--k))), calc(5px / var(--k))); }
+.link.wait .pipe { stroke-width: min(max(3px, calc(2.3px / var(--k))), calc(5px / var(--k))); }
+.tieline { stroke-width: min(max(1.8px, calc(1.5px / var(--k))), calc(3px / var(--k))); }
+.beads { stroke-width: min(1.8px, calc(3px / var(--k))); }
+.tile-flow { position: absolute; left: min(15px, calc(15px / var(--k))); right: min(11px, calc(11px / var(--k))); pointer-events: none; }
+/* from far off: a tick for each turn (or for a few) along the tile's foot */
+.tile-flow.ticks { bottom: max(2px, min(3px, calc(3px / var(--k)))); height: max(2px, min(3px, calc(2.5px / var(--k)))); display: flex; gap: max(.6px, min(1.2px, calc(1.2px / var(--k)))); }
+.tick { flex: 1; min-width: 0; border-radius: 1px; background: currentColor; opacity: .22; }
+.tick.live { opacity: .95; animation: beat 1.4s ease-in-out infinite; }
+.tick.needs { opacity: 1; }
+.tile.running .tick { opacity: .45; }
+.tile.running .tick.live, .tile.running .tick.needs { opacity: 1; background: #fff; }
+/* close up: a card for each turn, with what was asked, on the session's line; the oldest are folded when they do not all fit */
+#world .tile.flowing .tile-ask { display: none; }
+.tile-flow.cards { top: calc(min(10px, calc(10px / var(--k))) + 36px / var(--k)); bottom: calc(min(9px, calc(9px / var(--k))) + 18px / var(--k)); display: flex; gap: calc(4px / var(--k)); pointer-events: auto; }
+.turn-row { position: relative; flex: 1; min-width: 0; }
+.turn-row::before { content: ""; position: absolute; left: 0; right: 0; top: calc(min(calc(46px / var(--k)), 100%) / 2); height: calc(1.5px / var(--k)); background: var(--c); opacity: .45; }
+.turn, .turn-fold { box-sizing: border-box; height: min(100%, calc(46px / var(--k))); padding: calc(4px / var(--k)) calc(6px / var(--k)); border: calc(1px / var(--k)) solid color-mix(in srgb, var(--c) 40%, transparent);
+  border-radius: calc(7px / var(--k)); background: color-mix(in srgb, var(--c) 8%, var(--surface)); color: var(--ink); font-size: calc(10.5px / var(--k)); line-height: 1.3; cursor: pointer; }
+.turn { position: absolute; top: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.turn b { margin-right: calc(4px / var(--k)); color: var(--c); font-weight: 700; }
+.turn:hover, .turn-fold:hover { border-color: var(--c); }
+.turn.live { border-color: var(--c); box-shadow: 0 0 0 calc(2px / var(--k)) color-mix(in srgb, var(--c) 35%, transparent); }
+.turn.needs { border-color: var(--c); border-width: calc(2px / var(--k)); }
+.turn-fold { flex: none; width: calc(62px / var(--k)); display: flex; align-items: center; justify-content: center; border-style: dashed; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.tile.running .turn, .tile.running .turn-fold { background: color-mix(in srgb, var(--c) 84%, #fff); border-color: rgba(255, 255, 255, .45); color: #fff; }
+.tile.running .turn b { color: #fff; }
+.tile.running .turn-row::before { background: #fff; }
+.tile.running .turn.live, .tile.running .turn.needs { background: color-mix(in srgb, var(--c) 68%, #fff); border-color: #fff; }
