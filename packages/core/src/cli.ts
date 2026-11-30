@@ -62,7 +62,7 @@ if (command === "scan") {
     console.error(chosen.length ? "어디에 쓸지 --out FILE.html 또는 FILE.json 으로 알려 주세요" : "프로젝트를 찾지 못했습니다: " + wanted);
     process.exit(1);
   }
-  const { snapshot, bodies } = await buildSnapshot(chosen.length === 1 ? chosen[0] : chosen, assigned);
+  const { snapshot, bodies, steps } = await buildSnapshot(chosen.length === 1 ? chosen[0] : chosen, assigned);
   // a session can be named by the beginning of its id
   const named = (flag("--sessions") ?? "").split(",").filter(Boolean);
   const ids = named.map((name) => snapshot.sessions.filter((session) => session.id.startsWith(name)));
@@ -71,7 +71,7 @@ if (command === "scan") {
     console.error("세션을 하나로 정하지 못했습니다: " + unclear.join(", "));
     process.exit(1);
   }
-  const whole = makeBundle(snapshot, bodies, { sessions: named.length ? ids.map((found) => found[0].id) : undefined });
+  const whole = makeBundle(snapshot, bodies, { sessions: named.length ? ids.map((found) => found[0].id) : undefined }, steps);
   const masked = rest.includes("--mask") || flag("--mask-words") ? maskBundle(whole, [...(rest.includes("--mask") ? [basename(HOME), userInfo().username] : []), ...(flag("--mask-words") ?? "").split(",")]) : null;
   const bundle = masked?.bundle ?? whole;
   const here = dirname(fileURLToPath(import.meta.url));

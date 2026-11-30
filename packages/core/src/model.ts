@@ -66,6 +66,26 @@ export interface Item {
   images?: number;
 }
 
+/** What an agent did in a turn besides speaking: a tool it called. Kept beside the items, not among them: an item is
+ *  known by its number, and pieces that were sent name items by it. */
+export type StepKind = "read" | "search" | "command" | "edit" | "web" | "agent" | "other";
+export interface Step {
+  /** <session id>~<number>. */
+  id: string;
+  sessionId: string;
+  turnId: string | null;
+  /** The item it came after in the session's talk: the request of its turn, or what the agent said before it. Null before anything was said. */
+  after: string | null;
+  at: number;
+  kind: StepKind;
+  /** The tool's own name, as the client calls it. */
+  tool: string;
+  /** What it was called on, in a line: the file read, the command, the words looked for, the work given to a subagent. */
+  label: string;
+  /** The tool said it went wrong. */
+  failed?: boolean;
+}
+
 /** An item without its text, for drawing. */
 export type ItemHead = Omit<Item, "text" | "added"> & { size: number; label: string };
 

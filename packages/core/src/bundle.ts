@@ -2,8 +2,8 @@
 // ties them, in one file. It is what an experiment hands every participant: the same record, read the same way on
 // any machine, with none of the clients' own records at hand. A bundle is only ever read: nothing is sent from it.
 // Nothing of Node in here: the screen opens a bundle by itself, with no server.
-import type { Item, Link, Session, Snapshot } from "./model.ts";
-import { findIn, talkOf } from "./read.ts";
+import type { Item, Link, Session, Snapshot, Step } from "./model.ts";
+import { findIn, stepsOf, talkOf } from "./read.ts";
 import { tracePiece } from "./trace.ts";
 
 export interface Bundle {
@@ -13,6 +13,8 @@ export interface Bundle {
   snapshot: Snapshot;
   /** Every item of the sessions in it, with its text. */
   items: Item[];
+  /** The tools those sessions called. Bundles made before steps were read have none. */
+  steps?: Step[];
   /** How the screen stands when the bundle is opened, so that everyone starts from the same view.
    *  on: the sessions on the map; none named means the screen's own choice (which the frozen record settles too).
    *  spots: the tiles the person had put somewhere by hand, each with its place on the map. */
@@ -35,7 +37,7 @@ export interface BundleOptions {
 
 const hangs = (session: Session) => session.origin === "subagent" || session.origin === "side";
 
-export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, options: BundleOptions = {}): Bundle {
+export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, options: BundleOptions = {}, steps: Map<string, Step[]> = new Map()): Bundle {
   const all = new Map(snapshot.sessions.map((session) => [session.id, session]));
   const picked = options.sessions?.filter((id) => all.has(id));
   const chosen = new Set(picked ?? all.keys());
@@ -87,6 +89,7 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
       notes,
     },
     items: [...bodies.values()].filter((item) => chosen.has(item.sessionId)),
+    steps: [...chosen].flatMap((id) => steps.get(id) ?? []),
     view: { on, theme: options.theme === "dark" ? "dark" : "light", ...(spots.length ? { spots } : {}) },
   };
 }
@@ -112,9 +115,10 @@ export function maskBundle(bundle: Bundle, words: string[]): { bundle: Bundle; c
   };
   const snapshot = walk({ ...bundle.snapshot, notes: [] }, false) as Bundle["snapshot"];
   const items = walk(bundle.items, false) as Item[];
+  const steps = bundle.steps ? (walk(bundle.steps, false) as Step[]) : undefined;
   if (!covered) return { bundle, covered };
   snapshot.notes = [...bundle.snapshot.notes, "낱말 " + wanted.length + "개(사용자 이름 등)를 " + covered + "곳에서 같은 글자 수의 ‘•’로 가렸습니다. 글자의 자리는 그대로여서 연결이 가리키는 구간은 바뀌지 않았습니다."];
-  return { bundle: { ...bundle, snapshot, items }, covered };
+  return { bundle: { ...bundle, snapshot, items, ...(steps ? { steps } : {}) }, covered };
 }
 
 /** Take what was read from a file for a bundle, or say why it is not one. */
@@ -161,6 +165,8 @@ export function answer(bundle: Bundle, path: string): unknown {
       return { items: talkOf(bundle.items, param("session")) };
     case "/api/find":
       return { hits: findIn(bundle.items, param("q")) };
+    case "/api/steps":
+      return { steps: stepsOf(bundle.steps ?? [], param("session")) };
     case "/api/trace": {
       const item = bodies.get(param("item"));
       if (!item) throw new Error("그런 조각이 없습니다");

@@ -33,7 +33,7 @@ const TESTED = "재현 테스트 `test_double_booking`을 추가했습니다.\n\
 
 // ---------- writers for the two clients' formats ----------
 
-interface Step { say?: string; change?: { path: string; diff: string }; last?: boolean }
+interface Step { say?: string; change?: { path: string; diff: string }; run?: string; failed?: boolean; last?: boolean }
 interface Turn { at: number; prompt: string; steps: Step[] }
 
 /** A Codex thread: its row in the list of threads and its rollout file.
@@ -58,6 +58,7 @@ function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title:
       at += 40_000;
       if (step.say) text += item({ type: "AgentMessage", phase: step.last ? "final_answer" : "commentary", content: [{ type: "Text", text: step.say }] });
       if (step.change) text += item({ type: "FileChange", status: "completed", changes: { [step.change.path]: { type: "update", unified_diff: step.change.diff } } });
+      if (step.run) text += item({ type: "CommandExecution", command: ["bash", "-lc", step.run], status: "completed", exit_code: step.failed ? 1 : 0 });
     }
     at += 5_000;
     last = at;
@@ -161,7 +162,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   // It went on after the fork was made: it was asked how to reproduce the bug, and then to weigh the two ways of fixing it.
   const causeEnds = codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
     at: now - 20 * HOUR, prompt: "같은 좌석이 두 번 예약되는 일이 가끔 있어. 원인부터 찾아줘. 아직 고치지는 마.",
-    steps: [{ say: "`app/reserve.py`와 예약 테이블 정의를 읽어 보겠습니다." }, { say: CAUSE, last: true }],
+    steps: [{ say: "`app/reserve.py`와 예약 테이블 정의를 읽어 보겠습니다." }, { run: "rg -n 'def reserve' app" }, { run: "sed -n 1,60p app/reserve.py" }, { run: "python scripts/race.py --seat 7 --times 10", failed: true }, { say: CAUSE, last: true }],
   }, {
     at: now - 19 * HOUR - 30 * MINUTE, prompt: "재현하는 방법을 단계로 정리해줘.",
     steps: [{ say: "1. 좌석 하나를 비워 둡니다.\n2. 같은 좌석·시간대로 `POST /reservations`를 두 번, 50ms 안에 보냅니다.\n3. `reservations`에 그 좌석의 행이 둘 생겼는지 봅니다.\n\n열 번 중 서너 번 중복됩니다.", last: true }],
@@ -175,6 +176,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     steps: [
       { change: { path: reserve, diff: "@@ -12,9 +12,10 @@ def reserve(seat_id, slot, user_id):\n-    seat = db.get_seat(seat_id, slot)\n-    if seat.status != 'free':\n-        return Taken()\n-    db.insert_reservation(seat_id, slot, user_id)\n+    try:\n+        db.insert_reservation(seat_id, slot, user_id)\n+    except UniqueViolation:\n+        return Taken(code='SEAT_TAKEN')\n     return Reserved()" } },
       { change: { path: join(api.root, "migrations", "0007_unique_seat_slot.sql"), diff: "@@ -0,0 +1,2 @@\n+ALTER TABLE reservations\n+  ADD CONSTRAINT uq_seat_slot UNIQUE (seat_id, slot);" } },
+      { run: "pytest -q tests/test_reserve.py" },
       { say: FIXED, last: true },
     ],
   }]);
