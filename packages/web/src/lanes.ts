@@ -63,20 +63,28 @@ export function drawLanes() {
     const y = Y.get(session.id)!;
     const color = colorOf(session.id);
     const mine = heads.filter((item) => item.sessionId === session.id).sort((a, b) => a.at - b.at);
-    const lane = svg.append("g").attr("class", "lane " + session.activity).attr("data-id", session.id).style("--c", color)
-      .on("pointerenter", () => act.hover(session.id)).on("pointerleave", () => act.hover(null));
+    // A lane answers a press as the session's tile does: its talk opens in the pane. The session whose talk is open is marked, as its tile is.
+    const open = (owner(state.open ?? "")?.id ?? state.open) === session.id;
+    const lane = svg.append("g").attr("class", "lane " + session.activity + (open ? " open" : "")).attr("data-id", session.id).style("--c", color)
+      .on("pointerenter", () => act.hover(session.id)).on("pointerleave", () => act.hover(null))
+      .on("click", () => act.openChat(session.id));
     lane.append("rect").attr("class", "lane-hit").attr("x", 4).attr("y", y - PITCH / 2 + 1).attr("width", width - 8).attr("height", PITCH - 2).attr("rx", 7);
     lane.append("rect").attr("class", "lane-sw").attr("x", 12).attr("y", y - 5.5).attr("width", 11).attr("height", 11).attr("rx", session.client === "codex" ? 5.5 : 3);
-    lane.append("text").attr("class", "lane-title").attr("x", 31).attr("y", y + 4).text(fit(session.title, 12.5, left - 42)).on("click", () => act.openChat(session.id)).append("title").text(session.title);
+    lane.append("text").attr("class", "lane-title").attr("x", 31).attr("y", y + 4).text(fit(session.title, 12.5, left - 42)).append("title").text(session.title);
     if (!mine.length) continue;
     lane.append("path").attr("class", "lane-line").attr("d", "M" + X(mine[0].at) + " " + y + " H" + X(mine[mine.length - 1].at));
-    const bars: { a: number; b: number }[] = [];
+    const bars: { a: number; b: number; first: string }[] = [];
     for (const item of mine) {
       const last = bars[bars.length - 1];
       if (last && item.at - last.b <= 8 * MINUTE) last.b = item.at;
-      else bars.push({ a: item.at, b: item.at });
+      else bars.push({ a: item.at, b: item.at, first: item.id });
     }
-    for (const bar of bars) lane.append("rect").attr("class", "lane-work").attr("x", X(bar.a)).attr("y", y - 3).attr("width", Math.max(3, X(bar.b) - X(bar.a))).attr("height", 6).attr("rx", 3);
+    // a stretch of work opens the talk where it began, as a turn's card does on the map
+    for (const bar of bars) {
+      lane.append("rect").attr("class", "lane-work").attr("x", X(bar.a)).attr("y", y - 3).attr("width", Math.max(3, X(bar.b) - X(bar.a))).attr("height", 6).attr("rx", 3)
+        .on("click", (event: MouseEvent) => { event.stopPropagation(); act.openChat(session.id, bar.first); })
+        .append("title").text(clock(bar.a) + (bar.b - bar.a >= MINUTE ? "–" + clock(bar.b) : "") + " · 누르면 이 구간이 시작된 자리로 대화가 열립니다");
+    }
     let lastChange = -100;
     for (const item of mine) {
       const at = X(item.at);
@@ -87,7 +95,7 @@ export function drawLanes() {
         mark = lane.append("rect").attr("x", at - 2.5).attr("y", y - 13).attr("width", 5).attr("height", 5);
         lastChange = at;
       }
-      mark?.attr("class", "lane-mark " + item.kind).on("click", () => act.openChat(session.id, item.id)).append("title").text(KIND[item.kind] + " · " + clock(item.at) + " · " + item.label);
+      mark?.attr("class", "lane-mark " + item.kind).on("click", (event: MouseEvent) => { event.stopPropagation(); act.openChat(session.id, item.id); }).append("title").text(KIND[item.kind] + " · " + clock(item.at) + " · " + item.label);
     }
   }
   // context that moved, drawn where it arrived in time
@@ -100,9 +108,12 @@ export function drawLanes() {
     if (to === undefined || from === undefined) continue;
     const at = X(link.to.at);
     const down = to > from ? 1 : -1;
-    const group = svg.append("g").attr("class", "lane-flow").style("--c", colorOf(parent.id));
-    group.append("path").attr("d", "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12));
+    // pressed, it opens what went between the two sessions, as their line on the map does
+    const group = svg.append("g").attr("class", "lane-flow").style("--c", colorOf(parent.id)).on("click", (event: MouseEvent) => { event.stopPropagation(); act.openEdge(parent.id, child.id); });
+    const d = "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12);
+    group.append("path").attr("d", d);
     group.append("path").attr("class", "head").attr("d", "M" + at + " " + (to - down * 6) + " l-4.5 " + -down * 7 + " h9 z");
-    group.append("title").text(LINK[link.kind]);
+    group.append("path").attr("class", "hit").attr("d", d);
+    group.append("title").text(LINK[link.kind] + " · 누르면 넘어간 것을 봅니다");
   }
 }

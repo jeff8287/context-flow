@@ -263,6 +263,13 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .lane-mark:hover { stroke: var(--ink); stroke-width: 2.4; }
 .lane-flow path { fill: none; stroke: var(--c); stroke-width: 2.2; }
 .lane-flow .head { fill: var(--c); stroke: none; }
+/* the drawer answers a press as the map does: a lane as its session's tile, an arrow as the line between two sessions */
+.lane, .lane-flow { cursor: pointer; }
+.lane.open .lane-hit { fill: color-mix(in srgb, var(--c) 14%, transparent); stroke: color-mix(in srgb, var(--c) 55%, transparent); stroke-width: 1.5; }
+.lane.open .lane-title { fill: var(--c); }
+.lane-work:hover { opacity: .8; }
+.lane-flow path.hit { stroke: transparent; stroke-width: 12; }
+.lane-flow:hover path:not(.hit):not(.head) { stroke-width: 3.4; }
 
 /* ---------- talk ---------- */
 #chat { display: flex; flex-direction: column; width: 420px; min-height: 0; background: var(--surface); border-left: 1px solid var(--edge); }
