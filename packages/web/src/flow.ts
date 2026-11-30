@@ -49,15 +49,17 @@ export const TICK = 4;
 export const FOLD = 66;
 export const ROW = 24;
 
-/** Where the turns go in a tile, in the map's units, at zoom k: under its title (two lines) and over its bottom line.
- *  The tile's letters, and from close up its padding too, keep their size on the screen (style.css), so the room for
- *  the turns grows as the map is zoomed in. */
+/** Where the turns go in a tile shown as its turns, in the map's units, at zoom k: under its title (two lines) and
+ *  the line of its state, down to its foot. The tile's letters, and from close up its padding too, keep their size on
+ *  the screen (style.css), so the room for the turns grows as the map is zoomed in. */
 export function bandOf(w: number, h: number, k: number) {
   const pad = (px: number) => Math.min(px, px / k);
-  const top = pad(10) + 36 / k;
-  const bottom = pad(9) + 18 / k;
+  const top = pad(10) + 56 / k;
+  const bottom = pad(9);
   return { x: pad(15), y: top, w: w - pad(15) - pad(11), h: Math.max(0, h - top - bottom) };
 }
+/** Between two cards: room for the link that joins them into a train. */
+export const LINK = 12;
 
 /** How a tile shows its turns, given the room for them on the screen (wide, tall: pixels).
  *  ticks: one tick for every `per` turns. cards: the turns from `from` on, one card each; those before are folded. */
@@ -79,4 +81,39 @@ export function inWindow(n: number, x0: number, x1: number, view: number): [numb
   const lo = Math.max(0, Math.floor((0 - x0) / each) - 4);
   const hi = Math.min(n, Math.ceil((view - x0) / each) + 4);
   return lo < hi ? [lo, hi] : [0, 0];
+}
+
+/** Which turn an end of a line is at: the turn that holds the item, or failing that, the last turn begun by then.
+ *  -1 when there are no turns. */
+export function turnAt(turns: Turn[], itemId?: string, at?: number): number {
+  if (!turns.length) return -1;
+  if (itemId) {
+    const found = turns.findIndex((turn) => turn.items.some((item) => item.id === itemId));
+    if (found !== -1) return found;
+  }
+  if (at === undefined) return turns.length - 1;
+  const before = turns.findLastIndex((turn) => turn.at <= at);
+  return before === -1 ? 0 : before;
+}
+
+/** The turn of a parent that a fork was made after: the last the fork knows. before: the parent's request the fork
+ *  was made before (link.from.itemId). Without it, the last turn begun by the time the fork was. */
+export function forkTurn(turns: Turn[], before: string | undefined, at: number): number {
+  if (before) {
+    const next = turns.findIndex((turn) => turn.id === before || turn.items.some((item) => item.id === before));
+    if (next !== -1) return Math.max(0, next - 1);
+  }
+  return turnAt(turns, undefined, at);
+}
+
+/** Where a turn's card stands in a tile drawn at zoom k, in the map's units from the tile's upper left corner; for a
+ *  turn that is folded, the folded turns' card. Null when the tile shows ticks. Mirrors style.css (.tile-flow.cards). */
+export function cardOf(w: number, h: number, k: number, count: number, strip: Strip, turn: number): { x: number; y: number; w: number; h: number } | null {
+  if (strip.look !== "cards" || turn < 0 || turn >= count) return null;
+  const band = bandOf(w, h, k);
+  const tall = Math.min(band.h, 46 / k);
+  if (turn < strip.from) return { x: band.x, y: band.y, w: (FOLD - LINK) / k, h: tall };
+  const x0 = band.x + (strip.from ? FOLD / k : 0);
+  const each = (band.x + band.w - x0 + LINK / k) / (count - strip.from);
+  return { x: x0 + (turn - strip.from) * each, y: band.y, w: each - LINK / k, h: tall };
 }

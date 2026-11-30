@@ -149,7 +149,7 @@ function natural(a: Rect, b: Rect): [Side, Side] {
 /** A way from a to b round every tile, or null when there is none. lift: how far off the middle of the side the line
  *  leaves and enters (two lines between the same tiles keep apart). head: the line ends in an arrowhead, which needs room.
  *  home: the areas the two ends are in; the way keeps out of the others where it can. */
-export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; head?: boolean; home?: number[] } = {}): Way | null {
+export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; head?: boolean; tip?: number; home?: number[] } = {}): Way | null {
   const { xs, ys, right, down, usedRight, usedDown, areaRight, areaDown, cost, came, done } = made;
   const home = options.home ?? [];
   const nx = xs.length;
@@ -266,7 +266,7 @@ export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; h
     if (Math.abs(nodes[at] - nodes[at + 1]) === 1) usedRight[from] += 1;
     else usedDown[from] += 1;
   }
-  const stop = Math.max(1, Math.min(options.head ? 10 : 3, arrived.gone - 2)); // short of the tile: where the arrowhead begins
+  const stop = Math.max(1, Math.min(options.head ? options.tip ?? 10 : 3, arrived.gone - 2)); // short of the tile: where the arrowhead begins (tip: how long it is)
   const end: [number, number] = arrived.side === "left" ? [b.x - stop, arrived.edge[1]] : arrived.side === "right" ? [b.r + stop, arrived.edge[1]] : arrived.side === "top" ? [arrived.edge[0], b.y - stop] : [arrived.edge[0], b.b + stop];
   const open: [number, number] = begin.side === "left" ? [a.x - 2, begin.edge[1]] : begin.side === "right" ? [a.r + 2, begin.edge[1]] : begin.side === "top" ? [begin.edge[0], a.y - 2] : [begin.edge[0], a.b + 2];
   const points = straighten([open, ...nodes.map((node): [number, number] => [xs[node % nx], ys[Math.floor(node / nx)]]), end]);

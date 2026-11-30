@@ -40,8 +40,12 @@ interface Turn { at: number; prompt: string; steps: Step[] }
  *  again: a request of it was said again in the app, in other words. As Codex does it, the record is then begun in a
  *  new file, whose first line says how far into the file before it the talk still holds (keep: so many turns); what
  *  was said after that place stays in the old file and is of the talk no more. */
-function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title: string; at: number; archived?: boolean; forkedFrom?: string }, turns: Turn[], again?: { own: string; keep: number; turns: Turn[] }): void {
-  const head = (more: object = {}) => line({ timestamp: iso(thread.at), type: "session_meta", payload: { id: thread.id, cwd: thread.cwd, ...(thread.forkedFrom ? { forked_from_id: thread.forkedFrom } : {}), ...more } })
+/** forkedFrom: the thread it was forked from; with keeps, how much of that thread's file the fork holds (as Codex
+ *  writes it: the place in the parent's file where the fork's history ends). Gives back where each turn of its first
+ *  file ends, in bytes: what a fork of it keeps. */
+function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title: string; at: number; archived?: boolean; forkedFrom?: string; keeps?: number }, turns: Turn[], again?: { own: string; keep: number; turns: Turn[] }): number[] {
+  const base = thread.forkedFrom && thread.keeps !== undefined ? { history_mode: "paginated", history_base: { thread_id: thread.forkedFrom, end_byte_offset: thread.keeps } } : {};
+  const head = (more: object = base) => line({ timestamp: iso(thread.at), type: "session_meta", payload: { id: thread.id, cwd: thread.cwd, ...(thread.forkedFrom ? { forked_from_id: thread.forkedFrom } : {}), ...more } })
     + line({ timestamp: iso(thread.at), type: "turn_context", payload: { cwd: thread.cwd, model: MODEL.codex, approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } } });
   let last = thread.at;
   const said = (list: Turn[], name: (n: number) => string) => list.map((turn, n) => {
@@ -71,6 +75,7 @@ function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title:
   }
   db.prepare("insert into threads (id, rollout_path, cwd, title, name, model, created_at_ms, updated_at_ms, thread_source, source, archived, first_user_message, attached_thread_parent_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(thread.id, path, thread.cwd, thread.title, thread.title, MODEL.codex, thread.at, last, null, "cli", thread.archived ? 1 : 0, turns[0]?.prompt ?? "", null);
+  return first.map((_, n) => Buffer.byteLength(head() + first.slice(0, n + 1).join("")));
 }
 
 /** after: the request was made with the talk taken back to there (to after the row with that number; -1: to before
@@ -154,7 +159,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
 
   // seat-api, Codex: the cause is found; a fork of that session fixes it
   // It went on after the fork was made: it was asked how to reproduce the bug, and then to weigh the two ways of fixing it.
-  codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
+  const causeEnds = codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
     at: now - 20 * HOUR, prompt: "같은 좌석이 두 번 예약되는 일이 가끔 있어. 원인부터 찾아줘. 아직 고치지는 마.",
     steps: [{ say: "`app/reserve.py`와 예약 테이블 정의를 읽어 보겠습니다." }, { say: CAUSE, last: true }],
   }, {
@@ -164,7 +169,8 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     at: now - 18 * HOUR, prompt: "행을 잠그는 방법과 유일 제약을 거는 방법을 비교해줘.",
     steps: [{ say: "`SELECT … FOR UPDATE`는 기존 코드의 흐름을 그대로 두지만 예약마다 잠금을 잡아 느려지고, 잠금을 빠뜨린 다른 경로는 막지 못합니다. 유일 제약은 데이터베이스가 어느 경로든 막아 주고 빠르지만, 이미 들어 있는 중복을 먼저 정리해야 마이그레이션이 됩니다. 유일 제약을 권합니다.", last: true }],
   }]);
-  codexThread(db, { id: S.fix.id, cwd: api.root, title: S.fix.title, at: now - 19 * HOUR, forkedFrom: S.cause.id }, [{
+  // the fork holds the cause's first turn, and nothing after it
+  codexThread(db, { id: S.fix.id, cwd: api.root, title: S.fix.title, at: now - 19 * HOUR, forkedFrom: S.cause.id, keeps: causeEnds[0] }, [{
     at: now - 19 * HOUR, prompt: "유일 제약으로 막는 쪽으로 고쳐줘. 마이그레이션도 같이 만들어줘.",
     steps: [
       { change: { path: reserve, diff: "@@ -12,9 +12,10 @@ def reserve(seat_id, slot, user_id):\n-    seat = db.get_seat(seat_id, slot)\n-    if seat.status != 'free':\n-        return Taken()\n-    db.insert_reservation(seat_id, slot, user_id)\n+    try:\n+        db.insert_reservation(seat_id, slot, user_id)\n+    except UniqueViolation:\n+        return Taken(code='SEAT_TAKEN')\n     return Reserved()" } },

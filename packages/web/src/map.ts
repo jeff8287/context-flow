@@ -11,7 +11,7 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session } from "../../core/src/model.ts";
-import { bandOf, FOLD, inWindow, stripOf, turnsBySession, type Turn } from "./flow.ts";
+import { bandOf, cardOf, FOLD, forkTurn, inWindow, stripOf, turnAt, turnsBySession, type Strip, type Turn } from "./flow.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, widthOf, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
@@ -49,6 +49,13 @@ let widths = new Map<string, number>();
 const wideOf = (id: string) => widths.get(id) ?? W;
 /** Each session's turns, as last drawn. */
 let turnsBy = new Map<string, Turn[]>();
+/** Where lines meet each session's turns, as last drawn: by turn, the edges of the tile they leave or enter by. The
+ *  cards of those turns are marked on that edge. */
+let portsBy = new Map<string, Map<number, Set<Side>>>();
+type Side = "top" | "bottom" | "left" | "right";
+const STEP: Record<Side, [number, number]> = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
+/** The zoom the lines were last laid out for: where they meet the turns' cards goes by it. */
+let linesAt = 1;
 
 /** A tile let go on top of another is moved to the nearest place where it lies on none. */
 function settle(id: string) {
@@ -376,10 +383,51 @@ export function drawMap() {
     const home = homeOf(one, other);
     return areas.some((area, index) => !home.includes(index) && points.some(([x, y]) => x > area.rect.x && x < area.rect.r && y > area.rect.y && y < area.rect.b));
   };
+  // An arrowhead keeps its size on the screen once the map is zoomed in: so does the room the line leaves for it.
+  const spike = 10 / Math.max(1, scale);
+  const half = 6 / Math.max(1, scale);
+  /** An arrowhead whose point is at x, y, coming into a tile by that side. */
+  const arrow = (x: number, y: number, side: "left" | "right" | "top" | "bottom") => side === "left" ? "M" + x + " " + y + " l" + -spike + " " + -half + " v" + 2 * half + " z"
+    : side === "right" ? "M" + x + " " + y + " l" + spike + " " + -half + " v" + 2 * half + " z"
+    : side === "top" ? "M" + x + " " + y + " l" + -half + " " + -spike + " h" + 2 * half + " z" : "M" + x + " " + y + " l" + -half + " " + spike + " h" + 2 * half + " z";
   const headOf = (way: Way, into: Rect) => {
     const [x, y] = way.points[way.points.length - 1];
-    return way.into === "left" ? "M" + (into.x - 1) + " " + y + " l-10 -6 v12 z" : way.into === "right" ? "M" + (into.r + 1) + " " + y + " l10 -6 v12 z"
-      : way.into === "top" ? "M" + x + " " + (into.y - 1) + " l-6 -10 h12 z" : "M" + x + " " + (into.b + 1) + " l-6 10 h12 z";
+    return way.into === "left" ? arrow(into.x - 1, y, "left") : way.into === "right" ? arrow(into.r + 1, y, "right") : way.into === "top" ? arrow(x, into.y - 1, "top") : arrow(x, into.b + 1, "bottom");
+  };
+  // Where a tile shows its turns as cards, a line meets the turn it is about: on the tile's edge under (or over) that
+  // turn's card, the edge that faces the line's other end. From far off it meets the tile, as it always did.
+  const stripBy = new Map<string, Strip>();
+  for (const session of sessions) {
+    const band = bandOf(wideOf(session.id), H, scale);
+    stripBy.set(session.id, stripOf((turnsBy.get(session.id) ?? []).length, band.w * scale, band.h * scale));
+  }
+  const ports = new Map<string, Map<number, Set<Side>>>();
+  /** How many lines have left each card by each side so far: each next one keeps a little apart from those before. */
+  const leaving = new Map<string, number>();
+  /** Where a line meets a turn's card, and by which side; null when the tile shows no cards. A line goes on from the
+   *  last turn by the card's right side and comes into the first by its left, as the train would go on; otherwise
+   *  it leaves or comes in under the card, or over it when the other end is above. */
+  const port = (id: string, turn: number, other: string, end: "from" | "to"): { x: number; y: number; side: Side } | null => {
+    const turns = turnsBy.get(id) ?? [];
+    const strip = stripBy.get(id)!;
+    const card = cardOf(wideOf(id), H, scale, turns.length, strip, turn);
+    if (!card || strip.look !== "cards") return null;
+    const me = at(id);
+    const them = at(other);
+    const first = turn < strip.from || (strip.from === 0 && turn === 0);
+    const side: Side = end === "to" && first && them.cx < me.x ? "left" : end === "from" && turn === turns.length - 1 && them.x > me.r - 1 ? "right" : them.b <= me.y + 8 ? "top" : "bottom";
+    const marked = turn < strip.from ? -1 : turn; // a folded turn: the folded card is marked
+    const mine = ports.get(id) ?? new Map<number, Set<Side>>();
+    mine.set(marked, (mine.get(marked) ?? new Set()).add(side));
+    ports.set(id, mine);
+    const x = me.x + card.x;
+    const y = me.y + card.y;
+    return side === "left" ? { x, y: y + card.h / 2, side } : side === "right" ? { x: x + card.w, y: y + card.h / 2, side } : { x: x + card.w / 2, y: side === "top" ? y : y + card.h, side };
+  };
+  /** A curve from one place to another that leaves and arrives along the given ways (unit steps), and how much it bends. */
+  const bent = (p0: [number, number], d0: [number, number], p3: [number, number], d3: [number, number]) => {
+    const pull = Math.max(28, Math.hypot(p3[0] - p0[0], p3[1] - p0[1]) / 2.4);
+    return [p0[0], p0[1], p0[0] + d0[0] * pull, p0[1] + d0[1] * pull, p3[0] + d3[0] * pull, p3[1] + d3[1] * pull, p3[0], p3[1]];
   };
   /** Whether a label put there would keep off every tile. */
   const clear = (x: number, y: number, room: { w: number; h: number }) => !tiles.some((tile) => x + room.w / 2 > tile.x + 1 && x - room.w / 2 < tile.r - 1 && y + room.h / 2 > tile.y + 1 && y - room.h / 2 < tile.b - 1);
@@ -388,6 +436,16 @@ export function drawMap() {
   /** One over the other (their widths overlap), with this much room between them from top to bottom. */
   const stacked = (a: ReturnType<typeof at>, b: ReturnType<typeof at>) => a.x < b.r + 12 && b.x < a.r + 12;
   const gap = (a: ReturnType<typeof at>, b: ReturnType<typeof at>) => Math.max(b.y - a.b, a.y - b.b);
+  /** The turn in which a session first changed one of the files it shares with another. */
+  const touchTurn = (share: { a: string; b: string }, id: string) => {
+    let first: { itemId: string; at: number } | undefined;
+    for (const overlap of state.snap!.overlaps) {
+      const whose = overlap.touches.map((touch) => owner(touch.sessionId)?.id ?? touch.sessionId);
+      if (!whose.includes(share.a) || !whose.includes(share.b)) continue;
+      overlap.touches.forEach((touch, n) => { if (whose[n] === id && (!first || touch.at < first.at)) first = touch; });
+    }
+    return turnAt(turnsBy.get(id) ?? [], first?.itemId, first?.at);
+  };
   // files two sessions both changed: a dotted line without a head, since it does not say context moved
   const ties = shares.map((share) => {
     let a = at(share.a);
@@ -415,9 +473,24 @@ export function drawMap() {
     }
     const label = share.files.length === 1 ? share.files[0] : "파일 " + share.files.length;
     let my = stacked(a, b) && b.y - a.b > 0 && !blocked(a, b) ? (a.b + b.y) / 2 : (a.cy + b.cy) / 2;
+    // close up, between the turns that first changed one of the files
+    const pa = port(share.a, touchTurn(share, share.a), share.b, "from");
+    const pb = port(share.b, touchTurn(share, share.b), share.a, "to");
+    if (pa || pb) {
+      const end = (one: string, other: string, p: ReturnType<typeof port>): [[number, number], [number, number]] => {
+        if (p) return [[p.x + STEP[p.side][0] * 3, p.y + STEP[p.side][1] * 3], STEP[p.side]];
+        const me = at(one);
+        const right = at(other).cx > me.cx;
+        return [[right ? me.r + 3 : me.x - 3, me.cy], [right ? 1 : -1, 0]];
+      };
+      const [p0, d0] = end(share.a, share.b, pa);
+      const [p3, d3] = end(share.b, share.a, pb);
+      curve = bent(p0, d0, p3, d3);
+      [mx, my] = onCurve(curve, 0.5);
+    }
     let d = drawn([curve]);
     let rests: [number, number][] = [[mx, my], ...[0.35, 0.65, 0.25, 0.75].map((t) => onCurve(curve, t))]; // where its label may sit, the best first
-    if (astray(sampled([curve]), share.a, share.b)) {
+    if (!pa && !pb && astray(sampled([curve]), share.a, share.b)) {
       // it would run behind a tile: round the tiles instead
       const way = route(grid(), a, b, { home: homeOf(share.a, share.b) });
       if (way) {
@@ -454,6 +527,15 @@ export function drawMap() {
     const lift = liftOf(flow);
     const y1 = a.cy + lift;
     const y2 = b.cy + lift;
+    // The turns it is about: those of the first piece that went along it (a fork: the last turn its parent had said)
+    const first = [...flow.links].sort((p, q) => p.from.at - q.from.at)[0];
+    const waiting = flow.waiting[0];
+    const fromTurns = turnsBy.get(flow.from) ?? [];
+    const toTurns = turnsBy.get(flow.to) ?? [];
+    const fromTurn = first ? (first.kind === "fork" ? forkTurn(fromTurns, first.from.itemId, first.from.at) : turnAt(fromTurns, first.from.itemId, first.from.at)) : turnAt(fromTurns, waiting?.from.itemId, waiting?.at);
+    const toTurn = first ? turnAt(toTurns, first.to.itemId, first.to.at) : toTurns.length - 1;
+    const pa = port(flow.from, fromTurn, flow.to, "from");
+    const pb = port(flow.to, toTurn, flow.from, "to");
     let d: string;
     let head: string;
     let mx: number;
@@ -469,21 +551,51 @@ export function drawMap() {
           .sort((p, q) => Math.abs(p - y1) + Math.abs(p - y2) - Math.abs(q - y1) - Math.abs(q - y2))[0]
       : undefined;
     const over = stacked(a, b);
-    if (over && gap(a, b) >= 40 && !blocked(a, b)) {
+    if (pa || pb) {
+      // close up: from the card of the turn it left, to the card of the turn it came into
+      const right = b.cx >= a.cx;
+      const apart = pa ? leaving.get(flow.from + " " + fromTurn + " " + pa.side) ?? 0 : 0;
+      if (pa) leaving.set(flow.from + " " + fromTurn + " " + pa.side, apart + 1);
+      const shift = (apart % 2 ? -1 : 1) * Math.ceil(apart / 2) * 9 / Math.max(1, scale); // along the card's edge: 0, +9, -9, +18 …
+      if (pa && (pa.side === "top" || pa.side === "bottom")) pa.x += shift;
+      else if (pa) pa.y += shift;
+      const p0: [number, number] = pa ? [pa.x + STEP[pa.side][0] * 2, pa.y + STEP[pa.side][1] * 2] : [right ? a.r + 2 : a.x - 2, y1];
+      const d0: [number, number] = pa ? STEP[pa.side] : [right ? 1 : -1, 0];
+      const p3: [number, number] = pb ? [pb.x + STEP[pb.side][0] * spike, pb.y + STEP[pb.side][1] * spike] : [right ? b.x - spike : b.r + spike, y2];
+      const d3: [number, number] = pb ? STEP[pb.side] : [right ? -1 : 1, 0];
+      bend = bent(p0, d0, p3, d3);
+      d = drawn([bend]);
+      // Out from under (or over) a turn that is not the last, towards a tile beyond the train: it runs along the train
+      // first, just clear of it, and turns towards the other end past the train's end, so that it crosses none of the
+      // later turns and where it left them is plain to see.
+      const beyond = b.x > a.r - 1 ? 1 : b.r < a.x + 1 ? -1 : 0;
+      if (pa && (pa.side === "bottom" || pa.side === "top") && beyond) {
+        const down = pa.side === "bottom" ? 1 : -1;
+        const lane = pa.y + down * (16 + apart * 9) / Math.max(1, scale);
+        const turn = 8 / Math.max(1, scale);
+        const end = beyond > 0 ? a.r : a.x;
+        curves = [[p0[0], p0[1], p0[0], lane, p0[0], lane, p0[0] + beyond * turn, lane], [p0[0] + beyond * turn, lane, end, lane], bent([end, lane], [beyond, 0], p3, d3)];
+        d = drawn(curves);
+        bend = curves[2];
+        places = [[(p0[0] + end) / 2, lane], ...[0.5, 0.35, 0.65].map((t) => onCurve(curves[2], t))];
+      }
+      head = pb ? arrow(pb.x + STEP[pb.side][0], pb.y + STEP[pb.side][1], pb.side) : arrow(right ? b.x - 1 : b.r + 1, y2, right ? "left" : "right");
+      mx = onCurve(bend, 0.5)[0];
+    } else if (over && gap(a, b) >= 40 && !blocked(a, b)) {
       // one over the other with room between them (a tile was moved there): straight down, or up, from the one into the other
       const turn = b.y >= a.b ? 1 : -1;
       const xa = a.cx + lift;
       const xb = b.cx + lift;
       const ya = turn > 0 ? a.b + 2 : a.y - 2;
-      const yb = turn > 0 ? b.y - 10 : b.b + 10;
+      const yb = turn > 0 ? b.y - spike : b.b + spike;
       const pull = Math.max(16, Math.abs(yb - ya) / 2);
       d = "M" + xa + " " + ya + " C" + xa + " " + (ya + turn * pull) + " " + xb + " " + (yb - turn * pull) + " " + xb + " " + yb;
       bend = [xa, ya, xa, ya + turn * pull, xb, yb - turn * pull, xb, yb];
-      head = "M" + xb + " " + (turn > 0 ? b.y - 1 : b.b + 1) + " l-6 " + -turn * 10 + " h12 z";
+      head = arrow(xb, turn > 0 ? b.y - 1 : b.b + 1, turn > 0 ? "top" : "bottom");
       mx = (xa + xb) / 2;
     } else if (!over && b.x > a.x) {
       const x1 = a.r + 2;
-      const x2 = b.x - 10;
+      const x2 = b.x - spike;
       const pull = Math.max(26, (x2 - x1) / 2);
       d = "M" + x1 + " " + y1 + " C" + (x1 + pull) + " " + y1 + " " + (x2 - pull) + " " + y2 + " " + x2 + " " + y2;
       bend = [x1, y1, x1 + pull, y1, x2 - pull, y2, x2, y2];
@@ -493,12 +605,12 @@ export function drawMap() {
         d = drawn(curves);
         places = [[(x1 + x2) / 2, lane], [x2 - turn / 2, (lane + y2) / 2], [x1 + turn / 2, (y1 + lane) / 2]];
       }
-      head = "M" + (b.x - 1) + " " + y2 + " l-10 -6 v12 z";
+      head = arrow(b.x - 1, y2, "left");
       mx = (x1 + x2) / 2;
     } else if (!over && b.x < a.x) {
       // back to the left: out of the left side, in at the right side
       const x1 = a.x - 2;
-      const x2 = b.r + 10;
+      const x2 = b.r + spike;
       const pull = Math.max(26, (x1 - x2) / 2);
       d = "M" + x1 + " " + y1 + " C" + (x1 - pull) + " " + y1 + " " + (x2 + pull) + " " + y2 + " " + x2 + " " + y2;
       bend = [x1, y1, x1 - pull, y1, x2 + pull, y2, x2, y2];
@@ -508,7 +620,7 @@ export function drawMap() {
         d = drawn(curves);
         places = [[(x1 + x2) / 2, lane], [x2 + turn / 2, (lane + y2) / 2], [x1 - turn / 2, (y1 + lane) / 2]];
       }
-      head = "M" + (b.r + 1) + " " + y2 + " l10 -6 v12 z";
+      head = arrow(b.r + 1, y2, "right");
       mx = (x1 + x2) / 2;
     } else {
       // The same column, or one over the other with no room between: out to one side and in again. To the right,
@@ -521,17 +633,17 @@ export function drawMap() {
       const leftmost = Math.min(a.x, b.x);
       if (beside(leftmost - 100, leftmost - 1) < beside(rightmost + 1, rightmost + 100)) {
         const x1 = a.x - 2;
-        const x2 = b.x - 10;
+        const x2 = b.x - spike;
         const out = leftmost - 56;
         bend = [x1, y1, out, y1, out, y2, x2, y2];
-        head = "M" + (b.x - 1) + " " + y2 + " l-10 -6 v12 z";
+        head = arrow(b.x - 1, y2, "left");
         mx = (x1 + x2) / 8 + out * 0.75;
       } else {
         const x1 = a.r + 2;
-        const x2 = b.r + 10;
+        const x2 = b.r + spike;
         const out = rightmost + 56;
         bend = [x1, y1, out, y1, out, y2, x2, y2];
-        head = "M" + (b.r + 1) + " " + y2 + " l10 -6 v12 z";
+        head = arrow(b.r + 1, y2, "right");
         mx = (x1 + x2) / 8 + out * 0.75;
       }
       d = drawn([bend]);
@@ -539,8 +651,8 @@ export function drawMap() {
     // Drawn so, the line may still run behind a tile (a tile that was moved; a session of another project; a row that
     // has no gap where the line needs one), or through the part of a project it has nothing to do with. It is then
     // led round the tiles, at right angles, and its label sits on it.
-    if (astray(sampled(curves.length ? curves : [bend]), flow.from, flow.to)) {
-      const way = route(grid(), a, b, { lift, head: true, home: homeOf(flow.from, flow.to) });
+    if (!pa && !pb && astray(sampled(curves.length ? curves : [bend]), flow.from, flow.to)) {
+      const way = route(grid(), a, b, { lift, head: true, tip: spike, home: homeOf(flow.from, flow.to) });
       if (way) {
         d = rounded(way.points);
         head = headOf(way, b);
@@ -673,6 +785,8 @@ export function drawMap() {
     world.append(tile);
   }
 
+  portsBy = ports;
+  linesAt = scale;
   if (key !== shown) {
     d3.select(host).call(zoom.transform, fitted);
     shown = key;
@@ -719,6 +833,8 @@ function drawFlows() {
     const band = bandOf(w, H, view.k);
     const strip = stripOf(turns.length, band.w * view.k, band.h * view.k);
     const live = session.activity === "running" ? (session.needs ? "needs" : "live") : "";
+    const marks = portsBy.get(id);
+    const marked = (turn: number) => [...(marks?.get(turn) ?? [])].map((side) => " port-" + side).join("");
     if (strip.look === "ticks") {
       const sig = "t" + strip.per + "/" + turns.length + "/" + live;
       if (box.dataset.sig === sig) return;
@@ -734,14 +850,14 @@ function drawFlows() {
     const x0 = left + (band.x * view.k) + (strip.from ? FOLD : 0);
     const x1 = left + (band.x + band.w) * view.k;
     const [lo, hi] = shown > 24 ? inWindow(shown, x0, x1, room.width) : [0, shown];
-    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live;
+    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",");
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     tile.classList.add("flowing");
     box.className = "tile-flow cards";
     box.textContent = "";
     if (strip.from) {
-      const fold = h("span", "turn-fold", "턴 " + strip.from + "개");
+      const fold = h("span", "turn-fold" + marked(-1), "턴 " + strip.from + "개");
       fold.title = "앞의 턴 " + strip.from + "개가 접혀 있습니다. 더 확대하면 펴집니다. 누르면 이 세션을 창에 맞게 키웁니다";
       fold.onclick = (event) => { event.stopPropagation(); zoomInto(id); };
       box.append(fold);
@@ -750,9 +866,9 @@ function drawFlows() {
     for (let at = lo; at < hi; at += 1) {
       const turn = turns[strip.from + at];
       const last = strip.from + at === turns.length - 1;
-      const card = h("span", "turn" + (last && live ? " " + live : ""));
-      card.style.left = (at / shown) * 100 + "%";
-      card.style.width = "calc(" + 100 / shown + "% - 4px / var(--k))";
+      const card = h("span", "turn" + (last && live ? " " + live : "") + marked(strip.from + at));
+      card.style.left = (at / shown) * 100 + "%"; // (the row reaches past the band by one link, so that every card is as wide)
+      card.style.width = "calc(" + 100 / shown + "% - 12px / var(--k))";
       const asked = turn.prompt?.label ?? "앞선 대화";
       card.append(h("b", "", turn.n ? String(turn.n) : "·"), h("span", "", asked));
       card.title = (turn.n ? "턴 " + turn.n : "첫 요청 앞") + " · " + clock(turn.at) + (turn.answers ? " · 답 " + turn.answers : "") + (turn.changes ? " · 변경 " + turn.changes : "") + "\n" + asked;
@@ -761,6 +877,13 @@ function drawFlows() {
     }
     box.append(row);
   });
+  // Close up, the lines meet the cards of their turns, and the cards move as the map is zoomed: the lines are laid
+  // out again for the new zoom (from far off they meet the tiles, which do not move).
+  const lines = state.graph.flows.length + state.graph.shares.length > 0;
+  if (lines && Math.max(view.k, linesAt) > 1.02 && Math.abs(view.k / linesAt - 1) > 0.015) {
+    cancelAnimationFrame(again);
+    again = requestAnimationFrame(() => { if (shown) drawMap(); });
+  }
 }
 
 /** A press on a tile that may turn into moving it: it does once the pointer has gone a little way. The tile follows
