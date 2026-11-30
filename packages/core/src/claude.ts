@@ -4,10 +4,11 @@
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import type { Item, Project, Session } from "./model.ts";
+import type { Item, Project, Session, Step } from "./model.ts";
 import { activityOf } from "./codex.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
 import { HOME } from "./home.ts";
+import { claudeStep } from "./steps.ts";
 import { ms, oneLine, typed, within } from "./util.ts";
 
 export function claudeHome(): string {
@@ -22,6 +23,8 @@ export function folderName(cwd: string): string {
 export interface Transcript {
   session: Session;
   items: Item[];
+  /** The tools it called, in the order it called them. */
+  steps?: Step[];
   /** For a fork: the last request it was given when it was made (the id of that request's record, which is the
    *  same in the record of the session it was forked from). */
   forkKept?: string;
@@ -148,6 +151,9 @@ async function readTranscript(path: string, id: string, parentId: string | null,
   const items: Item[] = [];
   /** For each item, the record it was read from: a fork's record begins with copies of its parent's records. */
   const sources = new Map<Item, string>();
+  const steps: Step[] = [];
+  const stepSources = new Map<Step, string>();
+  const byUse = new Map<string, Step>(); // by the id of the tool_use block, for its result to say whether it went wrong
   const chain: Chain = { links: [], place: new Map() };
   /** The sessions this one comes from by forking, the nearest last: a fork of a fork names both. */
   let forkOf: string[] = [];
@@ -219,6 +225,12 @@ async function readTranscript(path: string, id: string, parentId: string | null,
         push("prompt", text, images ? { images } : {});
         open = true;
       }
+      for (const block of Array.isArray(content) ? content : []) {
+        if (block?.type === "tool_result" && block.is_error === true && typeof block.tool_use_id === "string") {
+          const step = byUse.get(block.tool_use_id);
+          if (step) step.failed = true;
+        }
+      }
       const result = record.toolUseResult;
       if (result && typeof result === "object" && typeof result.filePath === "string" && "structuredPatch" in result) {
         const body = patchText(result);
@@ -228,6 +240,12 @@ async function readTranscript(path: string, id: string, parentId: string | null,
       if (typeof message.model === "string" && message.model !== "<synthetic>") model = message.model;
       for (const block of Array.isArray(content) ? content : []) {
         if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) answers.push(push("answer", block.text.trim()));
+        else if (block?.type === "tool_use" && typeof block.name === "string") {
+          const step: Step = { id: id + "~" + steps.length, sessionId: id, turnId, after: items.at(-1)?.id ?? null, at, tool: block.name, ...claudeStep(block.name, block.input, cwd) };
+          steps.push(step);
+          if (typeof record?.uuid === "string") stepSources.set(step, record.uuid);
+          if (typeof block.id === "string") byUse.set(block.id, step);
+        }
       }
       if (message.stop_reason === "end_turn") open = false;
       else if (message.stop_reason === "tool_use") open = true;
@@ -260,8 +278,8 @@ async function readTranscript(path: string, id: string, parentId: string | null,
   }
   // A fork's record begins with copies of what its parent had said (the same records, under the fork's id). They
   // are the parent's: here the fork is what was said in it, and the line to its parent says the rest.
+  const theirs = new Set<string>();
   if (forkOf.length && !parentId) {
-    const theirs = new Set<string>();
     for (const one of forkOf) for (const record of await recordIds(join(dirname(path), one + ".jsonl"))) theirs.add(record);
     if (theirs.size) {
       const own = items.filter((item) => !theirs.has(sources.get(item) ?? ""));
@@ -272,6 +290,10 @@ async function readTranscript(path: string, id: string, parentId: string | null,
       gone = gone.map((stretch) => stretch.filter((item) => !theirs.has(sources.get(item) ?? ""))).filter((stretch) => stretch.length);
     }
   }
+  // The steps go as the items do: none of a turn that was taken back, none the fork was given with its parent's talk.
+  const goneIds = new Set(gone.flat().map((item) => item.id));
+  const ownIds = new Set(items.map((item) => item.id));
+  const ownSteps = steps.filter((step) => !(step.after && goneIds.has(step.after)) && !theirs.has(stepSources.get(step) ?? "")).map((step) => (step.after && !ownIds.has(step.after) ? { ...step, after: null } : step));
   const firstPrompt = items.find((item) => item.kind === "prompt");
   const transcript: Transcript | null = items.length
     ? {
@@ -296,6 +318,7 @@ async function readTranscript(path: string, id: string, parentId: string | null,
           },
         },
         items,
+        steps: ownSteps,
         open,
         ...(forkKept ? { forkKept } : {}),
         ...(gone.length ? { gone } : {}),

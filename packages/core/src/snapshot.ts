@@ -7,7 +7,7 @@ import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
 import { pasteLinks } from "./paste.ts";
-import type { Item, ItemHead, Project, Session, Snapshot, Transfer, Waiting } from "./model.ts";
+import type { Item, ItemHead, Project, Session, Snapshot, Step, Transfer, Waiting } from "./model.ts";
 import { readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
 
@@ -20,6 +20,8 @@ export interface Built {
   gone: Map<string, Item[][]>;
   /** Every item of those stretches, by id: a piece can be cut from one and sent on, as from any other item. */
   left: Map<string, Item>;
+  /** For a session: the tools it called. There can be thousands, so they are in no snapshot: they are asked for a session at a time. */
+  steps: Map<string, Step[]>;
 }
 
 /** What a prompt asks, for its label: the desktop app puts the files and the selection it attaches before the request itself. */
@@ -79,12 +81,13 @@ export function nearestProject(cwd: string, projects: Project[]): Project | unde
 }
 
 /** One project's sessions with what they said and changed, as the records and the live processes have them. */
-async function readProject(project: Project, assigned: Map<string, string>, now: number, live: Live): Promise<{ sessions: Session[]; items: Item[]; notes: string[]; forks: Map<string, Fork>; gone: Map<string, Item[][]> }> {
+async function readProject(project: Project, assigned: Map<string, string>, now: number, live: Live): Promise<{ sessions: Session[]; items: Item[]; notes: string[]; forks: Map<string, Fork>; gone: Map<string, Item[][]>; steps: Map<string, Step[]> }> {
   const notes: string[] = [];
   const sessions: Session[] = [];
   const items: Item[] = [];
   const forks = new Map<string, Fork>();
   const gone = new Map<string, Item[][]>();
+  const steps = new Map<string, Step[]>();
   const codex = readCodexThreads(project, assigned);
   notes.push(...codex.notes);
   let unread = 0;
@@ -101,6 +104,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     sessions.push(session);
     items.push(...rollout.items);
     if (rollout.gone.length) gone.set(session.id, rollout.gone);
+    if (rollout.steps.length) steps.set(session.id, rollout.steps);
     if (rollout.base) forks.set(session.id, { base: rollout.base });
   }
   if (unread) notes.push("기록 파일을 읽지 못한 Codex 스레드 " + unread + "개는 뺐습니다.");
@@ -112,6 +116,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     sessions.push({ ...transcript.session }); // its own copy: the reader keeps the one it made, and what is settled here is this snapshot's
     items.push(...transcript.items);
     if (transcript.gone) gone.set(transcript.session.id, transcript.gone);
+    if (transcript.steps?.length) steps.set(transcript.session.id, transcript.steps);
     if (transcript.forkKept) forks.set(transcript.session.id, { request: transcript.forkKept });
   }
   // A copy Codex made of a Claude Code session, never talked to since, is the same conversation twice: keep the original.
@@ -121,9 +126,9 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     notes.push("Codex가 Claude Code에서 가져온 사본 " + copies.size + "개는 그 뒤 이어 쓴 것이 없어 원본 세션 하나로 그렸습니다.");
     for (let at = sessions.length - 1; at >= 0; at -= 1) if (copies.has(sessions[at].id)) sessions.splice(at, 1);
     for (let at = items.length - 1; at >= 0; at -= 1) if (copies.has(items[at].sessionId)) items.splice(at, 1);
-    for (const id of copies) gone.delete(id);
+    for (const id of copies) { gone.delete(id); steps.delete(id); }
   }
-  return { sessions, items, notes, forks, gone };
+  return { sessions, items, notes, forks, gone, steps };
 }
 
 /** What a fork's own record says of where it was made. base (Codex): the thread its history lies in and how far
@@ -142,10 +147,12 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   const holders = new Map<string, Project[]>();
   const forks = new Map<string, Fork>();
   const gone = new Map<string, Item[][]>();
+  const steps = new Map<string, Step[]>();
   for (const one of projects) {
     const part = await readProject(one, assigned, now, live);
     for (const [id, fork] of part.forks) forks.set(id, fork);
     for (const [id, stretches] of part.gone) gone.set(id, stretches);
+    for (const [id, list] of part.steps) steps.set(id, list);
     notes.push(...part.notes.map((note) => (many ? one.name + ": " + note : note)));
     const fresh = new Set<string>();
     for (const session of part.sessions) {
@@ -191,6 +198,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
     bodies,
     gone,
     left,
+    steps,
   };
 }
 

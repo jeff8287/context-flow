@@ -1,6 +1,6 @@
 // What the screen asks about a set of items. The server answers from the clients' records and a bundle answers from
 // itself, both through these, so that a bundle reads exactly as the live tool does. Nothing of Node in here.
-import type { Gone, Item } from "./model.ts";
+import type { Gone, Item, Step } from "./model.ts";
 
 /** One session's items in the order they were said, for the talk pane. A very long text is cut; the item itself has the whole. */
 export function talkOf(items: Iterable<Item>, sessionId: string, cap = 6000): (Item & { more?: number })[] {
@@ -23,6 +23,13 @@ export function goneOf(items: Iterable<Item>, sessionId: string, stretches: Item
     before: prompts.find((item) => item.at > stretch[0].at)?.id ?? null,
     items: stretch.map((item) => (item.text.length > cap ? { ...item, text: item.text.slice(0, cap), more: item.text.length - cap } : item)),
   }));
+}
+
+/** One session's steps (the tools it called) in the order they were called, for drawing the inside of its turns. */
+export function stepsOf(steps: Iterable<Step>, sessionId: string): Step[] {
+  const out: Step[] = [];
+  for (const step of steps) if (step.sessionId === sessionId) out.push(step);
+  return out;
 }
 
 export interface Hit { id: string; sessionId: string; kind: string; at: number; before: string; match: string; after: string }

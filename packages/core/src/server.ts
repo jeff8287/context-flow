@@ -16,7 +16,7 @@ import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
-import { findIn, goneOf, talkOf } from "./read.ts";
+import { findIn, goneOf, stepsOf, talkOf } from "./read.ts";
 import { forgetKept, FROM_FOLDERS, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
@@ -524,6 +524,15 @@ export function serve(port: number, webDir: string): Served {
         }
         return send(404, { error: "그런 세션이 없습니다" });
       }
+      if (url.pathname === "/api/steps") {
+        // One session's steps (the tools it called), for the inside of its turns: there can be thousands, so they come a session at a time.
+        const id = url.searchParams.get("session") ?? "";
+        for (const made of newestFirst()) {
+          if (!made.snapshot.sessions.some((session) => session.id === id)) continue;
+          return send(200, { steps: stepsOf(made.steps.get(id) ?? [], id) });
+        }
+        return send(404, { error: "그런 세션이 없습니다" });
+      }
       if (url.pathname === "/api/find") {
         // Where a word was said, in any session of the project: a few places a session, the newest first.
         const made = built.get(url.searchParams.get("project") ?? "") ?? (await read(url.searchParams.get("project") ?? ""));
@@ -539,7 +548,7 @@ export function serve(port: number, webDir: string): Served {
         const ids = (url.searchParams.get("sessions") ?? "").split(",").filter(Boolean);
         // spots: where tiles were put by hand, as the screen has them: id:x:y, with commas between
         const spots = (url.searchParams.get("spots") ?? "").split(",").map((one) => one.split(":")).filter((one) => one.length === 3 && one[0] && Number.isFinite(Number(one[1])) && Number.isFinite(Number(one[2]))).map((one): Spot => [one[0], Number(one[1]), Number(one[2])]);
-        let bundle = makeBundle(made.snapshot, made.bodies, { sessions: ids.length ? ids : undefined, theme: url.searchParams.get("theme") === "dark" ? "dark" : "light", spots });
+        let bundle = makeBundle(made.snapshot, made.bodies, { sessions: ids.length ? ids : undefined, theme: url.searchParams.get("theme") === "dark" ? "dark" : "light", spots }, made.steps);
         // mask=1: the name of the person whose machine this is (as the home folder and the login have it) is covered
         // wherever it stands, and so are the words asked for besides
         if (url.searchParams.get("mask") === "1") bundle = maskBundle(bundle, [basename(HOME), userInfo().username, ...(url.searchParams.get("words") ?? "").split(",")]).bundle;

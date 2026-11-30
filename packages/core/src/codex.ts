@@ -11,8 +11,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
-import type { Activity, Item, Origin, Project, Session } from "./model.ts";
+import type { Activity, Item, Origin, Project, Session, Step } from "./model.ts";
 import { HOME } from "./home.ts";
+import { codexStep } from "./steps.ts";
 import { ms, oneLine, typed, within } from "./util.ts";
 
 export function codexHome(): string {
@@ -196,6 +197,8 @@ export function readCodexThreads(project: Project, assigned: Map<string, string>
 
 export interface Rollout {
   items: Item[];
+  /** The tools it called (commands, tools of MCP servers, searches of the web, changes to files), in order. */
+  steps: Step[];
   forkedFrom: string | null;
   /** For a fork: the thread its history lies in, the file of that thread it names, and how far into that file it
    *  goes. Null when the record does not say, or the file it names is not to be found. */
@@ -300,6 +303,8 @@ export function recordFiles(home = codexHome()): RecordFiles {
 /** One record file read by itself: what it says, and where it says its history lies. */
 interface Part {
   items: Item[];
+  /** Each step with the place, among the part's items, of the item it came after (-1: before any). */
+  steps: { step: Omit<Step, "id" | "after">; after: number }[];
   forkedFrom: string | null;
   /** The file its history lies in, by that file's own id, and how far into it. */
   base: { id: string; end: number } | null;
@@ -347,8 +352,17 @@ export async function readRollout(sessionId: string, path: string, files: Record
   // given out anew. The thread's first file counts from 0, as a thread with one file does.
   const seqs = own.map((one) => files.seqOf(one.path));
   const known = seqs.every((seq) => seq >= 0);
-  const items = own.length === 1 && !(seqs[0] > 0) ? top.items
-    : own.flatMap((one, at) => one.part.items.map((item, n) => ({ ...item, id: sessionId + ":" + ((known ? seqs[at] : at) * 1_000_000 + n) })));
+  const byFile = own.length === 1 && !(seqs[0] > 0) ? [top.items]
+    : own.map((one, at) => one.part.items.map((item, n) => ({ ...item, id: sessionId + ":" + ((known ? seqs[at] : at) * 1_000_000 + n) })));
+  const items = byFile.flat();
+  // a step is known by the item it came after: in a later file, before any item of it, that is the last of the file before
+  const steps: Step[] = [];
+  own.forEach((one, at) => {
+    for (const { step, after } of one.part.steps) {
+      const before = after >= 0 ? byFile[at][after] : byFile.slice(0, at).flat().at(-1);
+      steps.push({ ...step, id: sessionId + "~" + steps.length, after: before?.id ?? null });
+    }
+  });
   // What was said and then left behind keeps the numbers it had, by the same rule. A file of the thread that is not
   // on the way and is newer than the one the list of threads names is not read: the list may be a moment behind.
   // Nor is any file off the way when the way could not be followed to its beginning: it may be the talk's own past.
@@ -368,7 +382,7 @@ export async function readRollout(sessionId: string, path: string, files: Record
       if (all?.items.length) gone.push(numbered(seq, 0, all.items));
     }
   }
-  const rollout: Rollout = { items, forkedFrom, base, files: own.map(({ path: file, end }) => ({ path: file, ...(end === undefined ? {} : { end }) })), gone, open: top.open, openAt: top.openAt, lastAt: top.lastAt };
+  const rollout: Rollout = { items, steps, forkedFrom, base, files: own.map(({ path: file, end }) => ({ path: file, ...(end === undefined ? {} : { end }) })), gone, open: top.open, openAt: top.openAt, lastAt: top.lastAt };
   made.set(top, rollout);
   return rollout;
 }
@@ -393,7 +407,8 @@ async function readPart(sessionId: string, path: string, end?: number, start = 0
   }
   const kept = end !== undefined ? undefined : start ? tails.get(key) : cache.get(path);
   if (kept && kept.size === stat.size && kept.mtime === stat.mtimeMs) return kept.rollout;
-  const rollout: Part = { items: [], forkedFrom: null, base: null, open: false, openAt: 0, lastAt: 0 };
+  const rollout: Part = { items: [], steps: [], forkedFrom: null, base: null, open: false, openAt: 0, lastAt: 0 };
+  let cwd = "";
   // Older threads, and copies of Claude Code sessions, keep what was said as user_message and agent_message events.
   const older: Item[] = [];
   let answers: Item[] = [];
@@ -418,6 +433,7 @@ async function readPart(sessionId: string, path: string, end?: number, start = 0
     const at = ms(record?.timestamp);
     if (at) rollout.lastAt = at;
     if (record?.type === "session_meta") {
+      if (!cwd && typeof payload.cwd === "string") cwd = payload.cwd;
       if (typeof payload.forked_from_id === "string" && !rollout.forkedFrom) rollout.forkedFrom = payload.forked_from_id;
       const base = payload.history_base;
       if (!rollout.base && base && typeof base.thread_id === "string" && Number.isInteger(base.end_byte_offset)) rollout.base = { id: base.thread_id, end: base.end_byte_offset };
@@ -457,6 +473,8 @@ async function readPart(sessionId: string, path: string, end?: number, start = 0
       rollout.items.push(made);
       return made;
     };
+    const step = item.type === "FileChange" && item.status === "failed" ? null : codexStep(item, cwd);
+    if (step) rollout.steps.push({ step: { sessionId, turnId, at: when, ...step }, after: rollout.items.length - 1 });
     if (item.type === "UserMessage") {
       const text = typed(parts(item.content));
       const images = Array.isArray(item.content) ? item.content.filter((part: any) => /image/i.test(String(part?.type ?? ""))).length : 0;

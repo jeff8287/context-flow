@@ -46,6 +46,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 갈라진 세션에 붙여넣은 글 | 원래 세션이 갈라진 뒤에 한 말을 붙여넣어도 물려받은 것으로 쳐서 선이 없었습니다 | 갈라진 자리 뒤의 말을 붙여넣은 것은 붙여넣기 선으로 잡힙니다 | [#22](https://github.com/jeff8287/context-flow/pull/22) |
 | Claude Code에서 되감은(`/rewind`) 세션 | 되감아 버린 요청과 답까지 대화로 읽혔습니다 | Claude가 지금 기억하는 대화만 읽힙니다 | [#24](https://github.com/jeff8287/context-flow/pull/24) |
 | Claude Code가 대화를 요약한(`/compact`, 자동 요약) 세션 | 요약 글이 사용자의 요청으로 읽혔고, 그 세션에서 고쳐 보내기가 시작하지 못했습니다 | 요약은 요청이 아닙니다. 요약 뒤의 요청은 고쳐 보낼 수 있고, 요약 앞의 요청은 안 되는 까닭을 알려 줍니다 | [#24](https://github.com/jeff8287/context-flow/pull/24) |
+| 툴 호출 | 읽지 않았습니다 | Claude Code의 툴 호출(`tool_use`)과 Codex의 명령 실행, MCP 툴, 웹 찾기, 파일 고침을 턴 안의 단계로 읽습니다. 실패한 툴도 압니다. 되감아 버려진 턴과 갈라져 나온 세션이 물려받은 부분의 단계는 뺍니다. 내보낸 묶음에도 들어가고, 이름 가리기가 적용됩니다. 화면에 그리는 것은 다음 단계입니다 | [#65](https://github.com/jeff8287/context-flow/pull/65) |
 
 ## 알아 둘 것
 

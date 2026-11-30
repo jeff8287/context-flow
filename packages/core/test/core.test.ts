@@ -15,12 +15,12 @@ import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
-import type { Item, Place, Project, Session, Snapshot, Transfer } from "../src/model.ts";
+import type { Item, Place, Project, Session, Snapshot, Step, Transfer } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
-import { goneOf, talkOf } from "../src/read.ts";
+import { goneOf, stepsOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
 import { buildSnapshot, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
 import { standalonePage } from "../src/standalone.ts";
@@ -99,6 +99,71 @@ test("a Claude Code transcript gives the same shapes, and a subagent hangs off i
   assert.deepEqual(transcripts[0].items.map((entry) => Boolean(entry.added?.includes('<context-piece id="cf555"'))), [true, false, false, false]); // what a hook put with the prompt
   assert.match(transcripts[0].items[2].text, /^--- \/work\/app\/a\.py\n\+\+\+ \/work\/app\/a\.py\n@@ -1,1 \+1,1 @@\n-x\n\+y$/);
   assert.equal(transcripts[0].session.activity, "idle");
+});
+
+test("the tools a Claude Code session called are its steps: of what kind, on what, after which item, and whether they went wrong; a turn taken back takes its steps with it", async () => {
+  const home = join(scratchDir, "claude-steps");
+  const cwd = "/work/app";
+  const dir = join(home, "projects", folderName(cwd));
+  mkdirSync(dir, { recursive: true });
+  const user = (uuid: string, parent: string | null, at: string, content: unknown) => line({ type: "user", uuid, parentUuid: parent, cwd, timestamp: "2026-01-01T00:00:" + at + "Z", message: { role: "user", content } });
+  const said = (uuid: string, parent: string, at: string, stop: string, content: unknown[]) => line({ type: "assistant", uuid, parentUuid: parent, cwd, timestamp: "2026-01-01T00:00:" + at + "Z", message: { role: "assistant", model: "m", stop_reason: stop, content } });
+  const use = (id: string, name: string, input: unknown) => ({ type: "tool_use", id, name, input });
+  writeFileSync(join(dir, "s2.jsonl"),
+    user("u1", null, "00", "왜 느린지 봐줘") +
+    said("a1", "u1", "01", "tool_use", [{ type: "text", text: "읽어 보겠습니다" }, use("t1", "Read", { file_path: "/work/app/src/db.py" }), use("t2", "Grep", { pattern: "SELECT .* FROM", path: "/work/app/src" })]) +
+    user("r1", "a1", "02", [{ type: "tool_result", tool_use_id: "t1", content: "…" }, { type: "tool_result", tool_use_id: "t2", content: "…" }]) +
+    said("a2", "r1", "03", "tool_use", [use("t3", "Bash", { command: "pytest -q tests/test_db.py" })]) +
+    user("r2", "a2", "04", [{ type: "tool_result", tool_use_id: "t3", is_error: true, content: "1 failed" }]) +
+    said("a3", "r2", "05", "tool_use", [use("t4", "Task", { subagent_type: "Explore", description: "느린 쿼리 찾기" }), use("t5", "mcp__github__search_issues", { q: "slow" }), use("t6", "WebFetch", { url: "https://example.com/n+1" })]) +
+    said("a4", "a3", "06", "end_turn", [{ type: "text", text: "N+1 쿼리입니다" }]) +
+    user("u2", "a4", "07", "고쳐줘") +
+    said("a5", "u2", "08", "tool_use", [use("t7", "Edit", { file_path: "/work/app/src/db.py" })]) +
+    // taken back to before "고쳐줘" and asked something else: the Edit goes with the turn
+    user("u3", "a4", "09", "테스트만 더해줘") +
+    said("a6", "u3", "10", "end_turn", [use("t8", "Write", { file_path: "/work/app/tests/test_slow.py" }), { type: "text", text: "더했습니다" }]));
+  const { transcripts } = await readClaudeSessions({ id: "p", name: "app", roots: [cwd] }, home, Date.parse("2026-01-03T00:00:00Z"));
+  const [only] = transcripts;
+  const steps = only.steps ?? [];
+  assert.deepEqual(steps.map((step) => [step.kind, step.tool, step.label, Boolean(step.failed)]), [
+    ["read", "Read", "src/db.py", false],
+    ["search", "Grep", "SELECT .* FROM · src", false],
+    ["command", "Bash", "pytest -q tests/test_db.py", true],
+    ["agent", "Task", "Explore · 느린 쿼리 찾기", false],
+    ["other", "mcp__github__search_issues", "github · search_issues", false],
+    ["web", "WebFetch", "https://example.com/n+1", false],
+    ["edit", "Write", "tests/test_slow.py", false],
+  ]);
+  const ids = new Map(only.items.map((item) => [item.id, item.text]));
+  assert.deepEqual(steps.map((step) => ids.get(step.after ?? "")), ["읽어 보겠습니다", "읽어 보겠습니다", "읽어 보겠습니다", "읽어 보겠습니다", "읽어 보겠습니다", "읽어 보겠습니다", "테스트만 더해줘"]);
+  assert.ok(steps.every((step, at) => step.id === "s2~" + Number(step.id.split("~")[1]) && step.sessionId === "s2" && (at === 0 || step.at >= steps[at - 1].at)));
+  assert.equal(stepsOf(steps, "s2").length, 7);
+  assert.equal(stepsOf(steps, "other").length, 0);
+});
+
+test("the tools a Codex thread called are its steps, known by the item they came after in whichever file of the thread they lie", async () => {
+  const path = join(scratchDir, "rollout-steps.jsonl");
+  const item = (at: number, turn: string, body: unknown) => line({ timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString(), type: "event_msg", payload: { type: "item_completed", turn_id: turn, completed_at_ms: Date.UTC(2026, 0, 1, 0, 0, at), item: body } });
+  writeFileSync(path,
+    line({ timestamp: "2026-01-01T00:00:00Z", type: "session_meta", payload: { id: "th", cwd: "/work/app" } }) +
+    item(1, "t1", { type: "UserMessage", content: [{ type: "text", text: "테스트를 돌려줘" }] }) +
+    item(2, "t1", { type: "Reasoning", summary: [] }) +
+    item(3, "t1", { type: "CommandExecution", command: ["bash", "-lc", "npm test"], exit_code: 1, status: "completed" }) +
+    item(4, "t1", { type: "AgentMessage", content: [{ type: "Text", text: "하나가 실패합니다" }] }) +
+    item(5, "t1", { type: "McpToolCall", server: "docs", tool: "lookup" }) +
+    item(6, "t1", { type: "WebSearch", query: "vitest timeout" }) +
+    item(7, "t1", { type: "FileChange", status: "completed", changes: { "/work/app/a.test.ts": { type: "update", unified_diff: "@@\n-a\n+b" } } }) +
+    item(8, "t1", { type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text: "고쳤습니다" }] }));
+  const rollout = await readRollout("th", path);
+  assert.ok(rollout);
+  const text = new Map(rollout.items.map((entry) => [entry.id, entry.kind + ":" + (entry.path ?? entry.text)]));
+  assert.deepEqual(rollout.steps.map((step) => [step.id, step.kind, step.label, Boolean(step.failed), text.get(step.after ?? "")]), [
+    ["th~0", "command", "npm test", true, "prompt:테스트를 돌려줘"],
+    ["th~1", "other", "docs · lookup", false, "answer:하나가 실패합니다"],
+    ["th~2", "web", "vitest timeout", false, "answer:하나가 실패합니다"],
+    ["th~3", "edit", "a.test.ts", false, "answer:하나가 실패합니다"],
+  ]);
+  assert.ok(rollout.steps.every((step) => step.turnId === "t1" && step.sessionId === "th"));
 });
 
 test("a parent outside the project is counted, not drawn", () => {
@@ -367,6 +432,22 @@ test("a bundle holds the chosen sessions with what hangs off them and what ties 
   const whole = makeBundle(snapshot, bodies);
   assert.deepEqual([whole.snapshot.sessions.length, whole.items.length, whole.view], [5, 10, { on: [], theme: "light" }]);
   assert.throws(() => makeBundle(snapshot, bodies, { sessions: ["nobody"] }), /내보낼 세션이 없습니다/);
+});
+
+test("a bundle holds the steps of its sessions, answers for them a session at a time, and covers words in them as everywhere", () => {
+  const { snapshot, bodies } = madeUp();
+  const step = (sessionId: string, n: number, label: string): Step => ({ id: sessionId + "~" + n, sessionId, turnId: null, after: sessionId + ":0", at: 1000 + n, kind: "read", tool: "Read", label });
+  const steps = new Map([["a", [step("a", 0, "/home/kim/app/a.py"), step("a", 1, "notes.md")]], ["sub", [step("sub", 0, "x.py")]], ["c", [step("c", 0, "c.py")]]]);
+  const bundle = makeBundle(snapshot, bodies, { sessions: ["a", "b"] }, steps);
+  assert.deepEqual(bundle.steps?.map((one) => one.id), ["a~0", "a~1", "sub~0"]); // what hangs off a chosen session comes along; the rest does not
+  assert.deepEqual((answer(readBundle(JSON.parse(JSON.stringify(bundle))), "/api/steps?session=a") as { steps: Step[] }).steps.map((one) => one.id), ["a~0", "a~1"]);
+  assert.deepEqual((answer(bundle, "/api/steps?session=b") as { steps: Step[] }).steps, []);
+  const { bundle: masked } = maskBundle(bundle, ["kim"]);
+  assert.equal(masked.steps?.[0].label, "/home/•••/app/a.py");
+  assert.equal(masked.steps?.[0].id, "a~0");
+  // a bundle made before steps were read has none, and answers so
+  const older = readBundle({ ...JSON.parse(JSON.stringify(bundle)), steps: undefined });
+  assert.deepEqual((answer(older, "/api/steps?session=a") as { steps: Step[] }).steps, []);
 });
 
 test("a bundle read back from its file answers what the server would, and refuses the rest", () => {
