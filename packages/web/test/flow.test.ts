@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Session, Step } from "../../core/src/model.ts";
-import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, fitRows, forkTurn, inWindow, LEAST, matchAgents, NAME_ROOM, nestRows, OPEN_H, OPEN_W, opens, PAUSE, PER_MINUTE, REST, roomOf, ROW, rowsOf, TICK, timelineOf, turnAt, turnsBySession, turnsOf, type Row } from "../src/flow.ts";
+import { BAND_MOST, bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, fitRows, forkTurn, inWindow, LEAST, LENS_SHARE, lensDeepest, lensOf, lensOnto, lensStretch, straight, unlens, matchAgents, NAME_ROOM, nestRows, OPEN_H, OPEN_W, opens, PAUSE, PER_MINUTE, REST, roomOf, ROW, rowsOf, TICK, timelineOf, turnAt, turnsBySession, turnsOf, type Row } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -218,4 +218,56 @@ test("of hundreds of cards only those in the window, and a little beside it, are
   assert.ok(seen.length < 20 && seen.at(-1)!.x <= 1250);
   assert.equal(inWindow(cards, -5000, 1, 1000)[0].from, 47); // the bar begins far to the left of the window
   assert.deepEqual(inWindow(cards, 20_000, 1, 1000), []);
+});
+
+test("a lens widens the stretch of a session's work under it and presses the rest to either side, keeping the bar's ends and the order of all on it", () => {
+  const total = 100;
+  const bar = 1000;
+  // not turned: as it is
+  const flat = lensOf(total, bar, 1, 30);
+  for (const m of [0, 10, 55, 100]) assert.equal(flat(m), straight(total, bar)(m));
+  for (const power of [1.5, 4, 50]) {
+    const lens = lensOf(total, bar, power, 30);
+    assert.equal(lens(0), 0);
+    assert.ok(Math.abs(lens(total) - bar) < 1e-9, "the bar keeps its end");
+    const marks = Array.from({ length: 101 }, (_, m) => lens(m));
+    assert.ok(marks.every((x, n) => n === 0 || x >= marks[n - 1]), "the order is kept");
+    const { from, to } = lensStretch(total, power, 30);
+    assert.ok(Math.abs(to - from - total / power) < 1e-9);
+    assert.ok(lens(to) - lens(from) >= bar * Math.min(1, LENS_SHARE) - 1e-9, "the stretch under the lens takes its share");
+    assert.ok(lens(to) - lens(from) >= (to - from) * (bar / total) - 1e-9, "and is no narrower than it was");
+    if (power >= 4) assert.ok(lens(to) - lens(from) > 2 * (to - from) * (bar / total), "turned in further: much wider");
+    // undone: the minute at a place
+    for (const m of [3, 30, 77]) assert.ok(Math.abs(unlens(lens, total, lens(m)) - m) < 1e-6);
+  }
+  // near an end, the stretch keeps inside the session
+  assert.deepEqual(lensStretch(100, 10, 1), { from: 0, to: 10 });
+  assert.deepEqual(lensStretch(100, 10, 99), { from: 90, to: 100 });
+  // and goes no further in than the turn it is about filling it, or twelve seconds
+  assert.equal(lensDeepest(10), 50);
+  assert.equal(lensDeepest(10, 2), 5);
+  assert.equal(lensDeepest(0.1), 1);
+  // a lens is about the turn nearest where it is turned: a pause has nothing to show
+  const line = timelineOf(timed("f", [0, 4], [10, 2]));
+  assert.deepEqual(lensOnto(line, 1), { focus: 2, long: 4 });
+  assert.deepEqual(lensOnto(line, 7.5), { focus: 11, long: 2 }); // between the two, nearer the second
+  assert.deepEqual(lensOnto(timelineOf([]), 3), { focus: 3, long: 0.2 });
+});
+
+test("through a lens, the turns under it stand alone and those pressed aside go together; the room for the cards never outgrows the window", () => {
+  // sixty turns of a minute, one every two minutes
+  const turns = timed("l", ...Array.from({ length: 60 }, (_, n): [number, number] => [n * 2, 1]));
+  const line = timelineOf(turns);
+  const bar = 600;
+  const k = 1;
+  const plain = cardsOf(turns, line, bar, k);
+  const near = lensOf(line.total, bar, 60, 60); // two minutes under the lens, in six tenths of the bar
+  const looked = cardsOf(turns, line, bar, k, CARD, near);
+  const alone = (cards: ReturnType<typeof cardsOf>) => cards.filter((one) => one.from === one.to && one.w * k >= CARD).map((one) => one.from);
+  assert.deepEqual(alone(plain), []); // at this zoom every turn is too narrow
+  assert.ok(alone(looked).length > 0 && alone(looked).every((n) => n >= 28 && n <= 31), "those under the lens stand alone: " + alone(looked));
+  assert.ok(looked[0].to - looked[0].from > 0 && looked.at(-1)!.to - looked.at(-1)!.from > 0, "those pressed aside go together");
+  assert.ok(looked.at(-1)!.x + looked.at(-1)!.w <= bar + 1e-9);
+  // the room for the cards: at most BAND_MOST pixels high on the screen
+  for (const z of [1, 8, 40, 160]) assert.ok(bandOf(bar, H, z).h * z <= BAND_MOST + 1e-9);
 });

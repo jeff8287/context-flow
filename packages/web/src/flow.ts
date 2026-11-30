@@ -56,8 +56,11 @@ export const LINK = 6;
 export function bandOf(bar: number, h: number, k: number) {
   const pad = (px: number) => Math.min(px, px / k);
   const top = pad(8) + 56 / k;
-  return { x: 0, y: top, w: bar, h: Math.max(0, h - top - pad(6)) };
+  return { x: 0, y: top, w: bar, h: Math.max(0, Math.min(h - top - pad(6), BAND_MOST / k)) };
 }
+/** On the screen, in pixels: the most the room for the cards takes, however far the map is zoomed in, so that a
+ *  session close up still fits in the window. */
+export const BAND_MOST = 460;
 
 /** On the screen, in pixels: how wide a card, and how tall the room for the cards, must be for a card to open and
  *  show what happened in its turn; and how wide a card must be to show it as marks under what was asked. */
@@ -139,9 +142,8 @@ export interface Card { from: number; to: number; x: number; w: number; label?: 
  *  a day) that leaves each lot wide enough, and by coarser ones where that is not enough. A lot never reaches over a
  *  folded pause. The units are the clock's, so a lot only ever splits as the map is zoomed in, and where it does is
  *  where the person zooms in: what lies outside the window is not drawn. */
-export function cardsOf(turns: Turn[], line: Timeline, bar: number, k: number, least = CARD): Card[] {
-  const scale = line.total > 0 ? bar / line.total : 0;
-  const card = (from: number, to: number, label?: string): Card => ({ from, to, x: line.spans[from].from * scale, w: (line.spans[to].to - line.spans[from].from) * scale, ...(label !== undefined ? { label } : {}) });
+export function cardsOf(turns: Turn[], line: Timeline, bar: number, k: number, least = CARD, place: Place = straight(line.total, bar)): Card[] {
+  const card = (from: number, to: number, label?: string): Card => ({ from, to, x: place(line.spans[from].from), w: place(line.spans[to].to) - place(line.spans[from].from), ...(label !== undefined ? { label } : {}) });
   const wide = (from: number, to: number) => card(from, to).w * k >= least;
   /** Turns too narrow by themselves, put together by the unit at `level` or a coarser one. */
   const together = (list: number[], level: number): Card[] => {
@@ -183,6 +185,70 @@ export function cardsOf(turns: Turn[], line: Timeline, bar: number, k: number, l
   });
   end();
   return cards;
+}
+
+// ---------- a lens on a session's bar ----------
+
+/** Where a minute of a session's work stands on its bar, in map units from the bar's beginning. */
+export type Place = (minutes: number) => number;
+/** The bar as it is: every minute as wide. */
+export const straight = (total: number, bar: number): Place => (minutes) => (total > 0 ? (minutes / total) * bar : 0);
+
+/** How much of the bar the stretch under the lens takes at most, however far in the lens is turned. */
+export const LENS_SHARE = 0.6;
+/** How far in the lens can be turned on a session of `total` minutes: until the stretch under it is as short as the
+ *  turn it is about (`least` minutes), or twelve seconds. Further in there would be nothing more to see of it. */
+export const lensDeepest = (total: number, least = 0.2) => Math.max(1, total / Math.max(0.2, least));
+
+/** What a lens turned at a minute of a session is about: the turn nearest that minute (a pause or the time between two
+ *  turns has nothing to show), as the middle of that turn and how long it took. */
+export function lensOnto(line: Timeline, minute: number): { focus: number; long: number } {
+  let best = -1;
+  let gap = Infinity;
+  line.spans.forEach((span, n) => {
+    const off = minute < span.from ? span.from - minute : minute > span.to ? minute - span.to : 0;
+    if (off < gap) { gap = off; best = n; }
+  });
+  if (best === -1) return { focus: minute, long: 0.2 };
+  const span = line.spans[best];
+  return { focus: (span.from + span.to) / 2, long: span.to - span.from };
+}
+
+/** The stretch of a session's work under a lens turned `power` times in about `focus` (minutes): a stretch of
+ *  total/power minutes, as near the focus as the session allows. */
+export function lensStretch(total: number, power: number, focus: number): { from: number; to: number } {
+  const long = total / Math.max(1, power);
+  const from = Math.min(Math.max(0, focus - long / 2), total - long);
+  return { from, to: from + long };
+}
+
+/** A session's bar seen through a lens: the stretch about the focus is widened to take a larger share of the bar (up
+ *  to LENS_SHARE as the lens is turned further in), and what lies on either side is pressed into what is left, each
+ *  side in proportion to its minutes. The bar keeps its two ends, and the order of everything on it. power 1: as it is. */
+export function lensOf(total: number, bar: number, power: number, focus: number): Place {
+  if (power <= 1 || total <= 0) return straight(total, bar);
+  const { from, to } = lensStretch(total, power, focus);
+  const share = Math.max(LENS_SHARE, 1 - (1 - LENS_SHARE) * (1 - 1 / power) * 2.5) * bar; // grows smoothly from all of it to LENS_SHARE
+  const inside = Math.max(share, ((to - from) / total) * bar); // never narrower than it would be without the lens
+  const rest = bar - inside;
+  const before = from + (total - to) > 0 ? (rest * from) / (from + (total - to)) : 0;
+  return (minutes) => {
+    if (minutes <= from) return from > 0 ? (minutes / from) * before : 0;
+    if (minutes <= to) return before + ((minutes - from) / (to - from)) * inside;
+    return before + inside + (total - to > 0 ? ((minutes - to) / (total - to)) * (rest - before) : 0);
+  };
+}
+
+/** The minute of a session's work at a place on its bar seen through a lens: the place undone. */
+export function unlens(place: Place, total: number, x: number): number {
+  let lo = 0;
+  let hi = total;
+  for (let n = 0; n < 50; n += 1) {
+    const mid = (lo + hi) / 2;
+    if (place(mid) < x) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
 
 /** The card a turn is in. */

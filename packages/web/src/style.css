@@ -656,7 +656,7 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .rest { position: absolute; top: -20%; bottom: -20%; width: calc(3px / var(--k)); margin-left: calc(-1.5px / var(--k)); background: var(--board); transform: skewX(-18deg); }
 /* close up: a card for each turn, with what was asked, on the session's line; the oldest are folded when they do not all fit */
 #world .tile.flowing .tile-ask { display: none; }
-.tile-flow.cards { top: calc(min(8px, calc(8px / var(--k))) + 56px / var(--k)); bottom: min(6px, calc(6px / var(--k))); pointer-events: auto; }
+.tile-flow.cards { top: calc(min(8px, calc(8px / var(--k))) + 56px / var(--k)); height: min(calc(76px - min(8px, calc(8px / var(--k))) - 56px / var(--k) - min(6px, calc(6px / var(--k)))), calc(460px / var(--k))); pointer-events: auto; } /* (bandOf in flow.ts; at most BAND_MOST on the screen) */
 .turn-row { position: absolute; inset: 0; }
 /* the link that joins the turns into a train, behind them */
 .turn-row::before { content: ""; position: absolute; left: 0; right: 0; top: calc(min(calc(46px / var(--k)), 100%) / 2 - 1.5px / var(--k)); height: calc(3px / var(--k)); border-radius: 2px; background: var(--c); opacity: .7; }
@@ -722,3 +722,8 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 /* no box any more: the name and state are over the bar, and the tile's padding is the room around them */
 #world .tile.flowing { padding-left: 0; padding-right: 0; overflow: visible; }
 #world .tile.flowing .tile-title { white-space: normal; }
+/* a session zoomed into by itself (the lens): the way back to the whole of it, just past its bar's end */
+.lens-off { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: calc(6px / var(--k)); padding: 0 calc(6px / var(--k)); height: calc(18px / var(--k)); line-height: calc(18px / var(--k)); border-radius: calc(9px / var(--k)); border: calc(1px / var(--k)) solid var(--c); background: var(--surface); color: var(--c); font-size: calc(10.5px / var(--k)); font-weight: 650; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+.lens-off:hover { background: var(--c); color: #fff; }
+.tile-flow.cards .lens-off { top: calc(min(46px / var(--k), 100%) / 2); }
+.tile-flow.ticks { pointer-events: auto; }
