@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Session } from "../../core/src/model.ts";
-import { bandOf, CARD, FOLD, inWindow, ROW, stripOf, turnsBySession, turnsOf } from "../src/flow.ts";
+import { bandOf, CARD, cardOf, FOLD, forkTurn, inWindow, LINK, ROW, stripOf, turnAt, turnsBySession, turnsOf } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -83,4 +83,43 @@ test("of hundreds of cards only those in the window, and a few beside it, are ma
   assert.deepEqual(inWindow(100, -5000, 5000, 1000), [46, 64]);
   assert.deepEqual(inWindow(100, 2000, 12_000, 1000), [0, 0]); // all of it beyond the window
   assert.deepEqual(inWindow(0, 0, 100, 1000), [0, 0]);
+});
+
+test("a line meets the turn it is about: the one that holds its item, or the one under way by then; a fork, the last its parent had said", () => {
+  // turns begin at 10, 20 and 30
+  const turns = turnsOf([item("p", 0, "prompt", 10), item("p", 1, "answer", 12), item("p", 2, "prompt", 20), item("p", 3, "change", 22), item("p", 4, "prompt", 30), item("p", 5, "answer", 31)]);
+  assert.equal(turnAt(turns, "p:3"), 1); // the item's own turn
+  assert.equal(turnAt(turns, "p:5", 0), 2);
+  assert.equal(turnAt(turns, "elsewhere:1", 25), 1); // an item of another session (a subagent's): by the time
+  assert.equal(turnAt(turns, undefined, 5), 0); // before any turn: the first
+  assert.equal(turnAt(turns), 2); // nothing to go by: the last
+  assert.equal(turnAt([], "p:1", 10), -1);
+  // a fork made before the third request knows the first two turns: it left after the second
+  assert.equal(forkTurn(turns, "p:4", 99), 1);
+  assert.equal(forkTurn(turns, "p:0", 99), 0); // before the first request: at the first turn all the same
+  assert.equal(forkTurn(turns, undefined, 21), 1); // where it was made is not told: the turn under way when it was
+});
+
+test("the cards of a tile stand side by side in the room for them, a link apart, the folded ones first", () => {
+  const k = 3;
+  const band = bandOf(400, H, k);
+  for (const [count, wide] of [[5, band.w * k], [60, band.w * k]] as const) {
+    const strip = stripOf(count, wide, band.h * k);
+    assert.equal(strip.look, "cards");
+    if (strip.look !== "cards") continue;
+    const shown = Array.from({ length: count - strip.from }, (_, n) => cardOf(400, H, k, count, strip, strip.from + n)!);
+    shown.forEach((card, n) => {
+      assert.ok(card.x >= band.x - 1e-9 && card.x + card.w <= band.x + band.w + 1e-9, "inside the room");
+      if (n) assert.ok(Math.abs(card.x - (shown[n - 1].x + shown[n - 1].w) - LINK / k) < 1e-9, "a link apart");
+      assert.equal(card.y, band.y);
+    });
+    if (strip.from) {
+      const folded = cardOf(400, H, k, count, strip, 0)!;
+      assert.deepEqual(cardOf(400, H, k, count, strip, strip.from - 1), folded); // every folded turn is at the folded card
+      assert.ok(Math.abs(shown[0].x - (folded.x + folded.w) - LINK / k) < 1e-9);
+      assert.ok(Math.abs(folded.w * k - (FOLD - LINK)) < 1e-9);
+    }
+  }
+  assert.equal(cardOf(400, H, 1, 5, { look: "ticks", per: 1 }, 2), null); // from far off there are no cards to meet
+  assert.equal(cardOf(400, H, k, 5, { look: "cards", from: 0 }, 5), null);
 });
