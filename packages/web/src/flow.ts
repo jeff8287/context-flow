@@ -42,24 +42,22 @@ export function turnsBySession(items: ItemHead[]): Map<string, Turn[]> {
   return new Map([...of].map(([id, mine]) => [id, turnsOf(mine)]));
 }
 
-/** On the screen, in pixels: how wide a card must be for what was asked to be read in it, how wide a tick must be to
- *  be told from the next, how wide the folded turns are, and how tall the room for the turns must be for cards. */
+/** On the screen, in pixels: how wide a card must be for what was asked to be read in it, how wide a mark of a turn
+ *  must be to be told from the next, and how tall the room for the turns must be for cards. */
 export const CARD = 96;
 export const TICK = 4;
-export const FOLD = 66;
 export const ROW = 24;
+/** Between two cards that follow one another closely: room for the link that joins them into a train. */
+export const LINK = 6;
 
-/** Where the turns go in a tile shown as its turns, in the map's units, at zoom k: under its title (two lines) and
- *  the line of its state, down to its foot. The tile's letters, and from close up its padding too, keep their size on
- *  the screen (style.css), so the room for the turns grows as the map is zoomed in. */
-export function bandOf(w: number, h: number, k: number) {
+/** Where the cards go in a tile shown as its turns, in the map's units, at zoom k: under its name (two lines) and the
+ *  line of its state, down to its foot, along its bar. The tile's letters, and from close up its padding too, keep
+ *  their size on the screen (style.css), so the room for the cards grows as the map is zoomed in. */
+export function bandOf(bar: number, h: number, k: number) {
   const pad = (px: number) => Math.min(px, px / k);
-  const top = pad(10) + 56 / k;
-  const bottom = pad(9);
-  return { x: pad(15), y: top, w: w - pad(15) - pad(11), h: Math.max(0, h - top - bottom) };
+  const top = pad(8) + 56 / k;
+  return { x: 0, y: top, w: bar, h: Math.max(0, h - top - pad(6)) };
 }
-/** Between two cards: room for the link that joins them into a train. */
-export const LINK = 12;
 
 /** On the screen, in pixels: how wide a card, and how tall the room for the cards, must be for a card to open and
  *  show what happened in its turn; and how wide a card must be to show it as marks under what was asked. */
@@ -67,28 +65,133 @@ export const OPEN_W = 170;
 export const OPEN_H = 120;
 export const MARKS_W = 120;
 
-/** How a tile shows its turns, given the room for them on the screen (wide, tall: pixels).
- *  ticks: one tick for every `per` turns. cards: the turns from `from` on, one card each; those before are folded;
- *  each card `each` pixels wide, and open (showing what happened in its turn) when it is large enough. */
-export type Strip = { look: "ticks"; per: number } | { look: "cards"; from: number; each: number; open: boolean };
+/** Close enough for cards (the room for them tall enough), or from far off a bar with a mark for each turn. */
+export const cardsFit = (tall: number) => tall >= ROW;
+/** Whether a card opens at zoom k, under a room for the cards `tall` map units high: a turn of its own, large enough. */
+export const opens = (card: { from: number; to: number; w: number }, k: number, tall: number) => card.from === card.to && card.w * k >= OPEN_W && tall * k >= OPEN_H;
 
-export function stripOf(count: number, wide: number, tall: number): Strip {
-  if (tall >= ROW && wide >= 2 * CARD && count > 0) {
-    const from = count * CARD <= wide ? 0 : count - Math.max(1, Math.floor((wide - FOLD) / CARD));
-    const each = (wide - (from ? FOLD : 0) + LINK) / (count - from) - LINK;
-    return { look: "cards", from, each, open: each >= OPEN_W && tall >= OPEN_H };
-  }
-  return { look: "ticks", per: Math.max(1, Math.ceil((count * TICK) / Math.max(1, wide))) };
+// ---------- a session along the time it was at work ----------
+
+const MINUTE = 60_000;
+/** A pause longer than this, between turns or within one, is folded: it takes REST minutes on the bar, whatever its length. */
+export const PAUSE = 15 * MINUTE;
+export const REST = 1;
+/** Minutes: the least a turn takes on the bar, so that one that was over in a moment can still be seen. */
+export const LEAST = 0.25;
+/** Map units for a minute of work: an hour is 600. Every session is drawn on this one scale; the map zooms far enough
+ *  either way (map.ts) to see a whole session of days and to read a turn of seconds. */
+export const PER_MINUTE = 10;
+/** The least length of a bar, and the least room a tile takes for its name. */
+export const BAR_LEAST = 8;
+export const NAME_ROOM = 150;
+
+/** Where each turn lies on a session's bar, in minutes of work from its beginning; and where pauses were folded. */
+export interface Timeline { spans: { from: number; to: number }[]; rests: number[]; total: number }
+
+/** A session laid along the time it was at work. A turn runs from its request to its last item; a pause longer than
+ *  PAUSE is folded. now: for a session at work, the last turn runs on until now (unless that too is a long pause). */
+export function timelineOf(turns: Turn[], now?: number): Timeline {
+  const spans: Timeline["spans"] = [];
+  const rests: number[] = [];
+  let at = 0;
+  let last = turns[0]?.at ?? 0;
+  const pass = (to: number) => {
+    const gap = to - last;
+    if (gap > PAUSE) { rests.push(at + REST / 2); at += REST; }
+    else if (gap > 0) at += gap / MINUTE;
+    last = Math.max(last, to);
+  };
+  turns.forEach((turn, n) => {
+    pass(turn.at);
+    const from = at;
+    for (const item of turn.items) pass(item.at);
+    if (now !== undefined && n === turns.length - 1) pass(now);
+    at = Math.max(at, from + LEAST);
+    spans.push({ from, to: at });
+  });
+  return { spans, rests, total: at };
 }
 
-/** Which of n cards, side by side over a band, lie in the window: the band's left and right edges are at x0 and x1 on
- *  the screen, and the window runs from 0 to view. A few beyond each side are kept, so that a small move needs no redrawing. */
-export function inWindow(n: number, x0: number, x1: number, view: number): [number, number] {
-  if (n <= 0 || x1 <= x0) return [0, 0];
-  const each = (x1 - x0) / n;
-  const lo = Math.max(0, Math.floor((0 - x0) / each) - 4);
-  const hi = Math.min(n, Math.ceil((view - x0) / each) + 4);
-  return lo < hi ? [lo, hi] : [0, 0];
+/** How long a session's bar is, and how much room its tile takes (its name may be longer than its bar). */
+export const barOf = (line: Timeline) => Math.max(BAR_LEAST, line.total * PER_MINUTE);
+export const roomOf = (line: Timeline) => Math.max(barOf(line), NAME_ROOM);
+
+/** The units turns that are too narrow to be shown one by one are put together by: the clock's own, as a calendar's
+ *  are. Each is said as a time of day or a day; past the last, whatever is left goes together. */
+const two = (n: number) => String(n).padStart(2, "0");
+const clockOf = (at: Date) => two(at.getHours()) + ":" + two(at.getMinutes());
+const UNITS: { ms: number; say: (at: Date) => string }[] = [
+  { ms: 5 * MINUTE, say: clockOf },
+  { ms: 15 * MINUTE, say: clockOf },
+  { ms: 60 * MINUTE, say: (at) => at.getHours() + "시" },
+  { ms: 6 * 60 * MINUTE, say: (at) => at.getHours() + "시부터" },
+  { ms: 24 * 60 * MINUTE, say: (at) => two(at.getMonth() + 1) + "-" + two(at.getDate()) },
+];
+/** Which unit of the day a moment is in, by the local clock (a day is the person's day). */
+const unitOf = (at: number, ms: number) => Math.floor((at - new Date(at).getTimezoneOffset() * MINUTE) / ms);
+
+/** A card on a session's bar: one turn, or turns put together. from, to: the first and last turn in it. x, w: where it
+ *  stands on the bar, in map units. label: for turns put together, the time of day they are of. */
+export interface Card { from: number; to: number; x: number; w: number; label?: string }
+
+/** The cards of a session's bar at zoom k. Each turn wide enough on the screen (least: pixels) is a card of its own;
+ *  neighbours that are not are put together by the finest unit of the clock (5 minutes, a quarter, an hour, six hours,
+ *  a day) that leaves each lot wide enough, and by coarser ones where that is not enough. A lot never reaches over a
+ *  folded pause. The units are the clock's, so a lot only ever splits as the map is zoomed in, and where it does is
+ *  where the person zooms in: what lies outside the window is not drawn. */
+export function cardsOf(turns: Turn[], line: Timeline, bar: number, k: number, least = CARD): Card[] {
+  const scale = line.total > 0 ? bar / line.total : 0;
+  const card = (from: number, to: number, label?: string): Card => ({ from, to, x: line.spans[from].from * scale, w: (line.spans[to].to - line.spans[from].from) * scale, ...(label !== undefined ? { label } : {}) });
+  const wide = (from: number, to: number) => card(from, to).w * k >= least;
+  /** Turns too narrow by themselves, put together by the unit at `level` or a coarser one. */
+  const together = (list: number[], level: number): Card[] => {
+    if (list.length === 1) return [card(list[0], list[0])];
+    if (level >= UNITS.length) return [card(list[0], list.at(-1)!, "")];
+    const unit = UNITS[level];
+    const lots: number[][] = [];
+    for (const n of list) {
+      const last = lots.at(-1);
+      if (last && unitOf(turns[last[0]].at, unit.ms) === unitOf(turns[n].at, unit.ms)) last.push(n);
+      else lots.push([n]);
+    }
+    const out: Card[] = [];
+    let narrow: number[] = []; // lots too narrow at this unit, one after another: put together by a coarser one
+    const flush = () => { if (narrow.length) out.push(...together(narrow, level + 1)); narrow = []; };
+    for (const lot of lots) {
+      if (lot.length > 1 && wide(lot[0], lot.at(-1)!)) { flush(); out.push(card(lot[0], lot.at(-1)!, unit.say(new Date(turns[lot[0]].at)))); }
+      else narrow.push(...lot);
+    }
+    flush();
+    return out;
+  };
+  // the turns as runs between folded pauses; in a run, those wide enough stand alone
+  const cards: Card[] = [];
+  let run: number[] = [];
+  const end = () => {
+    let narrow: number[] = [];
+    const flush = () => { if (narrow.length) cards.push(...together(narrow, 0)); narrow = []; };
+    for (const n of run) {
+      if (wide(n, n)) { flush(); cards.push(card(n, n)); }
+      else narrow.push(n);
+    }
+    flush();
+    run = [];
+  };
+  turns.forEach((_, n) => {
+    if (n > 0 && line.rests.some((rest) => rest > line.spans[n - 1].to && rest < line.spans[n].from)) end();
+    run.push(n);
+  });
+  end();
+  return cards;
+}
+
+/** The card a turn is in. */
+export const cardFor = (cards: Card[], turn: number) => cards.find((one) => turn >= one.from && turn <= one.to) ?? null;
+
+/** The cards that lie in the window, and a little beside it: the bar begins at x0 on the screen at zoom k, and the
+ *  window runs from 0 to view. */
+export function inWindow(cards: Card[], x0: number, k: number, view: number): Card[] {
+  return cards.filter((one) => x0 + (one.x + one.w) * k > -view * 0.25 && x0 + one.x * k < view * 1.25);
 }
 
 /** Which turn an end of a line is at: the turn that holds the item, or failing that, the last turn begun by then.
@@ -114,16 +217,12 @@ export function forkTurn(turns: Turn[], before: string | undefined, at: number):
   return turnAt(turns, undefined, at);
 }
 
-/** Where a turn's card stands in a tile drawn at zoom k, in the map's units from the tile's upper left corner; for a
- *  turn that is folded, the folded turns' card. Null when the tile shows ticks. Mirrors style.css (.tile-flow.cards). */
-export function cardOf(w: number, h: number, k: number, count: number, strip: Strip, turn: number): { x: number; y: number; w: number; h: number } | null {
-  if (strip.look !== "cards" || turn < 0 || turn >= count) return null;
-  const band = bandOf(w, h, k);
-  const tall = strip.open ? band.h : Math.min(band.h, 46 / k);
-  if (turn < strip.from) return { x: band.x, y: band.y, w: (FOLD - LINK) / k, h: tall };
-  const x0 = band.x + (strip.from ? FOLD / k : 0);
-  const each = (band.x + band.w - x0 + LINK / k) / (count - strip.from);
-  return { x: x0 + (turn - strip.from) * each, y: band.y, w: each - LINK / k, h: tall };
+/** Where a turn's card stands in a tile, in map units from the tile's upper left corner, at zoom k: the card of the
+ *  turn, or of the lot it is in; null when it has none. An open card takes all the room for the cards. */
+export function cardBox(cards: Card[], turn: number, band: { y: number; h: number }, k: number, open = false): { x: number; y: number; w: number; h: number } | null {
+  const card = cardFor(cards, turn);
+  if (!card) return null;
+  return { x: card.x, y: band.y, w: Math.max(card.w, 1 / k), h: open ? band.h : Math.min(band.h, 46 / k) };
 }
 
 /** One line of an open turn: what the agent said, a change it made, or a tool it called. */

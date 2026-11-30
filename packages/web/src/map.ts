@@ -11,8 +11,8 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session, Step } from "../../core/src/model.ts";
-import { bandOf, cardOf, FOLD, forkTurn, inWindow, MARKS_W, matchAgents, nestRows, rowsOf, stripOf, turnAt, turnsBySession, type Row, type Strip, type Turn } from "./flow.ts";
-import { GX, GY, H, W, layout, placeZones, planZones, widthOf, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
+import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, forkTurn, inWindow, LINK, MARKS_W, matchAgents, nestRows, opens, roomOf, rowsOf, TICK, timelineOf, turnAt, turnsBySession, type Card, type Row, type Timeline, type Turn } from "./flow.ts";
+import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, call, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
 
@@ -47,8 +47,24 @@ const SNAP = 11; // half the board's dot grid
 let placed = new Map<string, Spot>();
 let widths = new Map<string, number>();
 const wideOf = (id: string) => widths.get(id) ?? W;
-/** Each session's turns, as last drawn. */
+/** Each session's turns, as last drawn; where they lie along the time it was at work; and how long its bar is. */
 let turnsBy = new Map<string, Turn[]>();
+let timelines = new Map<string, Timeline>();
+let bars = new Map<string, number>();
+/** A session's bar as drawn at zoom k: from far off a mark for each turn (or lot of turns); close up, once the room
+ *  under its name is tall enough, a card for each, and open ones where a card is large enough. */
+function barAt(id: string, k: number) {
+  const turns = turnsBy.get(id) ?? [];
+  const line = timelines.get(id) ?? { spans: [], rests: [], total: 0 };
+  const bar = bars.get(id) ?? BAR_LEAST;
+  const band = bandOf(bar, H, k);
+  const near = turns.length > 0 && cardsFit(band.h * k);
+  const cards = turns.length ? cardsOf(turns, line, bar, k, near ? CARD : TICK) : [];
+  const open = (card: Card) => near && opens(card, k, band.h);
+  return { turns, line, bar, band, near, cards, open };
+}
+/** From far off, where the bar runs along the tile's foot (style.css: .tile-flow.ticks). */
+const footOf = (k: number) => { const tall = Math.max(4, 7 / k); return { y: H - Math.min(6, 6 / k) - tall, h: tall }; };
 /** Where lines meet each session's turns, as last drawn: by turn, the edges of the tile they leave or enter by. The
  *  cards of those turns are marked on that edge. */
 let portsBy = new Map<string, Map<number, Set<Side>>>();
@@ -211,15 +227,17 @@ const NEAR = 1.35;
 const MORE = 64;
 const levelOf = (k: number) => (k < FAR ? "far" : k < NEAR ? "mid" : "near");
 
-/** How far in the map can be zoomed: far enough to read one turn of a long session. */
-const DEEPEST = 32;
+/** How far in the map can be zoomed: far enough to read one turn of a long session; and how far out: far enough to see
+ *  the whole of a session that was at work for days (its bar is as long as the time it took). */
+const DEEPEST = 160;
+const FARTHEST = 0.02;
 /** One step in or out: to the middle of the next level, about the middle of the window. Past the levels, twice as far each step. */
 export function stepZoom(dir: 1 | -1) {
   if (!zoom) return;
   const host = el<HTMLElement>("map");
   const k = d3.zoomTransform(host).k;
-  const stops = [0.55, 1, 1.6, 3, 6, 12, 24];
-  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? DEEPEST : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
+  const stops = [0.05, 0.15, 0.3, 0.55, 1, 1.6, 3, 6, 12, 24, 48, 96];
+  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? DEEPEST : [...stops].reverse().find((stop) => stop < k - 0.02) ?? FARTHEST;
   d3.select(host).transition().duration(240).call(zoom.scaleTo, next);
 }
 
@@ -234,7 +252,7 @@ export function drawMap() {
   hidePeek();
   svg.selectAll("*").remove();
   if (!zoom) {
-    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, DEEPEST]).on("zoom", (event) => {
+    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([FARTHEST, DEEPEST]).on("zoom", (event) => {
       hidePeek();
       world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
@@ -270,23 +288,27 @@ export function drawMap() {
   const known = new Set(projectsOn().map((one) => one.id));
   const partOf = (session: Session) => (!zones ? "" : session.projectId && known.has(session.projectId) ? session.projectId : projectsOn()[0].id);
   const parts: Zone[] = zones ? zoneOrder(projectsOn().map((one) => ({ id: one.id, sessions: sessions.filter((session) => partOf(session) === one.id) })), flows) : [{ id: "", sessions }];
-  if (planned?.key !== key) planned = { key, plan: planZones(parts, flows, shares, { w: box.width - 48, h: box.height - above - below - 14 }) };
+  // each session along the time it was at work: its tile takes the room of its bar, or of its name when that is longer
+  turnsBy = turnsBySession(state.snap!.items);
+  timelines = new Map(sessions.map((session) => [session.id, timelineOf(turnsBy.get(session.id) ?? [], session.activity === "running" ? state.snap!.madeAt : undefined)]));
+  bars = new Map([...timelines].map(([id, line]) => [id, barOf(line)]));
+  widths = new Map([...timelines].map(([id, line]) => [id, roomOf(line)]));
+  const wideAs = (session: Session) => wideOf(session.id);
+  if (planned?.key !== key) planned = { key, plan: planZones(parts, flows, shares, { w: box.width - 48, h: box.height - above - below - 14 }, wideAs) };
   let spots: Map<string, Spot>;
   let frames = new Map<string, Frame>();
   zoneOf = new Map(sessions.map((session) => [session.id, partOf(session)]));
   if (zones) {
-    const set = placeZones(parts, flows, shares, planned.plan, pins);
+    const set = placeZones(parts, flows, shares, planned.plan, pins, undefined, wideAs);
     spots = set.spots;
     frames = set.frames;
     shifts = set.shift;
   } else {
-    spots = layout(sessions, flows, shares, planned.plan.each);
+    spots = layout(sessions, flows, shares, planned.plan.each, wideAs);
     for (const [id, spot] of pins) if (spots.has(id)) spots.set(id, spot);
     shifts = new Map();
   }
   placed = spots;
-  widths = new Map(sessions.map((session) => [session.id, widthOf(session)]));
-  turnsBy = turnsBySession(state.snap!.items);
   el<HTMLElement>("tidy").hidden = ![...pins.keys()].some((id) => ids.has(id));
   // Fit the whole picture in the window; it is set again only when the sessions shown, what ties them, or the window
   // changed, so that a refresh does not undo where the user moved to. (Worked out before the lines are drawn: how
@@ -298,7 +320,7 @@ export function drawMap() {
   const wide = Math.max(...bounds.map((one) => one.x + one.w)) - left;
   const tall = Math.max(...bounds.map((one) => one.y + one.h)) - top;
   pictured = { x: left, y: top, w: wide, h: tall };
-  const fit = Math.max(0.45, Math.min(1, (box.width - 40) / wide, (box.height - above - below) / tall)); // from far off only names are shown, in letters that can still be read at this
+  const fit = Math.max(FARTHEST, Math.min(1, (box.width - 40) / wide, (box.height - above - below) / tall)); // the whole picture: a long session's bar is long
   const free = box.height - above - below - tall * fit;
   fitted = d3.zoomIdentity.translate(Math.max(20, (box.width - wide * fit) / 2) - left * fit, above + Math.max(0, free) * 0.35 - top * fit).scale(fit);
   const scale = key !== shown ? fit : d3.zoomTransform(host).k;
@@ -394,35 +416,34 @@ export function drawMap() {
     const [x, y] = way.points[way.points.length - 1];
     return way.into === "left" ? arrow(into.x - 1, y, "left") : way.into === "right" ? arrow(into.r + 1, y, "right") : way.into === "top" ? arrow(x, into.y - 1, "top") : arrow(x, into.b + 1, "bottom");
   };
-  // Where a tile shows its turns as cards, a line meets the turn it is about: on the tile's edge under (or over) that
-  // turn's card, the edge that faces the line's other end. From far off it meets the tile, as it always did.
-  const stripBy = new Map<string, Strip>();
-  for (const session of sessions) {
-    const band = bandOf(wideOf(session.id), H, scale);
-    stripBy.set(session.id, stripOf((turnsBy.get(session.id) ?? []).length, band.w * scale, band.h * scale));
-  }
   const ports = new Map<string, Map<number, Set<Side>>>();
   /** How many lines have left each card by each side so far: each next one keeps a little apart from those before. */
   const leaving = new Map<string, number>();
-  /** Where a line meets a turn's card, and by which side; null when the tile shows no cards. A line goes on from the
-   *  last turn by the card's right side and comes into the first by its left, as the train would go on; otherwise
-   *  it leaves or comes in under the card, or over it when the other end is above. */
+  /** Where a line meets a session: close up, the card of the turn it is about (or of the lot that turn is in), by the
+   *  card's side - a line goes on from the last turn by the right and comes into the first by the left, as the train
+   *  would go on, and otherwise leaves or comes in under the card (over it when the other end is above). From far off,
+   *  an end of the session's bar. Null when the session has no turns. */
   const port = (id: string, turn: number, other: string, end: "from" | "to"): { x: number; y: number; side: Side } | null => {
-    const turns = turnsBy.get(id) ?? [];
-    const strip = stripBy.get(id)!;
-    const card = cardOf(wideOf(id), H, scale, turns.length, strip, turn);
-    if (!card || strip.look !== "cards") return null;
+    const drawn = barAt(id, scale);
+    if (!drawn.turns.length) return null;
     const me = at(id);
     const them = at(other);
-    const first = turn < strip.from || (strip.from === 0 && turn === 0);
-    const side: Side = end === "to" && first && them.cx < me.x ? "left" : end === "from" && turn === turns.length - 1 && them.x > me.r - 1 ? "right" : them.b <= me.y + 8 ? "top" : "bottom";
-    const marked = turn < strip.from ? -1 : turn; // a folded turn: the folded card is marked
+    if (!drawn.near) {
+      const foot = footOf(scale);
+      const y = me.y + foot.y + foot.h / 2;
+      const side: Side = end === "from" ? (them.cx >= me.x + drawn.bar / 2 ? "right" : "left") : them.cx < me.x + drawn.bar / 2 ? "left" : "right";
+      return { x: side === "right" ? me.x + drawn.bar : me.x, y, side };
+    }
+    const card = cardFor(drawn.cards, turn);
+    const box = card ? cardBox(drawn.cards, turn, drawn.band, scale, drawn.open(card)) : null;
+    if (!card || !box) return null;
+    const side: Side = end === "to" && card.from === 0 && them.cx < me.x ? "left" : end === "from" && card.to === drawn.turns.length - 1 && them.x > me.x + drawn.bar - 1 ? "right" : them.b <= me.y + 8 ? "top" : "bottom";
     const mine = ports.get(id) ?? new Map<number, Set<Side>>();
-    mine.set(marked, (mine.get(marked) ?? new Set()).add(side));
+    mine.set(card.from, (mine.get(card.from) ?? new Set()).add(side));
     ports.set(id, mine);
-    const x = me.x + card.x;
-    const y = me.y + card.y;
-    return side === "left" ? { x, y: y + card.h / 2, side } : side === "right" ? { x: x + card.w, y: y + card.h / 2, side } : { x: x + card.w / 2, y: side === "top" ? y : y + card.h, side };
+    const x = me.x + box.x;
+    const y = me.y + box.y;
+    return side === "left" ? { x, y: y + box.h / 2, side } : side === "right" ? { x: x + box.w, y: y + box.h / 2, side } : { x: x + box.w / 2, y: side === "top" ? y : y + box.h, side };
   };
   /** A curve from one place to another that leaves and arrives along the given ways (unit steps), and how much it bends. */
   const bent = (p0: [number, number], d0: [number, number], p3: [number, number], d3: [number, number]) => {
@@ -568,12 +589,13 @@ export function drawMap() {
       // Out from under (or over) a turn that is not the last, towards a tile beyond the train: it runs along the train
       // first, just clear of it, and turns towards the other end past the train's end, so that it crosses none of the
       // later turns and where it left them is plain to see.
-      const beyond = b.x > a.r - 1 ? 1 : b.r < a.x + 1 ? -1 : 0;
+      const barEnd = a.x + (bars.get(flow.from) ?? 0);
+      const beyond = b.x > barEnd - 1 ? 1 : b.r < a.x + 1 ? -1 : 0;
       if (pa && (pa.side === "bottom" || pa.side === "top") && beyond) {
         const down = pa.side === "bottom" ? 1 : -1;
         const lane = pa.y + down * (16 + apart * 9) / Math.max(1, scale);
         const turn = 8 / Math.max(1, scale);
-        const end = beyond > 0 ? a.r : a.x;
+        const end = beyond > 0 ? barEnd : a.x;
         curves = [[p0[0], p0[1], p0[0], lane, p0[0], lane, p0[0] + beyond * turn, lane], [p0[0] + beyond * turn, lane, end, lane], bent([end, lane], [beyond, 0], p3, d3)];
         d = drawn(curves);
         bend = curves[2];
@@ -719,7 +741,7 @@ export function drawMap() {
   for (const item of state.snap!.items) if (item.kind === "prompt") asked.set(item.sessionId, item.label);
   for (const session of sessions) {
     const spot = spots.get(session.id)!;
-    const tile = h("button", "tile " + session.activity + (state.open === session.id ? " open" : ""));
+    const tile = h("button", "tile flowing " + session.activity + (state.open === session.id ? " open" : "")); // (no box: a name, a state, a bar)
     tile.dataset.id = session.id;
     tile.style.left = spot.x + "px";
     tile.style.top = spot.y + "px";
@@ -819,15 +841,14 @@ function laterFlows() {
   flowing = requestAnimationFrame(drawFlows);
 }
 
-/** Zoom in on one session until its tile spans the window, about its middle. */
-function zoomInto(id: string) {
+/** Zoom in on a stretch of a session's bar (a lot of turns put together) until it spans the window, about its middle. */
+function zoomOnto(id: string, card: Card) {
   const spot = placed.get(id);
   if (!zoom || !spot) return;
   const host = el<HTMLElement>("map");
   const box = host.getBoundingClientRect();
-  const w = wideOf(id);
-  const k = Math.min(DEEPEST, Math.max(d3.zoomTransform(host).k * 1.5, (box.width - 60) / w));
-  const to = d3.zoomIdentity.translate(box.width / 2 - (spot.x + w / 2) * k, box.height / 2 - (spot.y + H / 2) * k).scale(k);
+  const k = Math.min(DEEPEST, Math.max(d3.zoomTransform(host).k * 1.5, (box.width - 120) / Math.max(card.w, 1)));
+  const to = d3.zoomIdentity.translate(box.width / 2 - (spot.x + card.x + card.w / 2) * k, box.height / 2 - (spot.y + H / 2) * k).scale(k);
   d3.select(host).transition().duration(320).call(zoom.transform, to);
 }
 
@@ -843,35 +864,41 @@ function drawFlows() {
     const box = tile.querySelector<HTMLElement>(".tile-flow");
     const session = state.sessions.get(id);
     if (!spot || !box || !session) return;
-    const w = wideOf(id);
     const left = view.applyX(spot.x);
-    if (left + w * view.k < 0 || left > room.width || view.applyY(spot.y + H) < 0 || view.applyY(spot.y) > room.height) return;
-    const turns = turnsBy.get(id) ?? [];
-    const band = bandOf(w, H, view.k);
-    const strip = stripOf(turns.length, band.w * view.k, band.h * view.k);
+    if (left + wideOf(id) * view.k < 0 || left > room.width || view.applyY(spot.y + H) < 0 || view.applyY(spot.y) > room.height) return;
+    const drawn = barAt(id, view.k);
+    const { turns, line, bar, band } = drawn;
+    const scale = line.total > 0 ? bar / line.total : 0;
     const live = session.activity === "running" ? (session.needs ? "needs" : "live") : "";
     const marks = portsBy.get(id);
     const marked = (turn: number) => [...(marks?.get(turn) ?? [])].map((side) => " port-" + side).join("");
-    if (strip.look === "ticks") {
-      const sig = "t" + strip.per + "/" + turns.length + "/" + live;
+    const shown = inWindow(drawn.cards, left, view.k, room.width); // of hundreds of cards, those in the window
+    const rests = () => line.rests.map((rest) => { const mark = h("i", "rest"); mark.style.left = rest * scale + "px"; mark.title = "15분 넘게 쉰 자리"; return mark; });
+    box.style.width = bar + "px";
+    if (!drawn.near) {
+      // from far off: the bar, and on it a mark for each turn (or each lot of turns), as long as the time it took
+      const sig = "t" + bar + "/" + shown.map((one) => one.from + "-" + one.to).join(",") + "/" + live;
       if (box.dataset.sig === sig) return;
       box.dataset.sig = sig;
-      tile.classList.remove("flowing");
       box.className = "tile-flow ticks";
       box.textContent = "";
-      for (let at = 0; at < turns.length; at += strip.per) box.append(h("i", "tick" + (live && at + strip.per >= turns.length ? " " + live : "")));
+      for (const one of shown) {
+        const mark = h("i", "tick" + (live && one.to === turns.length - 1 ? " " + live : ""));
+        mark.style.left = one.x + "px";
+        mark.style.width = one.w + "px";
+        box.append(mark);
+      }
+      box.append(...rests());
       return;
     }
-    // Cards. With hundreds of turns only those in the window are made; the rest of the row is room kept for them.
-    const shown = turns.length - strip.from;
-    const x0 = left + (band.x * view.k) + (strip.from ? FOLD : 0);
-    const x1 = left + (band.x + band.w) * view.k;
-    const [lo, hi] = shown > 24 ? inWindow(shown, x0, x1, room.width) : [0, shown];
-    // close enough, what happened in each turn: marks under what was asked, and then, once a card opens, a line each
-    const steps = strip.each >= MARKS_W ? stepsFor(session) : null;
-    const lines = strip.open ? Math.max(1, Math.floor((band.h * view.k - 66) / 17)) : 0; // under what was asked (two lines), a line each
+    // Close up: a card for each turn wide enough, and lots of turns put together by the clock's units
+    const single = (one: Card) => one.from === one.to;
+    const marking = shown.some((one) => single(one) && one.w * view.k >= MARKS_W);
+    const steps = marking ? stepsFor(session) : null;
+    const lines = Math.max(1, Math.floor((band.h * view.k - 66) / 17)); // under what was asked (two lines), a line each
+    const opened = shown.some((one) => drawn.open(one));
     // an open turn's calls of subagents, with what each subagent did: its own lines, under the call
-    const kids = strip.open && steps ? (state.graph.kids.get(id) ?? []).filter((kid) => kid.origin === "subagent") : [];
+    const kids = opened && steps ? (state.graph.kids.get(id) ?? []).filter((kid) => kid.origin === "subagent") : [];
     const agents = kids.length && steps ? matchAgents(steps, kids) : new Map<string, string>();
     const innerOf = (rows: Row[]) => rows.map((row) => {
       const kid = row.step ? state.sessions.get(agents.get(row.step) ?? "") : undefined;
@@ -879,63 +906,66 @@ function drawFlows() {
       const said = stepsFor(kid) ?? [];
       return (turnsBy.get(kid.id) ?? []).flatMap((turn, n) => rowsOf(turn, said, n === 0)).map((one) => ({ ...one, session: kid.id }));
     });
-    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (strip.each >= MARKS_W ? "m" : "") + lines + "/" + kids.map((kid) => stepsBy.get(kid.id)?.steps?.length ?? "-").join(",");
+    const sig = "c" + bar + "/" + shown.map((one) => one.from + "-" + one.to + (drawn.open(one) ? "o" : one.w * view.k >= MARKS_W ? "m" : "")).join(",") + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (opened ? lines : 0) + "/" + kids.map((kid) => stepsBy.get(kid.id)?.steps?.length ?? "-").join(",");
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    tile.classList.add("flowing");
     box.className = "tile-flow cards";
     box.textContent = "";
-    if (strip.from) {
-      const fold = h("span", "turn-fold" + marked(-1), "턴 " + strip.from + "개");
-      fold.title = "앞의 턴 " + strip.from + "개가 접혀 있습니다. 더 확대하면 펴집니다. 누르면 이 세션을 창에 맞게 키웁니다";
-      fold.onclick = (event) => { event.stopPropagation(); zoomInto(id); };
-      box.append(fold);
-    }
     const row = h("span", "turn-row");
-    for (let at = lo; at < hi; at += 1) {
-      const turn = turns[strip.from + at];
-      const last = strip.from + at === turns.length - 1;
-      const card = h("span", "turn" + (strip.open ? " open" : "") + (last && live ? " " + live : "") + marked(strip.from + at));
-      card.style.left = (at / shown) * 100 + "%"; // (the row reaches past the band by one link, so that every card is as wide)
-      card.style.width = "calc(" + 100 / shown + "% - 12px / var(--k))";
+    for (const one of shown) {
+      const card = h("span", "turn" + (single(one) ? "" : " lot") + (drawn.open(one) ? " open" : "") + (live && one.to === turns.length - 1 ? " " + live : "") + marked(one.from));
+      card.style.left = one.x + "px";
+      card.style.width = "max(calc(1px / var(--k)), calc(" + one.w + "px - " + LINK + "px / var(--k)))";
+      if (!single(one)) {
+        // turns put together: when, and how many; pressed, the lot is zoomed in on until its turns stand apart
+        const count = one.to - one.from + 1;
+        card.append(h("span", "turn-ask", (one.label ? one.label + " · " : "") + "턴 " + count));
+        card.title = "턴 " + turns[one.from].n + "–" + turns[one.to].n + " (" + count + "개) · " + clock(turns[one.from].at) + "부터 · 누르면 이 묶음을 키웁니다";
+        card.onclick = (event) => { event.stopPropagation(); hidePeek(); zoomOnto(id, one); };
+        row.append(card);
+        continue;
+      }
+      const turn = turns[one.from];
+      const open = drawn.open(one);
       const asked = turn.prompt?.label ?? "앞선 대화";
       const head = h("span", "turn-ask");
       head.append(h("b", "", turn.n ? String(turn.n) : "·"), asked);
       // an open card is laid out at the screen's size and shrunk back by the zoom: letters a pixel high, laid out and
       // then blown up, would not line up
-      const inner = strip.open ? h("span", "turn-in") : card;
-      if (strip.open) card.append(inner);
+      const inner = open ? h("span", "turn-in") : card;
+      if (open) card.append(inner);
       inner.append(head);
-      const rows = steps && (strip.each >= MARKS_W) ? rowsOf(turn, steps, strip.from + at === 0) : null;
-      if (rows && !strip.open && rows.length) {
+      const rows = steps && one.w * view.k >= MARKS_W ? rowsOf(turn, steps, one.from === 0) : null;
+      if (rows && !open && rows.length) {
         // not open yet: a mark for each thing that happened, under what was asked
         const ticks = h("span", "turn-marks");
-        for (const one of rows.slice(0, 60)) ticks.append(h("i", "k-" + one.kind + (one.failed ? " failed" : "")));
+        for (const each of rows.slice(0, 60)) ticks.append(h("i", "k-" + each.kind + (each.failed ? " failed" : "")));
         card.append(ticks);
       }
-      if (rows && strip.open) {
+      if (rows && open) {
         const list = h("span", "turn-steps");
-        for (const one of nestRows(rows, innerOf(rows), lines)) {
-          const line = h("span", "step k-" + one.kind + (one.failed ? " failed" : "") + (one.folded ? " folded" : "") + (one.depth ? " depth" : ""));
-          if (one.folded) line.append("… " + one.folded + "개 더");
-          else line.append(h("i", "", KIND_WORD[one.kind]), one.label);
-          if (one.failed) line.title = "실패한 툴";
-          line.onclick = (event) => { event.stopPropagation(); hidePeek(); if (one.folded) zoomInto(id); else act.openChat(one.session ?? id, one.item); };
-          list.append(line);
+        for (const each of nestRows(rows, innerOf(rows), lines)) {
+          const item = h("span", "step k-" + each.kind + (each.failed ? " failed" : "") + (each.folded ? " folded" : "") + (each.depth ? " depth" : ""));
+          if (each.folded) item.append("… " + each.folded + "개 더");
+          else item.append(h("i", "", KIND_WORD[each.kind]), each.label);
+          if (each.failed) item.title = "실패한 툴";
+          item.onclick = (event) => { event.stopPropagation(); hidePeek(); if (each.folded) zoomOnto(id, one); else act.openChat(each.session ?? id, each.item); };
+          list.append(item);
         }
         if (!rows.length) list.append(h("span", "step none", "아직 아무 일도 없습니다"));
         inner.append(list);
       }
-      card.title = (turn.n ? "턴 " + turn.n : "첫 요청 앞") + " · " + clock(turn.at) + (turn.answers ? " · 답 " + turn.answers : "") + (turn.changes ? " · 변경 " + turn.changes : "") + "\n" + asked;
+      const took = Math.max(0, Math.round((line.spans[one.from].to - line.spans[one.from].from) * 10) / 10);
+      card.title = (turn.n ? "턴 " + turn.n : "첫 요청 앞") + " · " + clock(turn.at) + " · " + (took >= 1 ? Math.round(took) + "분" : "1분 안") + (turn.answers ? " · 답 " + turn.answers : "") + (turn.changes ? " · 변경 " + turn.changes : "") + "\n" + asked;
       card.onclick = (event) => { event.stopPropagation(); hidePeek(); act.openChat(id, turn.id); };
       row.append(card);
     }
-    box.append(row);
+    box.append(row, ...rests());
   });
   // Close up, the lines meet the cards of their turns, and the cards move as the map is zoomed: the lines are laid
-  // out again for the new zoom (from far off they meet the tiles, which do not move).
+  // out again for the new zoom.
   const lines = state.graph.flows.length + state.graph.shares.length > 0;
-  if (lines && Math.max(view.k, linesAt) > 1.02 && Math.abs(view.k / linesAt - 1) > 0.015) {
+  if (lines && Math.abs(view.k / linesAt - 1) > 0.015) {
     cancelAnimationFrame(again);
     again = requestAnimationFrame(() => { if (shown) drawMap(); });
   }

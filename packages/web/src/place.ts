@@ -28,9 +28,12 @@ export interface Frame { x: number; y: number; w: number; h: number }
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
 /** Where each session's tile goes, from the upper left corner on. room: how wide the picture may be before a row is begun. */
-export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number): Map<string, Spot> {
+/** How wide a session's tile is: by default by its turns; the map gives the room its bar of working time and its name take. */
+export type Width = (session: Session) => number;
+
+export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number, wideAs: Width = widthOf): Map<string, Spot> {
   const spots = new Map<string, Spot>();
-  const width = new Map(sessions.map((session) => [session.id, widthOf(session)]));
+  const width = new Map(sessions.map((session) => [session.id, wideAs(session)]));
   const root = new Map(sessions.map((session) => [session.id, session.id]));
   const find = (id: string): string => { let at = id; while (root.get(at) !== at) at = root.get(at)!; return at; };
   for (const flow of flows) root.set(find(flow.from), find(flow.to));
@@ -182,7 +185,7 @@ export function zoneOrder(zones: Zone[], flows: Flow[]): Zone[] {
 }
 
 /** The zones set out by a plan. pins: where tiles were put by hand, each a place within its own zone. */
-export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: Plan, pins: Map<string, Spot> = new Map(), laid?: Map<string, Map<string, Spot>>): Placed {
+export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: Plan, pins: Map<string, Spot> = new Map(), laid?: Map<string, Map<string, Spot>>, wideAs: Width = widthOf): Placed {
   const byId = new Map(zones.map((zone) => [zone.id, zone]));
   const spots = new Map<string, Spot>();
   const frames = new Map<string, Frame>();
@@ -195,10 +198,10 @@ export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: 
       const zone = byId.get(id);
       if (!zone?.sessions.length) continue;
       const ids = new Set(zone.sessions.map((session) => session.id));
-      const local = laid?.get(id) ?? layout(zone.sessions, flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to)), shares.filter((share) => ids.has(share.a) && ids.has(share.b)), plan.each);
+      const local = laid?.get(id) ?? layout(zone.sessions, flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to)), shares.filter((share) => ids.has(share.a) && ids.has(share.b)), plan.each, wideAs);
       const at = (session: string) => pins.get(session) ?? local.get(session)!;
       const all = [...ids].map(at);
-      const width = new Map(zone.sessions.map((session) => [session.id, widthOf(session)]));
+      const width = new Map(zone.sessions.map((session) => [session.id, wideAs(session)]));
       const left = Math.min(...all.map((spot) => spot.x));
       const top = Math.min(...all.map((spot) => spot.y));
       const wide = Math.max(...[...ids].map((session) => at(session).x + width.get(session)!)) - left;
@@ -220,7 +223,7 @@ export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: 
  *  life): tried for several widths of a zone and every way of breaking the zones into rows. Of the ways that come
  *  out the same size, the one with the fewest rows, and then the widest. view: the room the picture has.
  *  With one zone this settles how wide a single project lays itself out. */
-export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: { w: number; h: number }): Plan {
+export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: { w: number; h: number }, wideAs: Width = widthOf): Plan {
   const ids = zones.filter((zone) => zone.sessions.length).map((zone) => zone.id);
   let best: { plan: Plan; size: number } | null = null;
   // every way of breaking the zones into rows, in their order; with many zones, only the even ways
@@ -247,10 +250,10 @@ export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: {
     for (const zone of zones) {
       if (!zone.sessions.length) continue;
       const mine = new Set(zone.sessions.map((session) => session.id));
-      laid.set(zone.id, layout(zone.sessions, flows.filter((flow) => mine.has(flow.from) && mine.has(flow.to)), shares.filter((share) => mine.has(share.a) && mine.has(share.b)), each));
+      laid.set(zone.id, layout(zone.sessions, flows.filter((flow) => mine.has(flow.from) && mine.has(flow.to)), shares.filter((share) => mine.has(share.a) && mine.has(share.b)), each, wideAs));
     }
     for (const rows of ways) {
-      const frames = [...placeZones(zones, flows, shares, { each, rows }, undefined, laid).frames.values()];
+      const frames = [...placeZones(zones, flows, shares, { each, rows }, undefined, laid, wideAs).frames.values()];
       if (!frames.length) continue;
       const wide = Math.max(...frames.map((frame) => frame.x + frame.w)) - Math.min(...frames.map((frame) => frame.x));
       const high = Math.max(...frames.map((frame) => frame.y + frame.h)) - Math.min(...frames.map((frame) => frame.y));

@@ -36,6 +36,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 확대해 턴이 카드로 펼쳐지면 세션의 테두리가 사라지고 턴이 기차처럼 이어집니다. 갈라짐, 조각, 붙여넣기, 같은 파일의 선이 그 턴에 바로 붙어, 몇 번째 턴에서 갈라졌고 어느 턴에서 어느 턴으로 넘어갔는지 보입니다 | 지도를 확대 | [DESIGN.md](DESIGN.md) '확대할수록 안이 펼쳐진다', [DEMO.md](DEMO.md) 11절 | [#63](https://github.com/jeff8287/context-flow/pull/63) |
 | 턴 카드를 더 확대하면 카드가 열려, 그 턴에서 에이전트가 한 일(답, 툴 호출, 서브에이전트 호출, 변경)이 차례대로 보입니다. 실패한 툴은 빨갛고, 줄을 누르면 대화가 그 자리로 갑니다 | 지도를 확대 | [USAGE.md](USAGE.md) 2절, [DEMO.md](DEMO.md) 11절 | [#67](https://github.com/jeff8287/context-flow/pull/67) |
 | 열린 턴의 서브에이전트 호출 아래에, 그 서브에이전트가 한 일이 그 자리에서 들여 쓴 줄로 펼쳐집니다. 누르면 서브에이전트의 대화가 열립니다 | 지도를 확대 | [DESIGN.md](DESIGN.md) '확대할수록 안이 펼쳐진다', [DEMO.md](DEMO.md) 11절 | [#69](https://github.com/jeff8287/context-flow/pull/69) |
+| 세션의 막대와 턴 카드의 길이가 일한 시간이 됩니다(모든 세션이 한 눈금, 15분 넘게 쉰 자리는 접음). 읽기에 너무 좁은 턴들은 시계의 단위로 묶여 '14시 · 턴 5'처럼 보이고, 확대하는 자리부터 잘게 풀립니다 | 지도 | [DESIGN.md](DESIGN.md) '확대할수록 안이 펼쳐진다', [DEMO.md](DEMO.md) 11절 | [#71](https://github.com/jeff8287/context-flow/pull/71) |
 
 ## 기록을 읽는 법이 바뀐 것
 

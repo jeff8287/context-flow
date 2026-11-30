@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Session, Step } from "../../core/src/model.ts";
-import { bandOf, CARD, cardOf, fitRows, FOLD, forkTurn, inWindow, LINK, matchAgents, nestRows, OPEN_H, OPEN_W, ROW, rowsOf, stripOf, turnAt, turnsBySession, turnsOf, type Row, type Strip } from "../src/flow.ts";
+import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, fitRows, forkTurn, inWindow, LEAST, matchAgents, NAME_ROOM, nestRows, OPEN_H, OPEN_W, opens, PAUSE, PER_MINUTE, REST, roomOf, ROW, rowsOf, TICK, timelineOf, turnAt, turnsBySession, turnsOf, type Row } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -56,37 +56,6 @@ test("tiles that are not all as wide still stand apart: a column is as wide as i
   for (const id of ids) assert.ok(box(id).r + placed.shift.get("p")!.x <= frame.x + frame.w, id + " sticks out of its frame");
 });
 
-const pick = (strip: Strip) => (strip.look === "cards" ? { look: strip.look, from: strip.from, open: strip.open } : strip);
-
-test("a tile shows ticks from far off, cards close up, and folds the oldest turns that do not fit", () => {
-  assert.deepEqual(stripOf(12, 150, 3), { look: "ticks", per: 1 }); // no room in height for cards
-  assert.deepEqual(stripOf(200, 150, 3), { look: "ticks", per: 6 }); // a tick for every few turns where each would be too thin
-  assert.deepEqual(stripOf(5, CARD * 1.5, 80), { look: "ticks", per: 1 }); // not wide enough for two cards
-  assert.deepEqual(pick(stripOf(5, CARD * 5, ROW)), { look: "cards", from: 0, open: false }); // all fit
-  const some = stripOf(40, CARD * 6, 60);
-  assert.equal(some.look, "cards");
-  if (some.look === "cards") {
-    assert.equal(40 - some.from, Math.floor((CARD * 6 - FOLD) / CARD)); // the newest that fit beside the folded ones
-    assert.ok(some.from > 0);
-  }
-  // zoomed further in, fewer are folded, and in the end none
-  const room = (k: number) => bandOf(400, H, k);
-  const folded = [1, 2, 4, 8, 16, 32].map((k) => { const band = room(k); const strip = stripOf(60, band.w * k, band.h * k); return strip.look === "cards" ? strip.from : 60; });
-  assert.ok(folded.every((n, at) => at === 0 || n <= folded[at - 1]), "fewer folded the further in: " + folded);
-  assert.equal(folded.at(-1), 0);
-  assert.equal(folded[0], 60, "from the fitted map only ticks");
-  // the room for the turns grows as the map is zoomed in, and is none at all from far off
-  assert.equal(room(0.5).h, 0);
-  assert.ok(room(1.4).h * 1.4 >= ROW);
-});
-
-test("of hundreds of cards only those in the window, and a few beside it, are made", () => {
-  assert.deepEqual(inWindow(100, 0, 10_000, 1000), [0, 14]); // a hundred pixels each, the window the first ten of them
-  assert.deepEqual(inWindow(100, -5000, 5000, 1000), [46, 64]);
-  assert.deepEqual(inWindow(100, 2000, 12_000, 1000), [0, 0]); // all of it beyond the window
-  assert.deepEqual(inWindow(0, 0, 100, 1000), [0, 0]);
-});
-
 test("a line meets the turn it is about: the one that holds its item, or the one under way by then; a fork, the last its parent had said", () => {
   // turns begin at 10, 20 and 30
   const turns = turnsOf([item("p", 0, "prompt", 10), item("p", 1, "answer", 12), item("p", 2, "prompt", 20), item("p", 3, "change", 22), item("p", 4, "prompt", 30), item("p", 5, "answer", 31)]);
@@ -100,48 +69,6 @@ test("a line meets the turn it is about: the one that holds its item, or the one
   assert.equal(forkTurn(turns, "p:4", 99), 1);
   assert.equal(forkTurn(turns, "p:0", 99), 0); // before the first request: at the first turn all the same
   assert.equal(forkTurn(turns, undefined, 21), 1); // where it was made is not told: the turn under way when it was
-});
-
-test("the cards of a tile stand side by side in the room for them, a link apart, the folded ones first", () => {
-  const k = 3;
-  const band = bandOf(400, H, k);
-  for (const [count, wide] of [[5, band.w * k], [60, band.w * k]] as const) {
-    const strip = stripOf(count, wide, band.h * k);
-    assert.equal(strip.look, "cards");
-    if (strip.look !== "cards") continue;
-    const shown = Array.from({ length: count - strip.from }, (_, n) => cardOf(400, H, k, count, strip, strip.from + n)!);
-    shown.forEach((card, n) => {
-      assert.ok(card.x >= band.x - 1e-9 && card.x + card.w <= band.x + band.w + 1e-9, "inside the room");
-      if (n) assert.ok(Math.abs(card.x - (shown[n - 1].x + shown[n - 1].w) - LINK / k) < 1e-9, "a link apart");
-      assert.equal(card.y, band.y);
-    });
-    if (strip.from) {
-      const folded = cardOf(400, H, k, count, strip, 0)!;
-      assert.deepEqual(cardOf(400, H, k, count, strip, strip.from - 1), folded); // every folded turn is at the folded card
-      assert.ok(Math.abs(shown[0].x - (folded.x + folded.w) - LINK / k) < 1e-9);
-      assert.ok(Math.abs(folded.w * k - (FOLD - LINK)) < 1e-9);
-    }
-  }
-  assert.equal(cardOf(400, H, 1, 5, { look: "ticks", per: 1 }, 2), null); // from far off there are no cards to meet
-  assert.equal(cardOf(400, H, k, 5, { look: "cards", from: 0, each: 60, open: false }, 5), null);
-});
-
-test("a card opens once it is large enough, and an open card reaches down to the tile's foot", () => {
-  const few = stripOf(3, 3 * OPEN_W + 2 * LINK, OPEN_H); // three cards just wide enough, a link between each two
-  assert.ok(few.look === "cards" && few.open && Math.abs(few.each - OPEN_W) < 1e-9);
-  const narrow = stripOf(3, 3 * OPEN_W + 2 * LINK - 3, OPEN_H);
-  assert.ok(narrow.look === "cards" && !narrow.open, "not wide enough");
-  const low = stripOf(3, 3 * OPEN_W + 2 * LINK, OPEN_H - 1);
-  assert.ok(low.look === "cards" && !low.open, "not tall enough");
-  // the card of a turn that has opened takes the whole height of the room for the cards
-  const k = 8;
-  const band = bandOf(274, H, k);
-  const strip = stripOf(3, band.w * k, band.h * k);
-  assert.ok(strip.look === "cards" && strip.open);
-  assert.equal(cardOf(274, H, k, 3, strip, 1)!.h, band.h);
-  const shut = stripOf(3, band.w * 1.6, band.h * 1.6);
-  assert.ok(shut.look === "cards" && !shut.open);
-  assert.ok(cardOf(274, H, 1.6, 3, shut, 1)!.h < bandOf(274, H, 1.6).h + 1e-9);
 });
 
 test("an open turn lists what happened in it in order, leaves out the steps that only changed a file, and folds the middle when it does not fit", () => {
@@ -191,4 +118,104 @@ test("what a subagent did goes under the call that made it, as far as the room l
   assert.deepEqual(nestRows(rows, inner, 20).map((one) => one.label), ["a", "call", "x1", "x2", "x3", "x4", "x5", "b"]);
   // too many lines of its own: folded as before, and nothing under the calls
   assert.deepEqual(nestRows([...rows, ...rows, ...rows], [...inner, ...inner, ...inner], 5).map((one) => one.folded ?? one.label), ["a", "call", "b", 5, "b"]);
+});
+
+const MIN = 60_000;
+/** Turns at the given minutes: each a request, then an answer `took` minutes later. */
+const timed = (session: string, ...turns: [number, number][]) => turnsOf(turns.flatMap(([at, took], n) => [{ ...item(session, 2 * n, "prompt"), at: at * MIN }, { ...item(session, 2 * n + 1, "answer"), at: (at + took) * MIN }]));
+
+test("a session is laid along the time it was at work: each turn as long as it took, pauses of more than a quarter of an hour folded", () => {
+  const turns = timed("s", [0, 3], [5, 1], [60, 2], [62, 0]);
+  const line = timelineOf(turns);
+  // 3 minutes; 2 minutes of the person's own between; 1 minute; a pause of 54 minutes folded to REST; 2 minutes; at once
+  assert.deepEqual(line.spans, [{ from: 0, to: 3 }, { from: 5, to: 6 }, { from: 6 + REST, to: 8 + REST }, { from: 8 + REST, to: 8 + REST + LEAST }]);
+  assert.deepEqual(line.rests, [6 + REST / 2]);
+  assert.equal(line.total, 8 + REST + LEAST);
+  // a long pause within a turn is folded too
+  const within = turnsOf([{ ...item("w", 0, "prompt"), at: 0 }, { ...item("w", 1, "answer"), at: 2 * MIN }, { ...item("w", 2, "answer"), at: 3 * 60 * MIN }]);
+  assert.deepEqual(timelineOf(within), { spans: [{ from: 0, to: 2 + REST }], rests: [2 + REST / 2], total: 2 + REST });
+  // a turn at work runs on until now, unless now is a long pause away
+  assert.equal(timelineOf(timed("r", [0, 1]), 4 * MIN).total, 4);
+  assert.equal(timelineOf(timed("r", [0, 1]), 4 * 60 * MIN).total, 1 + REST);
+  assert.deepEqual(timelineOf([]), { spans: [], rests: [], total: 0 });
+  assert.ok(PAUSE === 15 * MIN);
+});
+
+/** One turn that works steadily for so many minutes: an answer every five. */
+const steady = (session: string, minutes: number) => turnsOf([{ ...item(session, 0, "prompt"), at: 0 }, ...Array.from({ length: minutes / 5 }, (_, n) => ({ ...item(session, n + 1, "answer"), at: (n + 1) * 5 * MIN }))]);
+
+test("every session is drawn on one scale: its bar as long as its working time, its tile as long as that or its name", () => {
+  const hour = timelineOf(steady("h", 60));
+  assert.equal(barOf(hour), 60 * PER_MINUTE);
+  assert.equal(roomOf(hour), Math.max(60 * PER_MINUTE, NAME_ROOM));
+  const moment = timelineOf(timed("m", [0, 0]));
+  assert.equal(barOf(moment), Math.max(BAR_LEAST, LEAST * PER_MINUTE));
+  assert.equal(roomOf(moment), NAME_ROOM); // a short session's tile is as long as its name needs; its bar stays short
+  assert.equal(barOf(timelineOf(steady("t", 120))), 2 * barOf(hour));
+});
+
+test("turns too narrow to read are put together by the clock's units, finer as the map is zoomed in, never over a folded pause", () => {
+  // a morning: twelve turns of half a minute, one every two minutes from 09:00, a long one at 09:30, a pause, two more
+  const nine = new Date(2026, 10, 30, 9, 0).getTime() / MIN;
+  const spec: [number, number][] = [...Array.from({ length: 12 }, (_, n): [number, number] => [nine + 2 * n, 0.5]), [nine + 30, 12], [nine + 120, 0.5], [nine + 122, 0.5]];
+  const turns = timed("c", ...spec);
+  const line = timelineOf(turns);
+  const bar = barOf(line);
+  const at = (k: number) => cardsOf(turns, line, bar, k);
+  const runs = (cards: ReturnType<typeof at>) => cards.map((one) => (one.from === one.to ? String(one.from) : one.from + "-" + one.to + (one.label ? " " + one.label : "")));
+  // every turn is in exactly one card, in order
+  for (const k of [0.5, 1, 2, 4, 8, 16, 64]) {
+    const cards = at(k);
+    assert.deepEqual(cards.flatMap((one) => Array.from({ length: one.to - one.from + 1 }, (_, n) => one.from + n)), turns.map((_, n) => n), "k " + k);
+    assert.ok(cards.every((one, n) => n === 0 || one.x >= cards[n - 1].x + cards[n - 1].w - 1e-9));
+  }
+  // far: the morning's short turns go together by the quarter or the hour; the long one stands alone once it is wide enough
+  const far = runs(at(1));
+  assert.ok(far.includes("12"), "the twelve-minute turn stands alone: " + far);
+  assert.ok(far.some((one) => one.startsWith("0-")), "the short ones go together: " + far);
+  // a lot never reaches over the folded pause before 11:00
+  for (const k of [0.25, 1, 4]) assert.ok(at(k).every((one) => !(one.from <= 12 && one.to >= 13)), "over the pause at k " + k);
+  // closer, the lots get finer, and in the end every turn stands alone
+  const counts = [1, 2, 4, 8, 16, 64].map((k) => at(k).length);
+  assert.ok(counts.every((n, i) => i === 0 || n >= counts[i - 1]), "finer as it zooms in: " + counts);
+  assert.equal(at(64).length, turns.length);
+  // the same zoom, the same lots; and a lot is said by its time of day
+  assert.deepEqual(runs(at(2)), runs(at(2)));
+  assert.ok(at(1).filter((one) => one.label).every((one) => /^\d\d:\d\d$|시|^\d\d-\d\d$|^$/.test(one.label!)), JSON.stringify(at(1).map((one) => one.label)));
+  // from far off the same, with marks as narrow as TICK
+  assert.ok(cardsOf(turns, line, bar, 1, TICK).length >= at(1).length);
+});
+
+test("a line meets the card its turn is in; a card opens once it is large enough, and then takes the whole room for cards", () => {
+  const turns = timed("o", [0, 10], [10.5, 0.2], [10.8, 0.2], [11.1, 10]);
+  const line = timelineOf(turns);
+  const bar = barOf(line);
+  const k = 2;
+  const cards = cardsOf(turns, line, bar, k);
+  const band = bandOf(bar, H, k);
+  assert.ok(cardsFit(band.h * k));
+  assert.ok(!cardsFit(bandOf(bar, H, 0.5).h * 0.5), "from far off: no room for cards");
+  // the two short turns between are one lot: a line to either meets it
+  const lot = cardFor(cards, 1)!;
+  assert.deepEqual([lot.from, lot.to], [1, 2]);
+  assert.deepEqual(cardBox(cards, 2, band, k), cardBox(cards, 1, band, k));
+  assert.equal(cardBox(cards, 9, band, k), null);
+  assert.ok(cardBox(cards, 0, band, k)!.h <= 46 / k + 1e-9);
+  // opening: a turn of its own, wide and tall enough on the screen
+  const alone = cardFor(cards, 0)!;
+  assert.ok(!opens(lot, 50, 100), "a lot never opens");
+  assert.equal(opens(alone, k, band.h), alone.w * k >= OPEN_W && band.h * k >= OPEN_H);
+  assert.ok(opens({ from: 0, to: 0, w: OPEN_W / 8 }, 8, OPEN_H / 8));
+  assert.ok(!opens({ from: 0, to: 0, w: OPEN_W / 8 - 0.01 }, 8, OPEN_H / 8));
+  assert.equal(cardBox(cards, 0, band, k, true)!.h, band.h);
+  assert.ok(ROW > 0 && CARD > TICK);
+});
+
+test("of hundreds of cards only those in the window, and a little beside it, are made", () => {
+  const cards = Array.from({ length: 100 }, (_, n) => ({ from: n, to: n, x: n * 100, w: 90 }));
+  const seen = inWindow(cards, 0, 1, 1000);
+  assert.equal(seen[0].from, 0);
+  assert.ok(seen.length < 20 && seen.at(-1)!.x <= 1250);
+  assert.equal(inWindow(cards, -5000, 1, 1000)[0].from, 47); // the bar begins far to the left of the window
+  assert.deepEqual(inWindow(cards, 20_000, 1, 1000), []);
 });
