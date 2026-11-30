@@ -11,7 +11,7 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session, Step } from "../../core/src/model.ts";
-import { bandOf, cardOf, fitRows, FOLD, forkTurn, inWindow, MARKS_W, rowsOf, stripOf, turnAt, turnsBySession, type Row, type Strip, type Turn } from "./flow.ts";
+import { bandOf, cardOf, FOLD, forkTurn, inWindow, MARKS_W, matchAgents, nestRows, rowsOf, stripOf, turnAt, turnsBySession, type Row, type Strip, type Turn } from "./flow.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, widthOf, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, call, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
@@ -807,7 +807,8 @@ function stepsFor(session: Session): Step[] | null {
   void call<{ steps: Step[] }>("/api/steps?session=" + encodeURIComponent(session.id))
     .then((got) => { stepsBy.set(session.id, { at: session.updatedAt, steps: got.steps }); })
     .catch(() => { stepsBy.set(session.id, { at: session.updatedAt, steps: [] }); }) // (an older bundle, a session gone: no steps to show)
-    .finally(() => { document.querySelectorAll<HTMLElement>('#world .tile[data-id="' + CSS.escape(session.id) + '"] .tile-flow').forEach((box) => { box.dataset.sig = ""; }); laterFlows(); });
+    // (a subagent's steps show inside its parent's tile: every tile is looked at again)
+    .finally(() => { document.querySelectorAll<HTMLElement>("#world .tile-flow").forEach((box) => { box.dataset.sig = ""; }); laterFlows(); });
   return kept?.steps ?? null;
 }
 const KIND_WORD: Record<Row["kind"], string> = { answer: "답", change: "변경", read: "읽기", search: "찾기", command: "명령", edit: "고침", web: "웹", agent: "에이전트", other: "툴" };
@@ -869,7 +870,16 @@ function drawFlows() {
     // close enough, what happened in each turn: marks under what was asked, and then, once a card opens, a line each
     const steps = strip.each >= MARKS_W ? stepsFor(session) : null;
     const lines = strip.open ? Math.max(1, Math.floor((band.h * view.k - 66) / 17)) : 0; // under what was asked (two lines), a line each
-    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (strip.each >= MARKS_W ? "m" : "") + lines;
+    // an open turn's calls of subagents, with what each subagent did: its own lines, under the call
+    const kids = strip.open && steps ? (state.graph.kids.get(id) ?? []).filter((kid) => kid.origin === "subagent") : [];
+    const agents = kids.length && steps ? matchAgents(steps, kids) : new Map<string, string>();
+    const innerOf = (rows: Row[]) => rows.map((row) => {
+      const kid = row.step ? state.sessions.get(agents.get(row.step) ?? "") : undefined;
+      if (!kid) return null;
+      const said = stepsFor(kid) ?? [];
+      return (turnsBy.get(kid.id) ?? []).flatMap((turn, n) => rowsOf(turn, said, n === 0)).map((one) => ({ ...one, session: kid.id }));
+    });
+    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (strip.each >= MARKS_W ? "m" : "") + lines + "/" + kids.map((kid) => stepsBy.get(kid.id)?.steps?.length ?? "-").join(",");
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     tile.classList.add("flowing");
@@ -905,12 +915,12 @@ function drawFlows() {
       }
       if (rows && strip.open) {
         const list = h("span", "turn-steps");
-        for (const one of fitRows(rows, lines)) {
-          const line = h("span", "step k-" + one.kind + (one.failed ? " failed" : "") + (one.folded ? " folded" : ""));
+        for (const one of nestRows(rows, innerOf(rows), lines)) {
+          const line = h("span", "step k-" + one.kind + (one.failed ? " failed" : "") + (one.folded ? " folded" : "") + (one.depth ? " depth" : ""));
           if (one.folded) line.append("… " + one.folded + "개 더");
           else line.append(h("i", "", KIND_WORD[one.kind]), one.label);
           if (one.failed) line.title = "실패한 툴";
-          line.onclick = (event) => { event.stopPropagation(); hidePeek(); if (one.folded) zoomInto(id); else act.openChat(id, one.item); };
+          line.onclick = (event) => { event.stopPropagation(); hidePeek(); if (one.folded) zoomInto(id); else act.openChat(one.session ?? id, one.item); };
           list.append(line);
         }
         if (!rows.length) list.append(h("span", "step none", "아직 아무 일도 없습니다"));

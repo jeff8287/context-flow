@@ -199,6 +199,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     { at: now - 5 * HOUR + 8 * MINUTE, text: TESTED, end: true },
   ], { name: "count", said: [
     { at: now - 5 * HOUR + 2 * MINUTE, user: "tests/test_reserve.py의 재현 코드를 스무 번 돌려 중복이 몇 번 나는지 세어줘." },
+    { at: now - 5 * HOUR + 2 * MINUTE + 20_000, text: "재현 테스트를 스무 번 돌리겠습니다.", bash: "for i in $(seq 20); do pytest -q tests/test_reserve.py -k double; done" },
     { at: now - 5 * HOUR + 3 * MINUTE, text: "스무 번 중 일곱 번 중복이 났습니다.", end: true },
   ] });
   // at work right now, and stopped until the person allows something: what the live files written by run.ts say
