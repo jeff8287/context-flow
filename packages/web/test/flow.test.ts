@@ -1,8 +1,8 @@
 // A session as its turns, along a tile that grows with them: tried with made-up items and sessions, without a page.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ItemHead, Session } from "../../core/src/model.ts";
-import { bandOf, CARD, cardOf, FOLD, forkTurn, inWindow, LINK, ROW, stripOf, turnAt, turnsBySession, turnsOf } from "../src/flow.ts";
+import type { ItemHead, Session, Step } from "../../core/src/model.ts";
+import { bandOf, CARD, cardOf, fitRows, FOLD, forkTurn, inWindow, LINK, OPEN_H, OPEN_W, ROW, rowsOf, stripOf, turnAt, turnsBySession, turnsOf, type Strip } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -56,11 +56,13 @@ test("tiles that are not all as wide still stand apart: a column is as wide as i
   for (const id of ids) assert.ok(box(id).r + placed.shift.get("p")!.x <= frame.x + frame.w, id + " sticks out of its frame");
 });
 
+const pick = (strip: Strip) => (strip.look === "cards" ? { look: strip.look, from: strip.from, open: strip.open } : strip);
+
 test("a tile shows ticks from far off, cards close up, and folds the oldest turns that do not fit", () => {
   assert.deepEqual(stripOf(12, 150, 3), { look: "ticks", per: 1 }); // no room in height for cards
   assert.deepEqual(stripOf(200, 150, 3), { look: "ticks", per: 6 }); // a tick for every few turns where each would be too thin
   assert.deepEqual(stripOf(5, CARD * 1.5, 80), { look: "ticks", per: 1 }); // not wide enough for two cards
-  assert.deepEqual(stripOf(5, CARD * 5, ROW), { look: "cards", from: 0 }); // all fit
+  assert.deepEqual(pick(stripOf(5, CARD * 5, ROW)), { look: "cards", from: 0, open: false }); // all fit
   const some = stripOf(40, CARD * 6, 60);
   assert.equal(some.look, "cards");
   if (some.look === "cards") {
@@ -121,5 +123,48 @@ test("the cards of a tile stand side by side in the room for them, a link apart,
     }
   }
   assert.equal(cardOf(400, H, 1, 5, { look: "ticks", per: 1 }, 2), null); // from far off there are no cards to meet
-  assert.equal(cardOf(400, H, k, 5, { look: "cards", from: 0 }, 5), null);
+  assert.equal(cardOf(400, H, k, 5, { look: "cards", from: 0, each: 60, open: false }, 5), null);
+});
+
+test("a card opens once it is large enough, and an open card reaches down to the tile's foot", () => {
+  const few = stripOf(3, 3 * OPEN_W + 2 * LINK, OPEN_H); // three cards just wide enough, a link between each two
+  assert.ok(few.look === "cards" && few.open && Math.abs(few.each - OPEN_W) < 1e-9);
+  const narrow = stripOf(3, 3 * OPEN_W + 2 * LINK - 3, OPEN_H);
+  assert.ok(narrow.look === "cards" && !narrow.open, "not wide enough");
+  const low = stripOf(3, 3 * OPEN_W + 2 * LINK, OPEN_H - 1);
+  assert.ok(low.look === "cards" && !low.open, "not tall enough");
+  // the card of a turn that has opened takes the whole height of the room for the cards
+  const k = 8;
+  const band = bandOf(274, H, k);
+  const strip = stripOf(3, band.w * k, band.h * k);
+  assert.ok(strip.look === "cards" && strip.open);
+  assert.equal(cardOf(274, H, k, 3, strip, 1)!.h, band.h);
+  const shut = stripOf(3, band.w * 1.6, band.h * 1.6);
+  assert.ok(shut.look === "cards" && !shut.open);
+  assert.ok(cardOf(274, H, 1.6, 3, shut, 1)!.h < bandOf(274, H, 1.6).h + 1e-9);
+});
+
+test("an open turn lists what happened in it in order, leaves out the steps that only changed a file, and folds the middle when it does not fit", () => {
+  const items = [item("s", 0, "prompt", 10), item("s", 1, "answer", 11), item("s", 2, "change", 14), item("s", 3, "answer", 15), item("s", 4, "prompt", 20), item("s", 5, "answer", 21)];
+  const [first, second] = turnsOf(items);
+  const step = (n: number, after: string | null, kind: Step["kind"], label: string, failed = false): Step => ({ id: "s~" + n, sessionId: "s", turnId: null, after, at: 10 + n, kind, tool: kind, label, ...(failed ? { failed } : {}) });
+  const steps = [step(0, null, "read", "README.md"), step(1, "s:0", "search", "TODO"), step(2, "s:1", "command", "npm test", true), step(3, "s:1", "edit", "a.ts"), step(4, "s:1", "agent", "Explore · 원인"), step(5, "s:4", "web", "docs")];
+  assert.deepEqual(rowsOf(first, steps, true).map((row) => [row.kind, row.label, row.item, Boolean(row.failed)]), [
+    ["read", "README.md", "s:0", false], // before anything was said: in the first turn
+    ["search", "TODO", "s:0", false],
+    ["answer", "answer 1", "s:1", false],
+    ["command", "npm test", "s:1", true],
+    ["agent", "Explore · 원인", "s:1", false], // (the Edit is said by the change that follows)
+    ["change", "s:2".replace("s:2", items[2].label), "s:2", false],
+    ["answer", "answer 3", "s:3", false],
+  ]);
+  assert.deepEqual(rowsOf(second, steps).map((row) => row.kind), ["web", "answer"]);
+  assert.deepEqual(rowsOf(first, steps, false).map((row) => row.kind)[0], "search"); // not the first turn: what came before anything is not its own
+  // folded: the first lines and the last, and how many lie between
+  const rows = rowsOf(first, steps, true);
+  assert.deepEqual(fitRows(rows, 10), rows);
+  const fitted = fitRows(rows, 5);
+  assert.deepEqual(fitted.map((row) => row.folded ?? row.kind), ["read", "search", "answer", 3, "answer"]);
+  assert.equal(fitted.length, 5);
+  assert.deepEqual(fitRows(rows, 2).map((row) => row.folded), [7]);
 });

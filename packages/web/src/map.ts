@@ -10,11 +10,11 @@
 // projects is then a line from one frame into another. Where the tiles stand is worked out in place.ts; a line that
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
-import type { Session } from "../../core/src/model.ts";
-import { bandOf, cardOf, FOLD, forkTurn, inWindow, stripOf, turnAt, turnsBySession, type Strip, type Turn } from "./flow.ts";
+import type { Session, Step } from "../../core/src/model.ts";
+import { bandOf, cardOf, fitRows, FOLD, forkTurn, inWindow, MARKS_W, rowsOf, stripOf, turnAt, turnsBySession, type Row, type Strip, type Turn } from "./flow.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, widthOf, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
+import { act, ago, call, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
  *  With one project on the map it is a place on the map. With several, a place within the tile's own project's part
@@ -796,6 +796,22 @@ export function drawMap() {
   drawFlows();
 }
 
+/** Each session's steps (the tools it called), asked for the first time one of its turns is seen close up, and again
+ *  when its record has grown: by session, for the moment of its record they were read at. */
+const stepsBy = new Map<string, { at: number; steps: Step[] | null }>();
+function stepsFor(session: Session): Step[] | null {
+  const kept = stepsBy.get(session.id);
+  if (kept && kept.at === session.updatedAt) return kept.steps;
+  if (kept && kept.at === -1) return kept.steps; // being asked for
+  stepsBy.set(session.id, { at: -1, steps: kept?.steps ?? null });
+  void call<{ steps: Step[] }>("/api/steps?session=" + encodeURIComponent(session.id))
+    .then((got) => { stepsBy.set(session.id, { at: session.updatedAt, steps: got.steps }); })
+    .catch(() => { stepsBy.set(session.id, { at: session.updatedAt, steps: [] }); }) // (an older bundle, a session gone: no steps to show)
+    .finally(() => { document.querySelectorAll<HTMLElement>('#world .tile[data-id="' + CSS.escape(session.id) + '"] .tile-flow').forEach((box) => { box.dataset.sig = ""; }); laterFlows(); });
+  return kept?.steps ?? null;
+}
+const KIND_WORD: Record<Row["kind"], string> = { answer: "답", change: "변경", read: "읽기", search: "찾기", command: "명령", edit: "고침", web: "웹", agent: "에이전트", other: "툴" };
+
 let flowing = 0;
 function laterFlows() {
   cancelAnimationFrame(flowing);
@@ -850,7 +866,10 @@ function drawFlows() {
     const x0 = left + (band.x * view.k) + (strip.from ? FOLD : 0);
     const x1 = left + (band.x + band.w) * view.k;
     const [lo, hi] = shown > 24 ? inWindow(shown, x0, x1, room.width) : [0, shown];
-    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",");
+    // close enough, what happened in each turn: marks under what was asked, and then, once a card opens, a line each
+    const steps = strip.each >= MARKS_W ? stepsFor(session) : null;
+    const lines = strip.open ? Math.max(1, Math.floor((band.h * view.k - 66) / 17)) : 0; // under what was asked (two lines), a line each
+    const sig = "c" + strip.from + "/" + lo + "/" + hi + "/" + turns.length + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (strip.each >= MARKS_W ? "m" : "") + lines;
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     tile.classList.add("flowing");
@@ -866,11 +885,37 @@ function drawFlows() {
     for (let at = lo; at < hi; at += 1) {
       const turn = turns[strip.from + at];
       const last = strip.from + at === turns.length - 1;
-      const card = h("span", "turn" + (last && live ? " " + live : "") + marked(strip.from + at));
+      const card = h("span", "turn" + (strip.open ? " open" : "") + (last && live ? " " + live : "") + marked(strip.from + at));
       card.style.left = (at / shown) * 100 + "%"; // (the row reaches past the band by one link, so that every card is as wide)
       card.style.width = "calc(" + 100 / shown + "% - 12px / var(--k))";
       const asked = turn.prompt?.label ?? "앞선 대화";
-      card.append(h("b", "", turn.n ? String(turn.n) : "·"), h("span", "", asked));
+      const head = h("span", "turn-ask");
+      head.append(h("b", "", turn.n ? String(turn.n) : "·"), asked);
+      // an open card is laid out at the screen's size and shrunk back by the zoom: letters a pixel high, laid out and
+      // then blown up, would not line up
+      const inner = strip.open ? h("span", "turn-in") : card;
+      if (strip.open) card.append(inner);
+      inner.append(head);
+      const rows = steps && (strip.each >= MARKS_W) ? rowsOf(turn, steps, strip.from + at === 0) : null;
+      if (rows && !strip.open && rows.length) {
+        // not open yet: a mark for each thing that happened, under what was asked
+        const ticks = h("span", "turn-marks");
+        for (const one of rows.slice(0, 60)) ticks.append(h("i", "k-" + one.kind + (one.failed ? " failed" : "")));
+        card.append(ticks);
+      }
+      if (rows && strip.open) {
+        const list = h("span", "turn-steps");
+        for (const one of fitRows(rows, lines)) {
+          const line = h("span", "step k-" + one.kind + (one.failed ? " failed" : "") + (one.folded ? " folded" : ""));
+          if (one.folded) line.append("… " + one.folded + "개 더");
+          else line.append(h("i", "", KIND_WORD[one.kind]), one.label);
+          if (one.failed) line.title = "실패한 툴";
+          line.onclick = (event) => { event.stopPropagation(); hidePeek(); if (one.folded) zoomInto(id); else act.openChat(id, one.item); };
+          list.append(line);
+        }
+        if (!rows.length) list.append(h("span", "step none", "아직 아무 일도 없습니다"));
+        inner.append(list);
+      }
       card.title = (turn.n ? "턴 " + turn.n : "첫 요청 앞") + " · " + clock(turn.at) + (turn.answers ? " · 답 " + turn.answers : "") + (turn.changes ? " · 변경 " + turn.changes : "") + "\n" + asked;
       card.onclick = (event) => { event.stopPropagation(); hidePeek(); act.openChat(id, turn.id); };
       row.append(card);
