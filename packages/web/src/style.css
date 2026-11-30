@@ -709,3 +709,6 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .step.folded, .step.none { color: var(--faint); font-style: italic; }
 .turn.live .step, .turn.needs .step { color: rgba(255, 255, 255, .85); }
 .turn.live .step.k-answer, .turn.needs .step.k-answer { color: #fff; }
+/* what a subagent did, under the call that made it: the same lines, one step in */
+.step.depth { margin-left: 12px; padding-left: 7px; border-left: 2px solid var(--c); border-radius: 0 4px 4px 0; }
+.step.depth.k-answer { color: var(--muted); }

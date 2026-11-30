@@ -3,7 +3,7 @@
 // ticks along the tile's foot, one for each turn (or for a few); close up a card for each turn with what was asked.
 // When the turns do not all fit as cards, the oldest are folded into one, and come out again as the tile grows.
 // Nothing of the page in here, so that it can be tried without one.
-import type { ItemHead, Step, StepKind } from "../../core/src/model.ts";
+import type { ItemHead, Session, Step, StepKind } from "../../core/src/model.ts";
 
 /** A request and what came after it until the next request: the answers, the changes. */
 export interface Turn {
@@ -135,6 +135,11 @@ export interface Row {
   failed?: boolean;
   /** Not a line but the lines folded here: how many. */
   folded?: number;
+  /** For a tool call: the step's id (a subagent's call is matched with the subagent by it). */
+  step?: string;
+  /** A line of a subagent's, shown under the call that made it: how deep, and whose talk it opens. */
+  depth?: number;
+  session?: string;
 }
 
 /** What happened in a turn, in the order it happened: after each of its items, the steps that came after that item.
@@ -150,7 +155,7 @@ export function rowsOf(turn: Turn, steps: Step[], first = false): Row[] {
   }
   const rows: Row[] = [];
   const stepRows = (key: string | null, item: string) => {
-    for (const step of after.get(key) ?? []) rows.push({ kind: step.kind, label: step.label, item, ...(step.failed ? { failed: true } : {}) });
+    for (const step of after.get(key) ?? []) rows.push({ kind: step.kind, label: step.label, item, step: step.id, ...(step.failed ? { failed: true } : {}) });
   };
   if (first) stepRows(null, turn.id);
   for (const item of turn.items) {
@@ -166,4 +171,40 @@ export function fitRows(rows: Row[], room: number): Row[] {
   if (room < 3) return [{ kind: "other", label: "", item: rows[0]?.item ?? "", folded: rows.length }];
   const head = rows.slice(0, room - 2);
   return [...head, { kind: "other", label: "", item: rows[room - 2].item, folded: rows.length - head.length - 1 }, rows[rows.length - 1]];
+}
+
+/** Which subagent each call of one went to. The record of a call does not say, so the parent's subagents are taken
+ *  in the order they began, each for the first call made before it began (a little leeway for clocks). By step id. */
+export function matchAgents(steps: Step[], kids: Session[]): Map<string, string> {
+  const calls = steps.filter((step) => step.kind === "agent").sort((a, b) => a.at - b.at);
+  const left = [...kids].sort((a, b) => a.startedAt - b.startedAt);
+  const out = new Map<string, string>();
+  for (const call of calls) {
+    const at = left.findIndex((kid) => kid.startedAt >= call.at - 5_000);
+    if (at === -1) break;
+    out.set(call.id, left[at].id);
+    left.splice(0, at + 1); // those that began before this call were nobody's: a call of another kind, or not of these turns
+  }
+  return out;
+}
+
+/** The lines of an open turn with what its subagents did under the calls that made them, as far as there is room:
+ *  the turn's own lines come first; what room is left is shared among its subagents, and each one's lines are folded
+ *  to its share. inner: for each line, the lines of the subagent it called (or nothing). */
+export function nestRows(rows: Row[], inner: (Row[] | null)[], room: number): Row[] {
+  const calls = inner.map((one, at) => (one?.length ? at : -1)).filter((at) => at !== -1);
+  const spare = room - rows.length;
+  if (!calls.length || spare < 2) return fitRows(rows, room);
+  const share = Math.max(2, Math.floor(spare / calls.length));
+  let left = spare;
+  const out: Row[] = [];
+  rows.forEach((row, at) => {
+    out.push(row);
+    const mine = inner[at];
+    if (!mine?.length || left < 2) return;
+    const fitted = fitRows(mine, Math.min(share, left, mine.length));
+    left -= fitted.length;
+    for (const one of fitted) out.push({ ...one, depth: (one.depth ?? 0) + 1 });
+  });
+  return out;
 }

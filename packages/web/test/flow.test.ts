@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Session, Step } from "../../core/src/model.ts";
-import { bandOf, CARD, cardOf, fitRows, FOLD, forkTurn, inWindow, LINK, OPEN_H, OPEN_W, ROW, rowsOf, stripOf, turnAt, turnsBySession, turnsOf, type Strip } from "../src/flow.ts";
+import { bandOf, CARD, cardOf, fitRows, FOLD, forkTurn, inWindow, LINK, matchAgents, nestRows, OPEN_H, OPEN_W, ROW, rowsOf, stripOf, turnAt, turnsBySession, turnsOf, type Row, type Strip } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -167,4 +167,28 @@ test("an open turn lists what happened in it in order, leaves out the steps that
   assert.deepEqual(fitted.map((row) => row.folded ?? row.kind), ["read", "search", "answer", 3, "answer"]);
   assert.equal(fitted.length, 5);
   assert.deepEqual(fitRows(rows, 2).map((row) => row.folded), [7]);
+});
+
+test("a call of a subagent is matched with the subagent that began after it, in order; one begun before any call is nobody's", () => {
+  const call = (n: number, at: number): Step => ({ id: "p~" + n, sessionId: "p", turnId: null, after: null, at, kind: "agent", tool: "Task", label: "일 " + n });
+  const kid = (id: string, startedAt: number): Session => ({ ...session(id), origin: "subagent", parentId: "p", startedAt });
+  const other: Step = { ...call(9, 50_000), kind: "command", tool: "Bash" };
+  const matched = matchAgents([call(2, 100_000), other, call(1, 10_000), call(3, 200_000)], [kid("late", 205_000), kid("early", 2_000), kid("first", 12_000), kid("second", 101_000)]);
+  assert.deepEqual([...matched], [["p~1", "first"], ["p~2", "second"], ["p~3", "late"]]); // "early" began before any call: nobody's
+  assert.deepEqual([...matchAgents([call(1, 10_000)], [])], []);
+  assert.deepEqual([...matchAgents([call(1, 10_000), call(2, 20_000)], [kid("one", 9_000)])], [["p~1", "one"]]); // (a few seconds of leeway for clocks)
+});
+
+test("what a subagent did goes under the call that made it, as far as the room left over allows", () => {
+  const row = (kind: Row["kind"], label: string): Row => ({ kind, label, item: label });
+  const rows = [row("answer", "a"), row("agent", "call"), row("answer", "b")];
+  const inner = [null, ["x1", "x2", "x3", "x4", "x5"].map((label) => row("command", label)), null];
+  assert.deepEqual(nestRows(rows, inner, 3).map((one) => one.label), ["a", "call", "b"]); // no room left: as it was
+  assert.deepEqual(nestRows(rows, inner, 4).map((one) => one.label), ["a", "call", "b"]); // one line left over is too little to say anything
+  const some = nestRows(rows, inner, 7); // four left over: the subagent's first lines and its last, the middle folded
+  assert.deepEqual(some.map((one) => one.folded ?? one.label), ["a", "call", "x1", "x2", 2, "x5", "b"]);
+  assert.deepEqual(some.map((one) => one.depth ?? 0), [0, 0, 1, 1, 1, 1, 0]);
+  assert.deepEqual(nestRows(rows, inner, 20).map((one) => one.label), ["a", "call", "x1", "x2", "x3", "x4", "x5", "b"]);
+  // too many lines of its own: folded as before, and nothing under the calls
+  assert.deepEqual(nestRows([...rows, ...rows, ...rows], [...inner, ...inner, ...inner], 5).map((one) => one.folded ?? one.label), ["a", "call", "b", 5, "b"]);
 });
