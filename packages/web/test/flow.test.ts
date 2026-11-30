@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Session, Step } from "../../core/src/model.ts";
-import { BAND_MOST, bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, fitRows, forkTurn, inWindow, LEAST, LENS_SHARE, lensDeepest, lensOf, lensStretch, straight, unlens, matchAgents, NAME_ROOM, nestRows, OPEN_H, OPEN_W, opens, PAUSE, PER_MINUTE, REST, roomOf, ROW, rowsOf, TICK, timelineOf, turnAt, turnsBySession, turnsOf, type Row } from "../src/flow.ts";
+import { BAND_MOST, bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, fitRows, forkTurn, inWindow, LEAST, LENS_SHARE, lensDeepest, lensOf, lensOnto, lensStretch, straight, unlens, matchAgents, NAME_ROOM, nestRows, OPEN_H, OPEN_W, opens, PAUSE, PER_MINUTE, REST, roomOf, ROW, rowsOf, TICK, timelineOf, turnAt, turnsBySession, turnsOf, type Row } from "../src/flow.ts";
 import { GX, H, W, WMAX, layout, placeZones, tileWidth, widthOf } from "../src/place.ts";
 import type { Flow } from "../src/state.ts";
 
@@ -243,9 +243,15 @@ test("a lens widens the stretch of a session's work under it and presses the res
   // near an end, the stretch keeps inside the session
   assert.deepEqual(lensStretch(100, 10, 1), { from: 0, to: 10 });
   assert.deepEqual(lensStretch(100, 10, 99), { from: 90, to: 100 });
-  // and goes no further in than twelve seconds
+  // and goes no further in than the turn it is about filling it, or twelve seconds
   assert.equal(lensDeepest(10), 50);
+  assert.equal(lensDeepest(10, 2), 5);
   assert.equal(lensDeepest(0.1), 1);
+  // a lens is about the turn nearest where it is turned: a pause has nothing to show
+  const line = timelineOf(timed("f", [0, 4], [10, 2]));
+  assert.deepEqual(lensOnto(line, 1), { focus: 2, long: 4 });
+  assert.deepEqual(lensOnto(line, 7.5), { focus: 11, long: 2 }); // between the two, nearer the second
+  assert.deepEqual(lensOnto(timelineOf([]), 3), { focus: 3, long: 0.2 });
 });
 
 test("through a lens, the turns under it stand alone and those pressed aside go together; the room for the cards never outgrows the window", () => {

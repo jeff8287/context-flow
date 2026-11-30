@@ -196,8 +196,23 @@ export const straight = (total: number, bar: number): Place => (minutes) => (tot
 
 /** How much of the bar the stretch under the lens takes at most, however far in the lens is turned. */
 export const LENS_SHARE = 0.6;
-/** How far in the lens can be turned on a session of `total` minutes: until the stretch under it is twelve seconds. */
-export const lensDeepest = (total: number) => Math.max(1, total / 0.2);
+/** How far in the lens can be turned on a session of `total` minutes: until the stretch under it is as short as the
+ *  turn it is about (`least` minutes), or twelve seconds. Further in there would be nothing more to see of it. */
+export const lensDeepest = (total: number, least = 0.2) => Math.max(1, total / Math.max(0.2, least));
+
+/** What a lens turned at a minute of a session is about: the turn nearest that minute (a pause or the time between two
+ *  turns has nothing to show), as the middle of that turn and how long it took. */
+export function lensOnto(line: Timeline, minute: number): { focus: number; long: number } {
+  let best = -1;
+  let gap = Infinity;
+  line.spans.forEach((span, n) => {
+    const off = minute < span.from ? span.from - minute : minute > span.to ? minute - span.to : 0;
+    if (off < gap) { gap = off; best = n; }
+  });
+  if (best === -1) return { focus: minute, long: 0.2 };
+  const span = line.spans[best];
+  return { focus: (span.from + span.to) / 2, long: span.to - span.from };
+}
 
 /** The stretch of a session's work under a lens turned `power` times in about `focus` (minutes): a stretch of
  *  total/power minutes, as near the focus as the session allows. */

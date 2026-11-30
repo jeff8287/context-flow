@@ -11,7 +11,7 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session, Step } from "../../core/src/model.ts";
-import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, forkTurn, inWindow, lensDeepest, lensOf, LINK, MARKS_W, matchAgents, nestRows, opens, roomOf, unlens, rowsOf, TICK, timelineOf, turnAt, turnsBySession, type Card, type Row, type Timeline, type Turn } from "./flow.ts";
+import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, forkTurn, inWindow, lensDeepest, lensOf, lensOnto, LINK, MARKS_W, matchAgents, nestRows, OPEN_H, opens, roomOf, unlens, rowsOf, TICK, timelineOf, turnAt, turnsBySession, type Card, type Row, type Timeline, type Turn } from "./flow.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, call, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
@@ -54,7 +54,7 @@ let bars = new Map<string, number>();
 /** A session's bar as drawn at zoom k: from far off a mark for each turn (or lot of turns); close up, once the room
  *  under its name is tall enough, a card for each, and open ones where a card is large enough. */
 /** For a session whose bar is zoomed in on by itself: how far, and about which minute of its work. */
-const lensBy = new Map<string, { power: number; focus: number; at: number }>();
+const lensBy = new Map<string, { power: number; focus: number; deepest: number; at: number }>();
 /** How wide a bar may be on the screen: the window's width, less a margin. A bar that would be longer as the map is
  *  zoomed in stops there; what lies in it is then looked into with the lens. */
 const barRoom = () => Math.max(320, el<HTMLElement>("map").getBoundingClientRect().width - 140);
@@ -71,10 +71,19 @@ function barAt(id: string, k: number) {
   return { turns, line, bar, band, near, cards, open, place, lens };
 }
 
-/** The session whose bar a wheel is over: that wheel is for the session (lensWheel), not for the map as a whole. */
+/** The session whose bar a wheel is over: that wheel is for the session (lensWheel), not for the map as a whole. While
+ *  a wheel goes on turning (no pause of more than a moment), it stays with the session it began over, even when that
+ *  session's bar has moved from under the pointer. */
+let wheeling: { id: string; at: number } | null = null;
 function barUnder(event: Event): string | null {
+  const now = Date.now();
+  if (wheeling && now - wheeling.at < 600 && placed.has(wheeling.id)) {
+    wheeling.at = now;
+    return wheeling.id;
+  }
   const id = (event.target as Element).closest?.<HTMLElement>(".tile-flow")?.closest<HTMLElement>(".tile")?.dataset.id;
-  return id && placed.has(id) ? id : null;
+  wheeling = id && placed.has(id) ? { id, at: now } : null;
+  return wheeling?.id ?? null;
 }
 /** A wheel over a session's bar zooms in on that session and keeps it in the window. Until its bar is as wide as the
  *  window may make it, the map is zoomed about the pointer and then moved so that the bar and its cards stay in the
@@ -91,8 +100,10 @@ function lensWheel(event: WheelEvent) {
   const host = el<HTMLElement>("map");
   const view = d3.zoomTransform(host);
   const turn = Math.exp(-event.deltaY * (event.deltaMode ? 0.05 : 0.0025));
+  // the map is zoomed until the bar is as wide as the window may make it and close enough for its cards to open
+  const near = bandOf(1, H, view.k).h * view.k >= OPEN_H;
   const full = (bars.get(id) ?? 0) * view.k >= barRoom() - 1;
-  if (!lensBy.has(id) && !(full && turn > 1)) {
+  if (!lensBy.has(id) && !(full && near && turn > 1)) {
     // the map, about the pointer, and then the session back into the window
     const box = host.getBoundingClientRect();
     const k = Math.max(FARTHEST, Math.min(DEEPEST, view.k * turn));
@@ -115,10 +126,12 @@ function lensWheel(event: WheelEvent) {
   const x = (event.clientX - host.getBoundingClientRect().left - view.x) / view.k - spot.x;
   const now = Date.now();
   const kept = lensBy.get(id);
-  const focus = kept && now - kept.at < 700 ? kept.focus : unlens(drawn.place, drawn.line.total, Math.max(0, Math.min(drawn.bar, x)));
-  const power = Math.min(lensDeepest(drawn.line.total), Math.max(1, (kept?.power ?? 1) * turn));
+  // about the turn nearest the pointer, and no further in than that turn filling the lens
+  const onto = kept && now - kept.at < 700 ? { focus: kept.focus, deepest: kept.deepest } : (() => { const near = lensOnto(drawn.line, unlens(drawn.place, drawn.line.total, Math.max(0, Math.min(drawn.bar, x)))); return { focus: near.focus, deepest: lensDeepest(drawn.line.total, near.long) }; })();
+  const focus = onto.focus;
+  const power = Math.min(onto.deepest, Math.max(1, (kept?.power ?? 1) * turn));
   if (power <= 1.01) lensBy.delete(id);
-  else lensBy.set(id, { power, focus, at: now });
+  else lensBy.set(id, { power, focus, deepest: onto.deepest, at: now });
   cancelAnimationFrame(again);
   again = requestAnimationFrame(() => { if (shown) drawMap(); }); // the cards move, and the lines that meet them
 }
