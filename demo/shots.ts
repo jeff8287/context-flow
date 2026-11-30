@@ -333,6 +333,17 @@ try {
     await sleep(400);
   }
   await shot("19-zoom-near", 900);
+  // further in, over the turn of the tests, until it opens and shows what happened in it (a subagent among it)
+  await press("#fit");
+  await sleep(400);
+  for (let step = 0; step < 24 && !(await page.eval<boolean>("document.querySelector(" + quoted(tile("tests") + " .turn.open .step.k-agent") + ") !== null")); step += 1) {
+    const over = (await page.at(tile("tests") + " .turn")) ?? (await page.at(tile("tests")));
+    if (!over) break;
+    await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: over[0], y: over[1], deltaX: 0, deltaY: -120 });
+    await sleep(120);
+  }
+  await page.wait("document.querySelector(" + quoted(tile("tests") + " .turn.open .step.k-agent") + ") !== null", "턴이 열려 그 안의 일이 보이지 않았습니다");
+  await shot("36-inside-turn", 900);
   await press("#fit");
   await press("#lanes-toggle");
   await page.wait("!document.getElementById('drawer').hidden", "시간 흐름이 열리지 않았습니다");

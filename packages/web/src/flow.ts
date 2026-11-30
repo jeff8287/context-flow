@@ -3,7 +3,7 @@
 // ticks along the tile's foot, one for each turn (or for a few); close up a card for each turn with what was asked.
 // When the turns do not all fit as cards, the oldest are folded into one, and come out again as the tile grows.
 // Nothing of the page in here, so that it can be tried without one.
-import type { ItemHead } from "../../core/src/model.ts";
+import type { ItemHead, Step, StepKind } from "../../core/src/model.ts";
 
 /** A request and what came after it until the next request: the answers, the changes. */
 export interface Turn {
@@ -61,14 +61,22 @@ export function bandOf(w: number, h: number, k: number) {
 /** Between two cards: room for the link that joins them into a train. */
 export const LINK = 12;
 
+/** On the screen, in pixels: how wide a card, and how tall the room for the cards, must be for a card to open and
+ *  show what happened in its turn; and how wide a card must be to show it as marks under what was asked. */
+export const OPEN_W = 170;
+export const OPEN_H = 120;
+export const MARKS_W = 120;
+
 /** How a tile shows its turns, given the room for them on the screen (wide, tall: pixels).
- *  ticks: one tick for every `per` turns. cards: the turns from `from` on, one card each; those before are folded. */
-export type Strip = { look: "ticks"; per: number } | { look: "cards"; from: number };
+ *  ticks: one tick for every `per` turns. cards: the turns from `from` on, one card each; those before are folded;
+ *  each card `each` pixels wide, and open (showing what happened in its turn) when it is large enough. */
+export type Strip = { look: "ticks"; per: number } | { look: "cards"; from: number; each: number; open: boolean };
 
 export function stripOf(count: number, wide: number, tall: number): Strip {
   if (tall >= ROW && wide >= 2 * CARD && count > 0) {
-    if (count * CARD <= wide) return { look: "cards", from: 0 };
-    return { look: "cards", from: count - Math.max(1, Math.floor((wide - FOLD) / CARD)) };
+    const from = count * CARD <= wide ? 0 : count - Math.max(1, Math.floor((wide - FOLD) / CARD));
+    const each = (wide - (from ? FOLD : 0) + LINK) / (count - from) - LINK;
+    return { look: "cards", from, each, open: each >= OPEN_W && tall >= OPEN_H };
   }
   return { look: "ticks", per: Math.max(1, Math.ceil((count * TICK) / Math.max(1, wide))) };
 }
@@ -111,9 +119,51 @@ export function forkTurn(turns: Turn[], before: string | undefined, at: number):
 export function cardOf(w: number, h: number, k: number, count: number, strip: Strip, turn: number): { x: number; y: number; w: number; h: number } | null {
   if (strip.look !== "cards" || turn < 0 || turn >= count) return null;
   const band = bandOf(w, h, k);
-  const tall = Math.min(band.h, 46 / k);
+  const tall = strip.open ? band.h : Math.min(band.h, 46 / k);
   if (turn < strip.from) return { x: band.x, y: band.y, w: (FOLD - LINK) / k, h: tall };
   const x0 = band.x + (strip.from ? FOLD / k : 0);
   const each = (band.x + band.w - x0 + LINK / k) / (count - strip.from);
   return { x: x0 + (turn - strip.from) * each, y: band.y, w: each - LINK / k, h: tall };
+}
+
+/** One line of an open turn: what the agent said, a change it made, or a tool it called. */
+export interface Row {
+  kind: "answer" | "change" | StepKind;
+  label: string;
+  /** The item to open the talk at: the line's own, or for a step the item it came after. */
+  item: string;
+  failed?: boolean;
+  /** Not a line but the lines folded here: how many. */
+  folded?: number;
+}
+
+/** What happened in a turn, in the order it happened: after each of its items, the steps that came after that item.
+ *  The request heads the card and is no line. A change to a file is said by the change itself, so a step that only
+ *  made one (Edit, Write) is left out. first: the session's first turn, which also has the steps from before anything was said. */
+export function rowsOf(turn: Turn, steps: Step[], first = false): Row[] {
+  const after = new Map<string | null, Step[]>();
+  for (const step of steps) {
+    if (step.kind === "edit") continue;
+    const list = after.get(step.after);
+    if (list) list.push(step);
+    else after.set(step.after, [step]);
+  }
+  const rows: Row[] = [];
+  const stepRows = (key: string | null, item: string) => {
+    for (const step of after.get(key) ?? []) rows.push({ kind: step.kind, label: step.label, item, ...(step.failed ? { failed: true } : {}) });
+  };
+  if (first) stepRows(null, turn.id);
+  for (const item of turn.items) {
+    if (item.kind !== "prompt") rows.push({ kind: item.kind, label: item.kind === "change" && item.path ? item.path.split("/").slice(-2).join("/") : item.label, item: item.id });
+    stepRows(item.id, item.id);
+  }
+  return rows;
+}
+
+/** The lines that fit in room lines: all of them, or the first ones and the last, with the rest folded between. */
+export function fitRows(rows: Row[], room: number): Row[] {
+  if (rows.length <= room) return rows;
+  if (room < 3) return [{ kind: "other", label: "", item: rows[0]?.item ?? "", folded: rows.length }];
+  const head = rows.slice(0, room - 2);
+  return [...head, { kind: "other", label: "", item: rows[room - 2].item, folded: rows.length - head.length - 1 }, rows[rows.length - 1]];
 }

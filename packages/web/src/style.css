@@ -682,3 +682,30 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .turn.port-top, .turn-fold.port-top { border-top: calc(3px / var(--k)) solid var(--c); }
 .turn.port-left, .turn-fold.port-left { border-left: calc(3px / var(--k)) solid var(--c); }
 .turn.port-right, .turn-fold.port-right { border-right: calc(3px / var(--k)) solid var(--c); }
+/* ---------- inside a turn (flow.ts rowsOf; map.ts draws them once a card is large enough) ---------- */
+.turn-ask { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.turn { display: block; }
+/* a card not open yet: a mark for each thing that happened in its turn, along its foot */
+.turn-marks { position: absolute; left: calc(12px / var(--k)); right: calc(12px / var(--k)); bottom: calc(5px / var(--k)); height: calc(3px / var(--k)); display: flex; gap: calc(1.5px / var(--k)); }
+.turn-marks i { flex: 1; max-width: calc(10px / var(--k)); border-radius: 1px; background: currentColor; opacity: .3; }
+.turn-marks i.k-answer { background: var(--c); opacity: .9; }
+.turn-marks i.k-change { opacity: .7; }
+.turn-marks i.k-agent { background: var(--c); opacity: .55; }
+.turn-marks i.failed { background: #D0453F; opacity: 1; }
+/* an open card: what was asked, and under it, a line for each thing that happened in the turn. Its inside is laid
+   out at the screen's own size and shrunk back by the zoom (map.ts): sizes in it are the screen's. */
+.turn.open { height: 100%; padding: 0; border-radius: calc(14px / var(--k)); }
+.turn-in { display: block; box-sizing: border-box; width: calc(100% * var(--k)); height: calc(100% * var(--k)); padding: 8px 10px; overflow: hidden; transform: scale(calc(1 / var(--k))); transform-origin: 0 0; font-size: 10.5px; line-height: 1.3; }
+.turn-in .turn-ask { font-weight: 600; margin-bottom: 6px; }
+.turn-in .turn-ask b { margin-right: 4px; }
+.turn-steps { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.step { flex: none; display: block; height: 15px; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; color: var(--muted); border-radius: 4px; padding: 0 3px; }
+.step:hover { background: color-mix(in srgb, var(--c) 12%, transparent); color: var(--ink); }
+.step i { display: inline-block; min-width: 42px; margin-right: 5px; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 9.5px; line-height: 13px; text-align: center; background: color-mix(in srgb, currentColor 12%, transparent); }
+.step.k-answer { color: var(--ink); }
+.step.k-answer i { background: color-mix(in srgb, var(--c) 22%, transparent); color: var(--c); }
+.step.k-agent i { background: var(--c); color: #fff; }
+.step.failed i { background: #D0453F; color: #fff; }
+.step.folded, .step.none { color: var(--faint); font-style: italic; }
+.turn.live .step, .turn.needs .step { color: rgba(255, 255, 255, .85); }
+.turn.live .step.k-answer, .turn.needs .step.k-answer { color: #fff; }

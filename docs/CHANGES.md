@@ -34,6 +34,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
 | 지도를 확대하면 세션이 턴의 카드 열로 펼쳐집니다. 멀리서는 타일 아래에 턴 눈금이 보이고, 턴이 많은 세션은 타일이 조금 더 깁니다. 카드를 누르면 대화가 그 턴으로 갑니다. 다 들어가지 않는 앞의 턴은 '턴 N개'로 접혔다가 더 확대하면 펴집니다 | 지도의 휠, − 와 + | [USAGE.md](USAGE.md) 2절, [DEMO.md](DEMO.md) 11절 | [#61](https://github.com/jeff8287/context-flow/pull/61) |
 | 확대해 턴이 카드로 펼쳐지면 세션의 테두리가 사라지고 턴이 기차처럼 이어집니다. 갈라짐, 조각, 붙여넣기, 같은 파일의 선이 그 턴에 바로 붙어, 몇 번째 턴에서 갈라졌고 어느 턴에서 어느 턴으로 넘어갔는지 보입니다 | 지도를 확대 | [DESIGN.md](DESIGN.md) '확대할수록 안이 펼쳐진다', [DEMO.md](DEMO.md) 11절 | [#63](https://github.com/jeff8287/context-flow/pull/63) |
+| 턴 카드를 더 확대하면 카드가 열려, 그 턴에서 에이전트가 한 일(답, 툴 호출, 서브에이전트 호출, 변경)이 차례대로 보입니다. 실패한 툴은 빨갛고, 줄을 누르면 대화가 그 자리로 갑니다 | 지도를 확대 | [USAGE.md](USAGE.md) 2절, [DEMO.md](DEMO.md) 11절 | [#67](https://github.com/jeff8287/context-flow/pull/67) |
 
 ## 기록을 읽는 법이 바뀐 것
 
