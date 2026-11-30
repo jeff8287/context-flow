@@ -11,7 +11,7 @@
 // would run behind a tile is led round the tiles (route.ts).
 import * as d3 from "d3";
 import type { Session, Step } from "../../core/src/model.ts";
-import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, forkTurn, inWindow, LINK, MARKS_W, matchAgents, nestRows, opens, roomOf, rowsOf, TICK, timelineOf, turnAt, turnsBySession, type Card, type Row, type Timeline, type Turn } from "./flow.ts";
+import { bandOf, barOf, BAR_LEAST, CARD, cardBox, cardFor, cardsFit, cardsOf, forkTurn, inWindow, lensDeepest, lensOf, LINK, MARKS_W, matchAgents, nestRows, opens, roomOf, unlens, rowsOf, TICK, timelineOf, turnAt, turnsBySession, type Card, type Row, type Timeline, type Turn } from "./flow.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, call, CLIENT, clock, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
@@ -53,15 +53,79 @@ let timelines = new Map<string, Timeline>();
 let bars = new Map<string, number>();
 /** A session's bar as drawn at zoom k: from far off a mark for each turn (or lot of turns); close up, once the room
  *  under its name is tall enough, a card for each, and open ones where a card is large enough. */
+/** For a session whose bar is zoomed in on by itself: how far, and about which minute of its work. */
+const lensBy = new Map<string, { power: number; focus: number; at: number }>();
+/** How wide a bar may be on the screen: the window's width, less a margin. A bar that would be longer as the map is
+ *  zoomed in stops there; what lies in it is then looked into with the lens. */
+const barRoom = () => Math.max(320, el<HTMLElement>("map").getBoundingClientRect().width - 140);
 function barAt(id: string, k: number) {
   const turns = turnsBy.get(id) ?? [];
   const line = timelines.get(id) ?? { spans: [], rests: [], total: 0 };
-  const bar = bars.get(id) ?? BAR_LEAST;
+  const bar = Math.min(bars.get(id) ?? BAR_LEAST, barRoom() / k);
+  const lens = lensBy.get(id);
+  const place = lensOf(line.total, bar, lens?.power ?? 1, lens?.focus ?? 0);
   const band = bandOf(bar, H, k);
   const near = turns.length > 0 && cardsFit(band.h * k);
-  const cards = turns.length ? cardsOf(turns, line, bar, k, near ? CARD : TICK) : [];
+  const cards = turns.length ? cardsOf(turns, line, bar, k, near ? CARD : TICK, place) : [];
   const open = (card: Card) => near && opens(card, k, band.h);
-  return { turns, line, bar, band, near, cards, open };
+  return { turns, line, bar, band, near, cards, open, place, lens };
+}
+
+/** The session whose bar a wheel is over: that wheel is for the session (lensWheel), not for the map as a whole. */
+function barUnder(event: Event): string | null {
+  const id = (event.target as Element).closest?.<HTMLElement>(".tile-flow")?.closest<HTMLElement>(".tile")?.dataset.id;
+  return id && placed.has(id) ? id : null;
+}
+/** A wheel over a session's bar zooms in on that session and keeps it in the window. Until its bar is as wide as the
+ *  window may make it, the map is zoomed about the pointer and then moved so that the bar and its cards stay in the
+ *  window; from there on the map stays as it is and the session is zoomed into by itself: the stretch of its work
+ *  under the pointer widens and the rest is pressed to either side. Out again, the other way round. The stretch is
+ *  chosen where the wheel began and kept while it turns, so that what the person is looking at stays under the pointer. */
+function lensWheel(event: WheelEvent) {
+  const id = barUnder(event);
+  const spot = id ? placed.get(id) : undefined;
+  if (!id || !spot || !zoom) return;
+  event.preventDefault();
+  event.stopPropagation();
+  hidePeek();
+  const host = el<HTMLElement>("map");
+  const view = d3.zoomTransform(host);
+  const turn = Math.exp(-event.deltaY * (event.deltaMode ? 0.05 : 0.0025));
+  const full = (bars.get(id) ?? 0) * view.k >= barRoom() - 1;
+  if (!lensBy.has(id) && !(full && turn > 1)) {
+    // the map, about the pointer, and then the session back into the window
+    const box = host.getBoundingClientRect();
+    const k = Math.max(FARTHEST, Math.min(DEEPEST, view.k * turn));
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    let x = px - ((px - view.x) / view.k) * k;
+    let y = py - ((py - view.y) / view.k) * k;
+    const wide = Math.min(bars.get(id) ?? 0, barRoom() / k) * k;
+    const left = spot.x * k + x;
+    if (left < 40) x += 40 - left;
+    else if (left + wide > box.width - 40) x -= Math.min(left - 40, left + wide - (box.width - 40));
+    const top = spot.y * k + y;
+    const tall = (bandOf(1, H, k).y + bandOf(1, H, k).h) * k;
+    if (top < 60) y += 60 - top;
+    else if (top + tall > box.height - 50) y -= Math.min(top - 60, top + tall - (box.height - 50));
+    d3.select(host).call(zoom.transform, d3.zoomIdentity.translate(x, y).scale(k));
+    return;
+  }
+  const drawn = barAt(id, view.k);
+  const x = (event.clientX - host.getBoundingClientRect().left - view.x) / view.k - spot.x;
+  const now = Date.now();
+  const kept = lensBy.get(id);
+  const focus = kept && now - kept.at < 700 ? kept.focus : unlens(drawn.place, drawn.line.total, Math.max(0, Math.min(drawn.bar, x)));
+  const power = Math.min(lensDeepest(drawn.line.total), Math.max(1, (kept?.power ?? 1) * turn));
+  if (power <= 1.01) lensBy.delete(id);
+  else lensBy.set(id, { power, focus, at: now });
+  cancelAnimationFrame(again);
+  again = requestAnimationFrame(() => { if (shown) drawMap(); }); // the cards move, and the lines that meet them
+}
+/** Back to the whole of a session's bar. */
+function lensOff(id: string) {
+  if (!lensBy.delete(id)) return;
+  drawMap();
 }
 /** From far off, where the bar runs along the tile's foot (style.css: .tile-flow.ticks). */
 const footOf = (k: number) => { const tall = Math.max(4, 7 / k); return { y: H - Math.min(6, 6 / k) - tall, h: tall }; };
@@ -254,7 +318,11 @@ export function drawMap() {
   if (!zoom) {
     zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([FARTHEST, DEEPEST]).on("zoom", (event) => {
       hidePeek();
-      world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
+      // zoom, not a scale: the browser lays the map out again at its size, so that letters are laid out as large as
+      // they are seen however far it is zoomed in (scaled, they are laid out a fraction of a pixel high and come out
+      // broken). A translation of an element that is zoomed is zoomed with it.
+      world.style.zoom = String(event.transform.k);
+      world.style.transform = "translate(" + event.transform.x / event.transform.k + "px," + event.transform.y / event.transform.k + "px)";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
       laterFlows(); // each tile shows as much of its turns as it now has room for
       const level = levelOf(event.transform.k);
@@ -267,10 +335,12 @@ export function drawMap() {
     // a press on a tile moves that tile, not the map (the wheel still zooms over it)
     zoom.filter((event) => {
       if ((event.ctrlKey && event.type !== "wheel") || event.button) return false;
+      if (event.type === "wheel" && barUnder(event)) return false; // a wheel over a session's bar is for that session (lensWheel)
       const tile = event.type === "wheel" ? null : (event.target as Element).closest?.<HTMLElement>(".tile");
       return !tile || lone(tile.dataset.id ?? "");
     });
     d3.select(host).call(zoom).on("dblclick.zoom", null);
+    host.addEventListener("wheel", lensWheel, { passive: false });
   }
   if (!sessions.length) { shown = ""; return; }
   const ids = new Set(sessions.map((session) => session.id));
@@ -868,16 +938,26 @@ function drawFlows() {
     if (left + wideOf(id) * view.k < 0 || left > room.width || view.applyY(spot.y + H) < 0 || view.applyY(spot.y) > room.height) return;
     const drawn = barAt(id, view.k);
     const { turns, line, bar, band } = drawn;
-    const scale = line.total > 0 ? bar / line.total : 0;
+    const place = drawn.place;
+    const lens = drawn.lens ? Math.round(drawn.lens.power * 100) + "@" + Math.round(drawn.lens.focus * 100) : "";
     const live = session.activity === "running" ? (session.needs ? "needs" : "live") : "";
     const marks = portsBy.get(id);
     const marked = (turn: number) => [...(marks?.get(turn) ?? [])].map((side) => " port-" + side).join("");
     const shown = inWindow(drawn.cards, left, view.k, room.width); // of hundreds of cards, those in the window
-    const rests = () => line.rests.map((rest) => { const mark = h("i", "rest"); mark.style.left = rest * scale + "px"; mark.title = "15분 넘게 쉰 자리"; return mark; });
+    const rests = () => line.rests.map((rest) => { const mark = h("i", "rest"); mark.style.left = place(rest) + "px"; mark.title = "15분 넘게 쉰 자리"; return mark; });
+    // zoomed into by itself: the way back to the whole of it, at its end
+    const whole = () => {
+      if (!drawn.lens) return [];
+      const back = h("span", "lens-off", "전체 ×" + (drawn.lens.power >= 10 ? Math.round(drawn.lens.power) : drawn.lens.power.toFixed(1)));
+      back.title = "이 세션 안을 확대해 보고 있습니다. 누르면 세션 전체로 돌아갑니다 (막대를 두 번 눌러도 됩니다)";
+      back.onclick = (event) => { event.stopPropagation(); lensOff(id); };
+      return [back];
+    };
+    box.ondblclick = (event) => { event.stopPropagation(); lensOff(id); };
     box.style.width = bar + "px";
     if (!drawn.near) {
       // from far off: the bar, and on it a mark for each turn (or each lot of turns), as long as the time it took
-      const sig = "t" + bar + "/" + shown.map((one) => one.from + "-" + one.to).join(",") + "/" + live;
+      const sig = "t" + bar + "/" + lens + "/" + shown.map((one) => one.from + "-" + one.to).join(",") + "/" + live;
       if (box.dataset.sig === sig) return;
       box.dataset.sig = sig;
       box.className = "tile-flow ticks";
@@ -888,7 +968,7 @@ function drawFlows() {
         mark.style.width = one.w + "px";
         box.append(mark);
       }
-      box.append(...rests());
+      box.append(...rests(), ...whole());
       return;
     }
     // Close up: a card for each turn wide enough, and lots of turns put together by the clock's units
@@ -906,7 +986,7 @@ function drawFlows() {
       const said = stepsFor(kid) ?? [];
       return (turnsBy.get(kid.id) ?? []).flatMap((turn, n) => rowsOf(turn, said, n === 0)).map((one) => ({ ...one, session: kid.id }));
     });
-    const sig = "c" + bar + "/" + shown.map((one) => one.from + "-" + one.to + (drawn.open(one) ? "o" : one.w * view.k >= MARKS_W ? "m" : "")).join(",") + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (opened ? lines : 0) + "/" + kids.map((kid) => stepsBy.get(kid.id)?.steps?.length ?? "-").join(",");
+    const sig = "c" + bar + "/" + lens + "/" + shown.map((one) => one.from + "-" + one.to + (drawn.open(one) ? "o" : one.w * view.k >= MARKS_W ? "m" : "")).join(",") + "/" + live + "/" + [...(marks ?? [])].map(([turn, sides]) => turn + [...sides].join("")).join(",") + "/" + (steps ? steps.length : "-") + "/" + (opened ? lines : 0) + "/" + kids.map((kid) => stepsBy.get(kid.id)?.steps?.length ?? "-").join(",");
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     box.className = "tile-flow cards";
@@ -960,7 +1040,7 @@ function drawFlows() {
       card.onclick = (event) => { event.stopPropagation(); hidePeek(); act.openChat(id, turn.id); };
       row.append(card);
     }
-    box.append(row, ...rests());
+    box.append(row, ...rests(), ...whole());
   });
   // Close up, the lines meet the cards of their turns, and the cards move as the map is zoomed: the lines are laid
   // out again for the new zoom.
