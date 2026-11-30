@@ -644,20 +644,22 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .link.wait .pipe { stroke-width: min(max(3px, calc(2.3px / var(--k))), calc(5px / var(--k))); }
 .tieline { stroke-width: min(max(1.8px, calc(1.5px / var(--k))), calc(3px / var(--k))); }
 .beads { stroke-width: min(1.8px, calc(3px / var(--k))); }
-.tile-flow { position: absolute; left: min(15px, calc(15px / var(--k))); right: min(11px, calc(11px / var(--k))); pointer-events: none; }
-/* from far off: a tick for each turn (or for a few) along the tile's foot */
-.tile-flow.ticks { bottom: max(2px, min(3px, calc(3px / var(--k)))); height: max(2px, min(3px, calc(2.5px / var(--k)))); display: flex; gap: max(.6px, min(1.2px, calc(1.2px / var(--k)))); }
-.tick { flex: 1; min-width: 0; border-radius: 1px; background: currentColor; opacity: .22; }
-.tick.live { opacity: .95; animation: beat 1.4s ease-in-out infinite; }
-.tick.needs { opacity: 1; }
-.tile.running .tick { opacity: .45; }
-.tile.running .tick.live, .tile.running .tick.needs { opacity: 1; background: #fff; }
+.tile-flow { position: absolute; left: 0; pointer-events: none; } /* as long as the session's bar: map.ts sets its width */
+/* from far off: the session's bar along the tile's foot, as long as the time it was at work, with a mark for each
+   turn (or lot of turns) as long as the time it took. footOf in map.ts mirrors where it runs. */
+.tile-flow.ticks { bottom: min(6px, calc(6px / var(--k))); height: max(4px, calc(7px / var(--k))); border-radius: max(2px, calc(3px / var(--k))); background: color-mix(in srgb, var(--c) 18%, transparent); }
+.tick { position: absolute; top: 0; bottom: 0; min-width: calc(1px / var(--k)); border-radius: inherit; background: var(--c); opacity: .6; }
+.tick.live { opacity: 1; animation: beat 1.4s ease-in-out infinite; }
+.tick.needs { opacity: 1; box-shadow: 0 0 0 calc(2px / var(--k)) var(--board), 0 0 0 calc(3.5px / var(--k)) var(--c); }
+.tile.running .tile-flow.ticks { background: color-mix(in srgb, var(--c) 32%, transparent); }
+/* a pause of more than fifteen minutes, folded: a break in the bar */
+.rest { position: absolute; top: -20%; bottom: -20%; width: calc(3px / var(--k)); margin-left: calc(-1.5px / var(--k)); background: var(--board); transform: skewX(-18deg); }
 /* close up: a card for each turn, with what was asked, on the session's line; the oldest are folded when they do not all fit */
 #world .tile.flowing .tile-ask { display: none; }
-.tile-flow.cards { top: calc(min(10px, calc(10px / var(--k))) + 56px / var(--k)); bottom: min(9px, calc(9px / var(--k))); display: flex; gap: calc(12px / var(--k)); pointer-events: auto; }
-.turn-row { position: relative; flex: 1; min-width: 0; margin-right: calc(-12px / var(--k)); }
+.tile-flow.cards { top: calc(min(8px, calc(8px / var(--k))) + 56px / var(--k)); bottom: min(6px, calc(6px / var(--k))); pointer-events: auto; }
+.turn-row { position: absolute; inset: 0; }
 /* the link that joins the turns into a train, behind them */
-.turn-row::before { content: ""; position: absolute; left: 0; right: calc(12px / var(--k)); top: calc(min(calc(46px / var(--k)), 100%) / 2 - 1.5px / var(--k)); height: calc(3px / var(--k)); border-radius: 2px; background: var(--c); opacity: .7; }
+.turn-row::before { content: ""; position: absolute; left: 0; right: 0; top: calc(min(calc(46px / var(--k)), 100%) / 2 - 1.5px / var(--k)); height: calc(3px / var(--k)); border-radius: 2px; background: var(--c); opacity: .7; }
 /* Shown as its turns, a session is no box any more: its name and state stand over a train of its turns, and the
    lines meet the turns themselves. */
 #world .tile.flowing { justify-content: flex-start; gap: calc(3px / var(--k)); background: transparent; border-color: transparent; box-shadow: none; animation: none; color: var(--ink); }
@@ -712,3 +714,11 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 /* what a subagent did, under the call that made it: the same lines, one step in */
 .step.depth { margin-left: 12px; padding-left: 7px; border-left: 2px solid var(--c); border-radius: 0 4px 4px 0; }
 .step.depth.k-answer { color: var(--muted); }
+
+/* turns put together by the clock's units (5 minutes, a quarter, an hour, six hours, a day): when, and how many */
+.turn.lot { border-style: dashed; color: var(--muted); text-align: center; background: color-mix(in srgb, var(--c) 5%, var(--surface)); }
+.turn.lot .turn-ask { -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; }
+.tile-flow.cards .rest { top: 0; height: min(100%, calc(46px / var(--k))); width: calc(4px / var(--k)); margin-left: calc(-2px / var(--k)); }
+/* no box any more: the name and state are over the bar, and the tile's padding is the room around them */
+#world .tile.flowing { padding-left: 0; padding-right: 0; overflow: visible; }
+#world .tile.flowing .tile-title { white-space: normal; }
