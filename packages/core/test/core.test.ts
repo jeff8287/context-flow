@@ -22,7 +22,7 @@ import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } 
 import { tracePiece } from "../src/trace.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
-import { buildSnapshot, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
+import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
 import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
 import { startNew, type Turn } from "../src/talk.ts";
@@ -50,6 +50,8 @@ test("a Codex rollout gives prompts, answers and one change per file, and says w
     item("2026-01-01T00:00:02Z", "t1", { type: "UserMessage", content: [{ type: "text", text: "<ctx>앞에 붙은 것</ctx>\n합계를 고쳐줘" }] }) +
     item("2026-01-01T00:00:03Z", "t1", { type: "AgentMessage", phase: "commentary", content: [{ type: "Text", text: "살펴보는 중" }] }) +
     item("2026-01-01T00:00:04Z", "t1", { type: "FileChange", status: "completed", changes: { "/work/app/a.py": { type: "update", unified_diff: "@@\n-x\n+y" }, "/work/app/b.py": { type: "add", content: "새 파일" } } }) +
+    item("2026-01-01T00:00:04Z", "t1", { type: "FileChange", status: "declined", changes: { "/work/app/refused.py": { type: "update", unified_diff: "@@\n-x\n+z" } } }) +
+    item("2026-01-01T00:00:04Z", "t1", { type: "FileChange", status: "failed", changes: { "/work/app/failed.py": { type: "add", content: "못 씀" } } }) +
     item("2026-01-01T00:00:05Z", "t1", { type: "AgentMessage", content: [{ type: "Text", text: "고쳤습니다" }] }) +
     line({ timestamp: "2026-01-01T00:00:06Z", type: "event_msg", payload: { type: "task_complete", turn_id: "t1" } }) +
     line({ timestamp: "2026-01-01T00:00:07Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "이 줄은 모델에 보낸 사본이라 세지 않는다" }] } }));
@@ -64,6 +66,14 @@ test("a Codex rollout gives prompts, answers and one change per file, and says w
   const made = session("child");
   applyRollout(made, rollout, Date.parse("2026-01-01T00:10:00Z"));
   assert.deepEqual([made.origin, made.parentId, made.activity, made.counts.changes], ["fork", "parent", "waiting", 2]);
+});
+
+test("the file a session at work is changing is one its open turn changed, and none while its first change waits to be allowed", () => {
+  const said = (n: number, kind: Item["kind"], path?: string): Item => ({ id: "s:" + n, sessionId: "s", turnId: null, kind, at: n, text: "", ...(path ? { path } : {}) });
+  const earlier = [said(0, "prompt"), said(1, "change", "/work/app/a.py"), said(2, "answer")];
+  assert.equal(fileBeingChanged([...earlier, said(3, "prompt")]), null);
+  assert.equal(fileBeingChanged([...earlier, said(3, "prompt"), said(4, "answer"), said(5, "change", "/work/app/b.py"), said(6, "change", "/work/app/c.py")]), "/work/app/c.py");
+  assert.equal(fileBeingChanged(earlier.slice(1)), "/work/app/a.py"); // with no request among the items, the last change of all
 });
 
 test("an older Codex rollout, which has no item records, is read from its message events", async () => {

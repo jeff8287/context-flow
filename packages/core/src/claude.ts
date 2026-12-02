@@ -301,9 +301,6 @@ async function readTranscript(path: string, id: string, parentId: string | null,
         ...(gone.length ? { gone } : {}),
       }
     : null;
-  if (transcript && transcript.session.activity === "running") {
-    transcript.session.nowFile = [...items].reverse().find((item) => item.kind === "change")?.path ?? null;
-  }
   cache.set(path, { size: stat.size, mtime: stat.mtimeMs, transcript });
   return transcript;
 }

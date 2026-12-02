@@ -78,6 +78,13 @@ export function nearestProject(cwd: string, projects: Project[]): Project | unde
   return best;
 }
 
+/** The file a session at work is changing: the last one changed since its last request. None while the turn has
+ *  changed nothing yet, as when it waits to be allowed its first change: a file of an earlier turn is not this one's. */
+export function fileBeingChanged(items: Item[]): string | null {
+  const asked = items.findLastIndex((item) => item.kind === "prompt");
+  return items.slice(asked + 1).findLast((item) => item.kind === "change")?.path ?? null;
+}
+
 /** One project's sessions with what they said and changed, as the records and the live processes have them. */
 async function readProject(project: Project, assigned: Map<string, string>, now: number, live: Live): Promise<{ sessions: Session[]; items: Item[]; notes: string[]; forks: Map<string, Fork>; gone: Map<string, Item[][]> }> {
   const notes: string[] = [];
@@ -96,8 +103,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     }
     applyRollout(session, rollout, now);
     settleActivity(session, { open: rollout.open, since: rollout.openAt }, live, now);
-    if (session.activity === "running") session.nowFile = rollout.items.findLast((item) => item.kind === "change")?.path ?? null;
-    else session.nowFile = null;
+    session.nowFile = session.activity === "running" ? fileBeingChanged(rollout.items) : null;
     sessions.push(session);
     items.push(...rollout.items);
     if (rollout.gone.length) gone.set(session.id, rollout.gone);
@@ -108,7 +114,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
   notes.push(...claude.notes);
   for (const transcript of claude.transcripts) {
     settleActivity(transcript.session, { open: transcript.open, since: 0 }, live, now);
-    transcript.session.nowFile = transcript.session.activity === "running" ? transcript.items.findLast((item) => item.kind === "change")?.path ?? null : null;
+    transcript.session.nowFile = transcript.session.activity === "running" ? fileBeingChanged(transcript.items) : null;
     sessions.push({ ...transcript.session }); // its own copy: the reader keeps the one it made, and what is settled here is this snapshot's
     items.push(...transcript.items);
     if (transcript.gone) gone.set(transcript.session.id, transcript.gone);

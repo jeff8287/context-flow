@@ -464,7 +464,7 @@ async function readPart(sessionId: string, path: string, end?: number, start = 0
     } else if (item.type === "AgentMessage") {
       const text = parts(item.content).trim();
       if (text) answers.push(push("answer", text, item.phase === "final_answer" ? { final: true } : {}));
-    } else if (item.type === "FileChange" && item.status !== "failed" && item.changes && typeof item.changes === "object") {
+    } else if (item.type === "FileChange" && item.status !== "failed" && item.status !== "declined" && item.changes && typeof item.changes === "object") {
       for (const [file, change] of Object.entries<any>(item.changes)) {
         const body = typeof change?.unified_diff === "string" ? change.unified_diff : typeof change?.content === "string" ? change.content : "";
         push("change", body, { path: file });
@@ -588,7 +588,8 @@ export function forkPoint(session: Session, items: Item[], prompt: Item, files: 
   return undefined;
 }
 
-/** Fill in what only the rollout knows: counts, activity, the file being changed, a fork's parent. */
+/** Fill in what only the rollout knows: counts, activity, a fork's parent. (The file being changed is settled with the
+ *  activity, by buildSnapshot.) */
 export function applyRollout(session: Session, rollout: Rollout, now = Date.now()): void {
   const first = rollout.items.find((item) => item.kind === "prompt");
   if (session.title === "(제목 없음)" && first) session.title = oneLine(withoutPieces(first.text) || first.text, 80);
@@ -606,10 +607,6 @@ export function applyRollout(session: Session, rollout: Rollout, now = Date.now(
   // began when the first thing in the oldest of them was said.
   if (rollout.files.length > 1 && rollout.items.length && rollout.items[0].at < session.startedAt) session.startedAt = rollout.items[0].at;
   session.activity = activityOf(session.activity === "archived", rollout.open, session.updatedAt, now);
-  if (session.activity === "running") {
-    const last = [...rollout.items].reverse().find((item) => item.kind === "change");
-    session.nowFile = last?.path ?? null;
-  }
 }
 
 /** From the record alone. running: a turn is open and the record moved in the last two minutes. waiting: its last

@@ -45,6 +45,8 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 갈라진 세션에 붙여넣은 글 | 원래 세션이 갈라진 뒤에 한 말을 붙여넣어도 물려받은 것으로 쳐서 선이 없었습니다 | 갈라진 자리 뒤의 말을 붙여넣은 것은 붙여넣기 선으로 잡힙니다 | [#22](https://github.com/jeff8287/context-flow/pull/22) |
 | Claude Code에서 되감은(`/rewind`) 세션 | 되감아 버린 요청과 답까지 대화로 읽혔습니다 | Claude가 지금 기억하는 대화만 읽힙니다 | [#24](https://github.com/jeff8287/context-flow/pull/24) |
 | Claude Code가 대화를 요약한(`/compact`, 자동 요약) 세션 | 요약 글이 사용자의 요청으로 읽혔고, 그 세션에서 고쳐 보내기가 시작하지 못했습니다 | 요약은 요청이 아닙니다. 요약 뒤의 요청은 고쳐 보낼 수 있고, 요약 앞의 요청은 안 되는 까닭을 알려 줍니다 | [#24](https://github.com/jeff8287/context-flow/pull/24) |
+| Codex에서 승인을 거절한 파일 변경 | 고친 파일로 셌습니다. 변경 수, 같은 파일 겹침, 작업 과정의 '고친 파일'에 들어갔습니다 | 거절한 변경은 세지 않습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
+| 작업 중인 세션의 '지금 고치는 파일' | 새 턴에서 아직 아무 파일도 고치지 않았거나 첫 변경의 승인을 기다리는 동안, 지난 턴에 고친 파일이 나왔습니다 | 이번 턴에 고친 파일만 나오고, 없으면 비어 있습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
 
 ## 알아 둘 것
 
