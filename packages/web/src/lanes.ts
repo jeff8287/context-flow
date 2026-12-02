@@ -3,9 +3,13 @@
 // pointer; Shift and the wheel, or a sideways swipe, along time; = and - and \ while the pointer is over it; the
 // range bar under it; a drag along the clock. The plain wheel still scrolls it up and down. The names stay put, and
 // so does the height of a lane. What is seen is kept as two moments, and kept through drawing again.
+// A lane with too little room for its turns is drawn by where context went to or came from another session, the
+// turns between two such places one stretch saying how many they are; with less room still, only by where a session
+// was split off from it or it from another (digest.ts). Each lane goes by its own room, so a quiet one keeps its turns.
 import * as d3 from "d3";
-import type { ItemHead, Session } from "../../core/src/model.ts";
+import type { ItemHead, Link, Session } from "../../core/src/model.ts";
 import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
+import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
 import { act, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
 
 const PITCH = 32;
@@ -15,6 +19,8 @@ const APART = 6;
 const STEP = 1.6;
 /** Room under the lanes for the range bar. */
 const BAR = 18;
+/** What split a session off: what a lane zoomed out furthest still shows. */
+const SPLIT = new Set<Link["kind"]>(["fork", "spawn"]);
 
 /** What is seen; none: everything. */
 let view: View | null = null;
@@ -252,6 +258,17 @@ export function drawLanes() {
   if (busy && seen(now, 0)) plot.append("path").attr("class", "lane-now").attr("d", "M" + x(now) + " 22 V" + bottom).append("title").text("지금 " + clock(now));
   if (cursor !== null && whole && cursor >= whole.from && cursor <= whole.to && seen(cursor, 0)) plot.append("path").attr("class", "lane-cursor").attr("d", "M" + x(cursor) + " 22 V" + bottom);
 
+  // where context went to or came from another session, by session: the places a lane zoomed out keeps
+  const moves = new Map<string, { at: number; item?: string; link: Link; other: string; out: boolean }[]>();
+  for (const link of snap.links) {
+    const from = owner(link.from.sessionId);
+    const to = owner(link.to.sessionId);
+    if (!from || !to || from.id === to.id) continue;
+    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { at: link.from.at, item: link.from.itemId, link, other: to.id, out: true }]);
+    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { at: link.to.at, item: link.to.itemId, link, other: from.id, out: false }]);
+  }
+  const levels = new Map<string, Level>();
+
   for (const session of chosen) {
     const y = 46 + chosen.indexOf(session) * PITCH;
     const color = colorOf(session.id);
@@ -272,6 +289,46 @@ export function drawLanes() {
       const last = stretches[stretches.length - 1];
       if (last && item.kind !== "prompt") last.b = item.at;
       else stretches.push({ a: item.at, b: item.at, first: item });
+    }
+    // with too little room for its turns, the lane is drawn by where context moved, or only by where it was split (digest.ts)
+    const inside = (at: number) => Math.min(Math.max(x(at), left), right);
+    const wide = inside(mine[mine.length - 1].at) - inside(mine[0].at);
+    const places = (moves.get(session.id) ?? []).sort((a, b) => a.at - b.at);
+    const level = levelOf(wide, stretches.filter((stretch) => seen(stretch.a, 0)).length, places.filter((place) => seen(place.at, 0)).length);
+    levels.set(session.id, level);
+    if (level !== "turns") {
+      const kept = level === "moves" ? places : places.filter((place) => SPLIT.has(place.link.kind));
+      const quiet = level === "splits" && crowded(wide, kept.filter((place) => seen(place.at, 0)).length);
+      for (const run of runsOf(stretches, kept.map((place) => place.at))) {
+        if (x(run.b) < left - 8 || x(run.a) > right + 8) continue;
+        const long = Math.max(3, x(run.b) - x(run.a));
+        marked.append("rect").attr("class", "lane-work run").attr("x", x(run.a)).attr("y", y - 3).attr("width", long).attr("height", 6).attr("rx", 3)
+          .on("click", () => show(X.between(run.a - (run.b - run.a) * 0.08 - 20_000, run.b + (run.b - run.a) * 0.08 + 20_000)))
+          .append("title").text("턴 " + run.turns + " · " + clock(run.a) + (run.b - run.a >= MINUTE ? "–" + clock(run.b) : "") + " · 누르면 이 구간을 확대합니다");
+        const from = Math.max(x(run.a), left);
+        const words = runWords(run.turns, Math.min(x(run.a) + long, right) - from, quiet);
+        if (words) marked.append("text").attr("class", "lane-said").attr("x", from).attr("y", y + 14).text(words);
+      }
+      for (const group of cluster(kept.filter((place) => seen(place.at)), (place) => x(place.at), APART)) {
+        const at = x(group[0].at);
+        const many = group.length > 1;
+        const split = group.some((place) => SPLIT.has(place.link.kind));
+        const r = many ? 6 : 5;
+        const mark = marked.append("path").attr("class", "lane-move" + (split ? " split" : "") + (many ? " many" : ""))
+          .attr("d", "M" + at + " " + (y - r) + " l" + r + " " + r + " l" + -r + " " + r + " l" + -r + " " + -r + " z");
+        if (many) {
+          const a = group[0].at;
+          const b = group[group.length - 1].at;
+          mark.on("click", () => show(X.between(a - (b - a) * 0.15 - 20_000, b + (b - a) * 0.15 + 20_000)))
+            .append("title").text("맥락이 오간 자리 " + group.length + "개 · " + clock(a) + "–" + clock(b) + " · 누르면 이 구간을 확대합니다");
+        } else {
+          const place = group[0];
+          const other = state.sessions.get(place.other)?.title ?? "다른 세션";
+          mark.on("click", () => { cursor = place.at; act.openChat(session.id, place.item); })
+            .append("title").text(LINK[place.link.kind] + " · " + clock(place.at) + " · " + (place.out ? "→ " : "← ") + other);
+        }
+      }
+      continue;
     }
     const runs: (typeof stretches)[] = [];
     for (const stretch of stretches) {
@@ -326,6 +383,8 @@ export function drawLanes() {
     const parent = owner(link.from.sessionId);
     if (!child || !parent || child.id === parent.id || link.to.sessionId !== child.id) continue;
     if (!ids.has(child.id) || !ids.has(parent.id) || !seen(link.to.at)) continue;
+    // a lane drawn by its splits only has no place for other context that moved
+    if (!SPLIT.has(link.kind) && (levels.get(child.id) === "splits" || levels.get(parent.id) === "splits")) continue;
     const to = 46 + chosen.indexOf(child) * PITCH;
     const from = 46 + chosen.indexOf(parent) * PITCH;
     const at = x(link.to.at);

@@ -268,6 +268,11 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .lane-said { fill: var(--muted); font-size: 10.5px; pointer-events: none; }
 .lane-mark.many { stroke-width: 2.4; cursor: zoom-in; }
 .lane-mark.answer.many { fill: var(--c); }
+.lane-work.run { cursor: zoom-in; }
+.lane-move { fill: var(--surface); stroke: var(--c); stroke-width: 1.6; stroke-linejoin: round; cursor: pointer; }
+.lane-move.split { fill: var(--c); }
+.lane-move.many { stroke-width: 2.4; cursor: zoom-in; }
+.lane-move:hover { stroke: var(--ink); }
 .lane-now { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; pointer-events: none; }
 .lane-cursor { stroke: var(--ink); stroke-width: 1.5; opacity: .7; pointer-events: none; }
 .lane-pick { fill: var(--hover); stroke: var(--edge-strong); pointer-events: none; }

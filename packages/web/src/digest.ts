@@ -10,7 +10,7 @@ export type Level = "turns" | "moves" | "splits";
 /** Less room than this for a turn, and its lane is drawn by where context moved. */
 export const TURN_PX = 14;
 /** Less room than this for a place where context moved, and only the splits are drawn. */
-export const MOVE_PX = 14;
+export const MOVE_PX = 32;
 /** Less room than this for a split, and the stretches between them no longer say how many turns they hold. */
 export const SPLIT_PX = 28;
 
