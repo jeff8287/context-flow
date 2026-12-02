@@ -41,6 +41,7 @@ export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1" };
 export function useDemoHomes(): void {
   process.env.CONTEXT_FLOW_CODEX_HOME = CODEX;
   process.env.CONTEXT_FLOW_CLAUDE_HOME = CLAUDE;
+  process.env.CLAUDE_CONFIG_DIR = CLAUDE;
   process.env.CONTEXT_FLOW_HOME = FLOW;
 }
 

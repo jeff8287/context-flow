@@ -180,6 +180,14 @@ export interface FarLink {
 /** Whether a client has the hook that takes waiting pieces. untrusted: there, but the person has not approved it (Codex asks). */
 export type HookState = "ready" | "untrusted" | "absent";
 
+export interface ClaudeClientStatus {
+  source: "override" | "path" | "desktop" | null;
+  version?: string;
+  auth: "ready" | "login" | "unknown";
+  loginCommand?: string;
+  installed: boolean;
+}
+
 /** A file more than one session changed. Drawn as a tie, never as an arrow: it does not say context moved. */
 export interface Overlap {
   path: string;

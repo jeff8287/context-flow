@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeHome } from "./claude.ts";
+import { claudePluginReady } from "./claude-client.ts";
 import { codexHome } from "./codex.ts";
 import type { Client, HookState } from "./model.ts";
 
@@ -18,9 +19,6 @@ export function hookStates(codex = codexHome(), claude = claudeHome()): Record<C
       state.codex = new RegExp('^\\[hooks\\.state\\."' + PLUGIN + '@[^"]*:user_prompt_submit:', "m").test(config) ? "ready" : "untrusted";
     }
   } catch { /* no Codex here, or no plugins */ }
-  try {
-    const installed = JSON.parse(readFileSync(join(claude, "plugins", "installed_plugins.json"), "utf8"));
-    if (Object.keys(installed?.plugins ?? {}).some((name) => name.startsWith(PLUGIN + "@"))) state.claude = "ready";
-  } catch { /* no Claude Code here, or no plugins */ }
+  if (claudePluginReady(claude)) state.claude = "ready";
   return state;
 }

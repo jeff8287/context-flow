@@ -8,7 +8,7 @@
 // dragged onto the empty map it begins a session (drag.ts). The pane also shows where a new session is begun.
 // A request can be said again, in other words or the same: the session it was said in is not changed, and what is
 // sent goes to a fork of that session as it stood before the request.
-import type { Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
+import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
@@ -1959,7 +1959,8 @@ function tuneNew() {
   // with no project yet it is the first session, begun in the folder chosen in this window
   const first = !state.snap;
   const held = starting || Boolean(begunFirst);
-  go.disabled = held || !box.value.trim() || !state.clients[fresh.client] || ((first || Boolean(fresh.away)) && !browsing);
+  const loginNeeded = fresh.client === "claude" && pane().querySelector(".claude-setup[data-auth=login]") !== null;
+  go.disabled = held || loginNeeded || !box.value.trim() || !state.clients[fresh.client] || ((first || Boolean(fresh.away)) && !browsing);
   box.disabled = held;
   if (begunFirst) box.placeholder = "첫 세션을 시작했습니다. 기록이 읽히면 지도와 대화가 열립니다";
   const clip = pane().querySelector<HTMLButtonElement>(".composer .clip");
@@ -2055,7 +2056,7 @@ async function startNew() {
   const fresh = state.fresh;
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const body = part("talk");
-  if (!fresh || !box || !body || starting) return;
+  if (!fresh || !box || !body || starting || pane().querySelector<HTMLButtonElement>(".composer .go")?.disabled) return;
   const text = box.value.trim();
   if (!text) return;
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
@@ -2120,6 +2121,73 @@ async function startNew() {
   }
 }
 
+function claudeSetup() {
+  const section = h("div", "claude-setup");
+  section.hidden = true;
+  const status = h("div");
+  status.setAttribute("role", "status");
+  const command = h("code");
+  const actions = h("div", "claude-actions");
+  const refresh = h("button", "", "다시 확인");
+  const plugin = h("button", "", "Context Flow 플러그인 설치");
+  refresh.type = plugin.type = "button";
+  actions.append(refresh, plugin);
+  section.append(status, command, actions);
+  const sources = { override: "직접 지정한 실행 파일", path: "PATH의 Claude Code", desktop: "Claude 앱 내장 실행 파일" };
+  let loaded = false;
+  const check = async (force = false) => {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    plugin.hidden = true;
+    command.hidden = true;
+    status.textContent = "Claude Code 실행 파일과 로그인 상태를 확인하는 중";
+    try {
+      const one = await call<ClaudeClientStatus>("/api/claude/status" + (force ? "?fresh=1" : ""));
+      if (!section.isConnected) return;
+      loaded = true;
+      section.dataset.auth = one.auth;
+      state.clients.claude = Boolean(one.source);
+      status.textContent = one.source
+        ? sources[one.source] + (one.version ? " " + one.version : "") + (one.auth === "ready" ? " · 로그인됨" : one.auth === "login" ? " · 로그인 필요" : " · 로그인 상태 확인 결과 없음")
+        : "Claude 앱의 Code 탭을 한 번 연 뒤 다시 확인해 주세요.";
+      const off = pane().querySelector<HTMLElement>(".client[data-client=claude] .client-off");
+      if (off) off.hidden = Boolean(one.source);
+      if (one.auth === "login" && one.loginCommand) {
+        status.append(". 터미널에서 아래 명령을 실행하고 ‘다시 확인’을 눌러 주세요.");
+        command.textContent = one.loginCommand;
+        command.hidden = false;
+      }
+      plugin.hidden = !one.source || one.installed;
+      if (one.source && one.installed) status.append(" · 플러그인 설치됨");
+    } catch {
+      status.textContent = "Claude Code 상태를 읽지 못했습니다. 다시 확인해 주세요.";
+    } finally {
+      refresh.disabled = false;
+      if (section.isConnected) tune();
+    }
+  };
+  refresh.onclick = () => void check(true);
+  plugin.onclick = async () => {
+    plugin.disabled = true;
+    refresh.disabled = true;
+    plugin.textContent = "설치 중";
+    try {
+      await post("/api/claude/plugin", {});
+      plugin.hidden = true;
+      status.append(" · 플러그인을 설치했습니다. Claude Code에서 새 세션을 열면 걸어 두기를 쓸 수 있습니다.");
+    } catch (error) {
+      status.append(" · " + (error as Error).message);
+    } finally {
+      refresh.disabled = plugin.disabled = false;
+      plugin.textContent = "Context Flow 플러그인 설치";
+    }
+  };
+  return { section, show(claude: boolean) {
+    section.hidden = !claude;
+    if (claude && !loaded) void check();
+  } };
+}
+
 /** Where a new session is begun: by which client, with which pieces, and what is asked of it first. */
 export function drawNew() {
   const fresh = state.fresh;
@@ -2152,17 +2220,20 @@ export function drawNew() {
   close.onclick = closeChat;
   head.append(title, close);
   const body = h("div", "talk fresh");
+  const setup = claudeSetup();
   const pick = h("div", "client-pick");
   for (const client of ["codex", "claude"] as const) {
     const one = h("button", "client");
     one.type = "button";
     one.dataset.client = client;
     one.append(h("span", "sw " + client), CLIENT[client]);
-    if (!state.clients[client]) {
-      // not on this computer: there is nothing to begin the session with
-      one.disabled = true;
-      one.title = "이 컴퓨터에서 " + CLIENT[client] + "를 찾지 못했습니다. 설치돼 있으면 서버를 띄울 때 " + (client === "codex" ? "CONTEXT_FLOW_CODEX" : "CONTEXT_FLOW_CLAUDE") + "로 실행 파일을 알려 줍니다";
-      one.append(h("span", "client-off", "찾지 못함"));
+    if (client === "claude" || !state.clients[client]) {
+      // The Claude tab can show setup instructions while its executable is missing.
+      one.disabled = client === "codex";
+      if (client === "codex") one.title = "이 컴퓨터에서 Codex를 찾지 못했습니다. 설치돼 있으면 서버를 띄울 때 CONTEXT_FLOW_CODEX로 실행 파일을 알려 줍니다";
+      const off = h("span", "client-off", "찾지 못함");
+      off.hidden = state.clients[client];
+      one.append(off);
     }
     one.onclick = () => {
       if (fresh.client !== client) {
@@ -2170,6 +2241,7 @@ export function drawNew() {
         fresh.model = undefined; // nor a model of the other's
       }
       fresh.client = client;
+      setup.show(client === "claude");
       try {
         localStorage.setItem("cf-new-client", client);
       } catch { /* storage may be shut off; the choice then lasts for this page only */ }
@@ -2205,8 +2277,8 @@ export function drawNew() {
   const how = h("div", "fresh-ways");
   how.append(model);
   if (!first) how.append(choose("fresh-like", "권한", "새 세션의 승인과 샌드박스: 어느 세션처럼 할지, 또는 그 클라이언트의 기본 설정. 모델을 따로 고르지 않으면 그 세션의 모델도 따릅니다", (value) => { fresh.like = value; }));
-  if (first) body.append(pick, how, h("div", "browse"), h("p", "fresh-note", ""));
-  else body.append(pick, ways, h("div", "browse"), how, h("p", "fresh-note", ""), h("div", "fresh-pieces"));
+  if (first) body.append(pick, setup.section, how, h("div", "browse"), h("p", "fresh-note", ""));
+  else body.append(pick, setup.section, ways, h("div", "browse"), how, h("p", "fresh-note", ""), h("div", "fresh-pieces"));
   const form = h("form", "composer");
   const basket = h("div", "basket");
   const row = h("div", "composer-row");
@@ -2234,6 +2306,7 @@ export function drawNew() {
     void startNew();
   };
   box.append(head, body, form);
+  setup.show(fresh.client === "claude");
   drawBasket();
   if (first) {
     drawFolders();

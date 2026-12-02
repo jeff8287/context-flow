@@ -5,22 +5,21 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { findClaude } from "./claude-client.ts";
 
 export const LABEL = "local.context-flow.server";
 export const plistPath = () => join(homedir(), "Library", "LaunchAgents", LABEL + ".plist");
 const target = () => "gui/" + userInfo().uid + "/" + LABEL;
 const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** The PATH the server is given: launchd's own has neither node nor the clients on it. The folders of this node and
- *  of claude as they are found now, then the usual ones; nothing that belongs to a passing shell or to an app. */
+/** Keep the chosen PATH installation available to launchd. A Desktop engine is resolved at runtime after updates. */
 export function servicePath(env: NodeJS.ProcessEnv = process.env, node = process.execPath): string {
-  const now = (env.PATH ?? "").split(delimiter).filter(Boolean);
-  const claude = now.find((dir) => existsSync(join(dir, "claude")));
-  const dirs = [dirname(node), claude, join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const claude = findClaude(env);
+  const dirs = [claude?.source === "path" ? dirname(claude.bin) : undefined, dirname(node), join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   return [...new Set(dirs.filter((dir): dir is string => Boolean(dir)))].join(delimiter);
 }
 
-export function servicePlist(options: { node: string; cli: string; port: number; cwd: string; path: string; log: string; lang?: string }): string {
+export function servicePlist(options: { node: string; cli: string; port: number; cwd: string; path: string; log: string; lang?: string; claude?: string; claudeConfig?: string }): string {
   const args = [options.node, "--disable-warning=ExperimentalWarning", options.cli, "serve", "--port", String(options.port)];
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -37,6 +36,8 @@ export function servicePlist(options: { node: string; cli: string; port: number;
     "  <dict>",
     "    <key>PATH</key><string>" + xml(options.path) + "</string>",
     "    <key>LANG</key><string>" + xml(options.lang ?? "en_US.UTF-8") + "</string>",
+    ...(options.claude ? ["    <key>CONTEXT_FLOW_CLAUDE</key><string>" + xml(options.claude) + "</string>"] : []),
+    ...(options.claudeConfig ? ["    <key>CLAUDE_CONFIG_DIR</key><string>" + xml(options.claudeConfig) + "</string>"] : []),
     "  </dict>",
     "  <key>RunAtLoad</key><true/>",
     // brought up again if it falls over, left alone when it was stopped on purpose
@@ -67,7 +68,10 @@ export function installService(cli: string, port: number): { ok: boolean; messag
   mkdirSync(home, { recursive: true });
   mkdirSync(dirname(plistPath()), { recursive: true });
   const cwd = join(dirname(cli), "..", "..", "..");
-  writeFileSync(plistPath(), servicePlist({ node: process.execPath, cli, port, cwd, path: servicePath(), log: join(home, "server.log"), lang: process.env.LANG }));
+  const claude = findClaude();
+  writeFileSync(plistPath(), servicePlist({ node: process.execPath, cli, port, cwd, path: servicePath(), log: join(home, "server.log"),
+    lang: process.env.LANG, claude: process.env.CONTEXT_FLOW_CLAUDE ? claude?.bin ?? process.env.CONTEXT_FLOW_CLAUDE : undefined,
+    claudeConfig: process.env.CLAUDE_CONFIG_DIR }));
   launchctl("bootout", target()); // the one that was there, if any
   // launchd takes a moment to let go of an agent that was running, and takes no new one of the same name before it
   // has: wait until the old one is gone, and ask again a few times if the new one is still turned away

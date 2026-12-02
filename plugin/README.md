@@ -33,6 +33,8 @@ claude plugin install context-flow@context-flow
 
 사용자 범위로 설치됩니다. 마켓플레이스와 켬 표시가 `~/.claude/settings.json`(`extraKnownMarketplaces`, `enabledPlugins`)에 적힙니다. Codex와 달리 훅을 따로 승인하는 단계는 없습니다. 다만 터미널에서 처음 여는 폴더는 Claude Code가 폴더를 신뢰하는지 먼저 묻습니다.
 
+PATH에 `claude`가 없고 Claude 데스크톱 앱만 있으면, 화면의 **새 세션 → Claude Code → Context Flow 플러그인 설치**를 누릅니다. 서버가 앱에 든 Claude Code로 위의 두 명령을 사용자 범위로 실행합니다.
+
 지우기
 
 ```sh
@@ -54,6 +56,7 @@ claude plugin marketplace remove context-flow
 - Codex CLI 0.166.0과 데스크톱 앱에 든 엔진 0.171.0-alpha.13이 플러그인의 UserPromptSubmit 훅을 부르고, 훅이 낸 `additionalContext`가 그 턴에 실립니다.
 - Codex 데스크톱 앱이 쥔 스레드에서, 훅을 승인하고 앱을 끝냈다 다시 연 뒤의 첫 말에 걸어 둔 조각이 실렸습니다.
 - Claude Code 2.1.331에 위 명령으로 설치했고, 터미널에서 대화형으로 연 세션에 걸어 둔 조각이 실렸습니다.
+- 2026-12-03에 Claude 데스크톱 앱 Code 탭(내장 Claude Code 2.1.334)의 로컬 세션에서도, 사용자 범위로 설치한 이 훅이 불려 걸어 둔 조각이 실렸습니다. 같은 내장 실행 파일로 빈 설정 폴더에 마켓플레이스를 더하고 플러그인을 설치했습니다.
 - 두 쪽 모두 받은 세션의 기록에 표식이 남고 화면에 실선이 생겼습니다.
 
 저장소의 데모(`npm run demo`)는 클라이언트를 대역으로 바꾸되 이 훅 스크립트는 그대로 부릅니다.
