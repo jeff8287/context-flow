@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { FLOW, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { FLOW, GEMINI_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -47,7 +47,10 @@ test("the demo's records tell its story: a fork, a pasted finding, two pieces se
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
   assert.equal(paste?.to.sessionId, SESSIONS.tests.id);
   assert.deepEqual(snapshot.overlaps.map((one) => one.path).sort(), ["app/reserve.py", "src/ReserveForm.tsx"]);
-  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready" });
+  const gemini = snapshot.sessions.find((session) => session.id === GEMINI_SESSION.id);
+  assert.deepEqual([gemini?.client, gemini?.projectId, gemini?.counts], ["gemini", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
+  assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "change")?.operation, "create");
+  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "absent" });
 });
 
 test("a piece set to wait goes with the next thing typed in the session's own window, for a session of either client, and is then a line", { skip }, async () => {

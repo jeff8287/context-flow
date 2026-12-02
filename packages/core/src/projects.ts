@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
+import { geminiFolders, geminiHome } from "./gemini.ts";
 import type { Project } from "./model.ts";
 import { dropFolders, readFolders, type KeptFolder } from "./store.ts";
 import { under, within } from "./util.ts";
@@ -103,17 +104,18 @@ function projectRoot(folder: string): string {
 
 let found: { at: number; of: string; list: Project[] } | null = null;
 
-/** The folders sessions of either client worked in, as projects: the one worked in last comes first. A project whose
+/** The folders sessions of the clients worked in, as projects: the one worked in last comes first. A project whose
  *  folder holds another's says so (not), so that a session in the inner one is not taken for the outer one's too:
  *  a session begun in the home folder would otherwise make a project of everything under it. kept: the folders kept
  *  from the screen, each as if a session had worked there when it was kept.
  *  Looked for again every few seconds at most: it is asked for with every reading of the records. */
 export function folderProjects(now = Date.now(), claude = claudeHome(), codex = codexHome(), kept: KeptFolder[] = []): Project[] {
-  const of = claude + "\n" + codex + "\n" + kept.map((one) => one.root + " " + one.at).join("\n");
+  const gemini = geminiHome();
+  const of = claude + "\n" + codex + "\n" + gemini + "\n" + kept.map((one) => one.root + " " + one.at).join("\n");
   // (where nothing was found it is looked for again at once: the first session begun is seen as soon as it is there)
   if (found && found.of === of && found.list.length && now >= found.at && now - found.at < 5000) return found.list;
   const worked = new Map<string, number>();
-  for (const folders of [claudeFolders(claude), threadFolders(codex)]) {
+  for (const folders of [claudeFolders(claude), threadFolders(codex), geminiFolders(gemini)]) {
     for (const [folder, at] of folders) {
       if (!isAbsolute(folder)) continue;
       const root = projectRoot(folder);

@@ -19,7 +19,7 @@ const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
-const { ROOT, SESSIONS } = await import("./world.ts");
+const { GEMINI_SESSION, ROOT, SESSIONS } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 
 const SIZE = { width: 1440, height: 900 };
@@ -349,6 +349,21 @@ try {
   await press("#io");
   await page.wait("!document.getElementById('io-menu').hidden", "내보내기 메뉴가 열리지 않았습니다");
   await shot("18-export");
+
+  // Gemini's record is visible in the list, on the map, in the talk and in the time drawer.
+  await goto("seat-web", 2);
+  const geminiId = '[data-id="' + GEMINI_SESSION.id + '"]';
+  await press("#list .row" + geminiId);
+  const geminiTile = "#world .tile" + geminiId;
+  await page.wait("document.querySelector(" + quoted(geminiTile + " .tile-client.gemini") + ") !== null", "Gemini CLI의 지도 표식이 없습니다");
+  await press(geminiTile);
+  await page.wait(showing(GEMINI_SESSION.title) + " && document.querySelector('#chat .talk .work') !== null", "Gemini CLI 대화가 열리지 않았습니다");
+  // (the work is left folded: opened, it shows where the demo keeps its records on this computer)
+  await page.wait("document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-help.md')", "Gemini CLI가 만든 파일이 작업 과정에 없습니다");
+  await page.wait("document.querySelector('#chat .record-only') && !document.querySelector('#chat .composer, #chat .redo')", "Gemini CLI 대화에 실행 기능이 표시됩니다");
+  await press("#lanes-toggle");
+  await page.wait("document.querySelector(" + quoted(".lane" + geminiId + " .lane-sw.gemini") + ") !== null", "Gemini CLI의 시간 흐름 표식이 없습니다");
+  await shot("37-gemini-history", 900);
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");

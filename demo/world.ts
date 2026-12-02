@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 /** Where the demo keeps everything. Another folder can be named (the demo's own test does), so that two never meet. */
 export const HOME = process.env.CONTEXT_FLOW_DEMO_HOME || join(ROOT, "demo", "home");
-/** Stand-ins for ~/.codex, ~/.claude and ~/.context-flow. */
+/** Stand-ins for the clients' records and Context Flow's home. */
 export const CODEX = join(HOME, "codex");
 export const CLAUDE = join(HOME, "claude");
+export const GEMINI = join(HOME, "gemini");
 export const FLOW = join(HOME, "flow");
 /** The folders the made-up sessions work in. */
 export const WORK = join(HOME, "work");
@@ -35,6 +36,8 @@ export const SESSIONS: Record<string, { id: string; client: "codex" | "claude"; 
   form: { id: id(13), client: "claude", project: "web", title: "예약 폼 접근성 점검" },
 };
 
+export const GEMINI_SESSION = { id: id(14), title: "좌석 안내 문구 검토" };
+
 export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1" };
 
 /** Point this process, and whatever it starts, at the demo's records instead of the person's own. */
@@ -42,6 +45,7 @@ export function useDemoHomes(): void {
   process.env.CONTEXT_FLOW_CODEX_HOME = CODEX;
   process.env.CONTEXT_FLOW_CLAUDE_HOME = CLAUDE;
   process.env.CLAUDE_CONFIG_DIR = CLAUDE;
+  process.env.CONTEXT_FLOW_GEMINI_HOME = GEMINI;
   process.env.CONTEXT_FLOW_HOME = FLOW;
 }
 

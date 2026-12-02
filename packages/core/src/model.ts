@@ -1,9 +1,9 @@
 // The shapes every part agrees on. A reader of one client's records turns them into these; the screen and the
 // plugin see nothing else. Changing a field here is changing the stored form.
 
-export type Client = "codex" | "claude";
+export type Client = "codex" | "claude" | "gemini";
 
-/** A project as the Codex sidebar has it: a name and the folders it covers. A Claude Code session belongs by its folder. */
+/** A project as the Codex sidebar has it: a name and the folders it covers. A Claude Code or Gemini CLI session belongs by its folder. */
 export interface Project {
   id: string;
   name: string;
@@ -48,8 +48,8 @@ export interface Session {
 export type ItemKind = "prompt" | "answer" | "change";
 
 export interface Item {
-  /** <session id>:<number>. A number is never given to another item: a record is only ever added to, and where a
-   *  Codex thread's record lies in several files (codex.ts), an item is numbered by its file and its place there. */
+  /** <session id>:<item key>. Codex and Claude Code use record positions that are not reused. Gemini uses native
+   *  message and tool-call IDs because its record can be rewritten. */
   id: string;
   sessionId: string;
   turnId: string | null;
@@ -58,6 +58,8 @@ export interface Item {
   text: string;
   /** For a change: the file. */
   path?: string;
+  /** For a change when its record distinguishes writing a new file from editing one. */
+  operation?: "create" | "edit";
   /** For an answer: whether it closed its turn. */
   final?: boolean;
   /** For a prompt: what a hook put with it. It reached the agent along with the prompt, but nobody typed it there. */

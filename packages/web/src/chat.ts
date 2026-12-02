@@ -20,7 +20,7 @@ const TICK = String.fromCharCode(96);
 const FENCE = TICK + TICK + TICK;
 const LAST = 120; // how many items are laid out at first; the rest wait behind a button
 const STEP = { command: "명령", change: "변경", tool: "도구" } as const;
-let have = { id: "", count: -1 };
+let have: { id: string; count: number; updatedAt?: number } = { id: "", count: -1 };
 /** The turn this screen is following: one it sent, or one it found under way when the talk was opened. */
 let live: { session: string; turn: string; source: EventSource } | null = null;
 /** Why the last turn sent from here did not finish, kept on show until the next one is sent. */
@@ -511,7 +511,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && top(session) && !state.bundle) {
+  if (who === "user" && session && session.client !== "gemini" && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -550,9 +550,15 @@ function work(items: Said[]): HTMLDetailsElement {
   const box = h("details", "work");
   box.dataset.items = items.map((item) => item.id).join(" ");
   const answers = items.filter((item) => item.kind === "answer").length;
-  const files = [...new Set(items.filter((item) => item.kind === "change").map((item) => (item.path ?? "").split("/").pop()!))].filter(Boolean);
+  // a file the record says was made is named apart from one that was changed (only Gemini CLI's record says so)
+  const changes = items.filter((item) => item.kind === "change");
+  const fileName = (item: Said) => (item.path ?? "").split("/").pop()!;
+  const made = [...new Set(changes.filter((item) => item.operation === "create").map(fileName))].filter(Boolean);
+  const changed = [...new Set(changes.map(fileName))].filter((name) => name && !made.includes(name));
+  const listed = (names: string[]) => names.slice(0, 3).join(", ") + (names.length > 3 ? " 외 " + (names.length - 3) : "");
   const parts: string[] = [];
-  if (files.length) parts.push("고친 파일 " + files.slice(0, 3).join(", ") + (files.length > 3 ? " 외 " + (files.length - 3) : ""));
+  if (made.length) parts.push("만든 파일 " + listed(made));
+  if (changed.length) parts.push("고친 파일 " + listed(changed));
   if (answers) parts.push("중간 말 " + answers);
   const summary = h("summary", "");
   summary.append(h("b", "", "작업 과정"), parts.join(" · "));
@@ -563,7 +569,10 @@ function work(items: Said[]): HTMLDetailsElement {
     for (const item of items) {
       const row = h("div", "work-item " + item.kind);
       row.dataset.item = item.id;
-      if (item.kind === "change") row.append(h("div", "work-path", item.path ?? ""));
+      if (item.kind === "change") {
+        const operation = item.operation === "create" ? "생성 · " : item.operation === "edit" ? "수정 · " : "";
+        row.append(h("div", "work-path", operation + (item.path ?? "")));
+      }
       const body = h("div", "");
       body.append(run(item.text, 0));
       if (item.more) body.append("\n… (" + item.more.toLocaleString() + "자 더 있음)");
@@ -713,7 +722,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && session.client !== "gemini" && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
@@ -2381,9 +2390,14 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropPicked(); // what was picked was for the talk that was open
     wantModel = "";
     dropRedo();
-    const form = h("form", "composer");
-    composer(form, id);
-    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"), form);
+    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
+    if (session.client === "gemini") {
+      if (!state.bundle) box.append(h("p", "record-only", "대화는 Gemini CLI 터미널에서 이어서 쓸 수 있습니다."));
+    } else {
+      const form = h("form", "composer");
+      composer(form, id);
+      box.append(form);
+    }
   }
   box.classList.toggle("ctx-on", state.tab === "context");
   box.classList.toggle("no-send", !top(session) || Boolean(state.bundle)); // a subagent's talk, and an exported record, are read here, not carried on
@@ -2408,9 +2422,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   tune();
   if (state.tab === "context") drawContext(session);
   if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
-  if (same && have.count === count && !focus) return;
+  if (same && have.count === count && (session.client !== "gemini" || have.updatedAt === session.updatedAt) && !focus) return;
   if (quiet && same && body.scrollHeight - body.scrollTop - body.clientHeight > 80) return; // the user is reading further up: do not move the page under them
-  have = { id, count };
+  have = { id, count, updatedAt: session.updatedAt };
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
   try {
     const { items, gone } = await call<{ items: Said[]; gone?: Left[] }>("/api/talk?session=" + encodeURIComponent(id));

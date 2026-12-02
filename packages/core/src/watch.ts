@@ -10,6 +10,7 @@ import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import { join, sep } from "node:path";
 import { claudeHome } from "./claude.ts";
 import { codexHome } from "./codex.ts";
+import { geminiHome, geminiRecordName } from "./gemini.ts";
 import { HOME } from "./home.ts";
 
 /** records: a session's record was written to. live: a client's process said what it is at. flow: a piece was set
@@ -27,6 +28,7 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
   const places: { where: Changed["where"]; dir: string; keep(name: string): boolean }[] = [
     { where: "records", dir: join(codexHome(), "sessions"), keep: (name) => name.endsWith(".jsonl") },
     { where: "records", dir: join(claudeHome(), "projects"), keep: (name) => name.endsWith(".jsonl") },
+    { where: "records", dir: join(geminiHome(), "tmp"), keep: (name) => geminiRecordName(name.split(sep).at(-1) ?? "") && name.split(sep).at(-2) === "chats" },
     { where: "live", dir: join(claudeHome(), "sessions"), keep: (name) => name.endsWith(".json") },
     // of this tool's own folder only what says a piece moved: its log is written by the server itself
     { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "pending" || name.startsWith("pending" + sep) },

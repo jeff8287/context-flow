@@ -1,8 +1,9 @@
-// One project as the screen sees it: the sessions of both clients, what they said and changed, and what ties them.
+// One project as the screen sees it: the sessions of the clients, what they said and changed, and what ties them.
 // Several projects can be put on one map: they are then read one by one and seen as one.
 import { basename } from "node:path";
 import { readClaudeSessions } from "./claude.ts";
 import { applyRollout, keptTurn, readCodexProjects, readCodexThreads, readRollout } from "./codex.ts";
+import { readGeminiSessions } from "./gemini.ts";
 import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
@@ -119,6 +120,15 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     items.push(...transcript.items);
     if (transcript.gone) gone.set(transcript.session.id, transcript.gone);
     if (transcript.forkKept) forks.set(transcript.session.id, { request: transcript.forkKept });
+  }
+  const gemini = readGeminiSessions(project);
+  notes.push(...gemini.notes);
+  for (const transcript of gemini.transcripts) {
+    const session = { ...transcript.session, projectId: project.id };
+    settleActivity(session, { open: transcript.open, since: 0 }, live, now);
+    session.nowFile = session.activity === "running" ? fileBeingChanged(transcript.items) : null;
+    sessions.push(session);
+    items.push(...transcript.items);
   }
   // A copy Codex made of a Claude Code session, never talked to since, is the same conversation twice: keep the original.
   const have = new Set(sessions.map((session) => session.id));

@@ -3,6 +3,7 @@
 // One session finds the cause, a fork of it fixes it, another writes tests from the cause (pasted in by hand), the
 // fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
+import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +13,7 @@ import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { CLAUDE, CODEX, FLOW, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { CLAUDE, CODEX, FLOW, GEMINI, GEMINI_SESSION, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -226,6 +227,25 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     steps: [{ change: { path: seatMap, diff: "@@ -1,3 +1,3 @@\n-export function SeatMap({ seats }: Props) {\n-  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} />)}</svg>;\n+export function SeatMap({ seats, onPick }: Props) {\n+  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} onClick={() => onPick(seat.id)} />)}</svg>;\n }" } }, { say: "좌석을 누르면 `onPick`으로 그 좌석을 알리기만 하게 했습니다. 예약은 폼의 '예약' 단추를 눌러야 됩니다.", last: true }],
   }] });
   db.close();
+
+  // A native Gemini CLI record in the project slugs used by Gemini CLI 0.32.1.
+  const geminiDir = join(GEMINI, "tmp", web.name);
+  const geminiAt = now - 4 * DAY; // older than the other sessions of seat-web, so the map opens as before
+  const geminiFile = join(web.root, "src", "seat-help.md");
+  mkdirSync(join(geminiDir, "chats"), { recursive: true });
+  writeFileSync(join(geminiDir, ".project_root"), web.root);
+  writeFileSync(join(GEMINI, "projects.json"), JSON.stringify({ projects: { [web.root]: web.name } }));
+  writeFileSync(join(geminiDir, "chats", "session-demo.json"), JSON.stringify({
+    sessionId: GEMINI_SESSION.id, projectHash: createHash("sha256").update(web.root).digest("hex"), kind: "main", summary: GEMINI_SESSION.title,
+    startTime: iso(geminiAt), lastUpdated: iso(geminiAt + 2 * MINUTE),
+    messages: [
+      { id: "user-1", type: "user", timestamp: iso(geminiAt), content: [{ text: "예약 화면에서 회색 좌석은 고를 수 없다는 안내를 적어줘." }] },
+      { id: "gemini-1", type: "gemini", timestamp: iso(geminiAt + MINUTE), content: "", model: "gemini-2.5-flash-lite",
+        toolCalls: [{ id: "write-1", name: "write_file", status: "success", timestamp: iso(geminiAt + MINUTE), args: { file_path: geminiFile },
+          resultDisplay: { filePath: geminiFile, isNewFile: true, fileDiff: "@@ -0,0 +1 @@\n+회색 좌석은 이미 예약되어 선택할 수 없습니다." } }] },
+      { id: "gemini-2", type: "gemini", timestamp: iso(geminiAt + 2 * MINUTE), model: "gemini-2.5-flash-lite", content: [{ text: "좌석 도움말을 만들었습니다. 회색 좌석은 이미 예약된 좌석이라고 적었습니다." }] },
+    ],
+  }));
 
   // The pieces that were sent with this tool. Each is cut from where it was said (found by reading the records made
   // so far, the way the tool does), written down as the tool writes it, and put between its marks in the request

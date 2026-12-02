@@ -31,6 +31,7 @@ import { typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
+process.env.CONTEXT_FLOW_GEMINI_HOME = join(scratchDir, "gemini-home");
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const session = (id: string, more: Partial<Session> = {}): Session => ({
   id, client: "codex", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
@@ -226,14 +227,14 @@ test("a waiting piece is marked missed when its session was spoken to afterwards
 test("the hook is ready in Codex only once it is installed and approved", () => {
   const codex = join(scratchDir, "codex-home");
   const claude = join(scratchDir, "claude-home");
-  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent" });
   mkdirSync(join(codex, "plugins", "cache", "some-market", "context-flow", "0.1.0"), { recursive: true });
   writeFileSync(join(codex, "config.toml"), '[hooks.state."other@market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   assert.equal(hookStates(codex, claude).codex, "untrusted");
   writeFileSync(join(codex, "config.toml"), '[plugins."context-flow@some-market"]\nenabled = true\n\n[hooks.state."context-flow@some-market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
-  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent" });
 });
 
 // ---------- pastes and following a piece ----------
@@ -350,7 +351,7 @@ function madeUp(): { snapshot: Snapshot; bodies: Map<string, Item> } {
     items: items.map(({ text, ...rest }) => ({ ...rest, size: text.length, label: text.slice(0, 20) })),
     links: [...recordedLinks(sessions).links, ...pasteLinks(items, sessions)],
     waiting: [{ id: "w", at: 70, from: { sessionId: "a", itemId: "a:1", start: 0, end: 2 }, to: { sessionId: "b" }, chars: 2, excerpt: "합계", missed: false }],
-    hooks: { codex: "ready", claude: "ready" },
+    hooks: { codex: "ready", claude: "ready", gemini: "absent" },
     overlaps: overlaps(items, project),
     notes: ["점선 화살표(붙여넣기)는 글자를 견줘 찾은 것입니다.", "이 컴퓨터에만 해당하는 알림"],
   };
@@ -367,7 +368,7 @@ test("a bundle holds the chosen sessions with what hangs off them and what ties 
   assert.deepEqual(bundle.items.map((item) => item.id), ["a:0", "a:1", "a:2", "b:0", "b:1", "sub:0", "sub:1"]);
   assert.deepEqual(bundle.snapshot.items.map((item) => item.id), bundle.items.map((item) => item.id));
   assert.deepEqual(bundle.snapshot.overlaps.map((overlap) => [overlap.path, overlap.touches.map((touch) => touch.sessionId)]), [["x.py", ["a", "b"]]]);
-  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent" }]); // nothing waits, nothing is sent
+  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent", gemini: "absent" }]); // nothing waits, nothing is sent
   assert.deepEqual(bundle.view, { on: ["a", "b"], theme: "dark" });
   assert.equal(bundle.snapshot.notes.length, 2);
   assert.match(bundle.snapshot.notes[0], /^01-02 03:04에 내보낸 기록입니다\. 세션 2개\(딸린 대화 1개 포함\)가 들어 있고/);

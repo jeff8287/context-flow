@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
+import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
@@ -62,7 +63,7 @@ const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) &&
  *  are written down in full with it, since neither project's records hold the other end. */
 async function cut(read: (project: string) => Promise<Built | null>, home: Built, picked: Record<string, unknown>[], to: { sessionId: string; where: Place }, now: number): Promise<Cut[] | null> {
   const said = { prompt: "요청", answer: "답변", change: "변경" } as const;
-  const client = { codex: "Codex", claude: "Claude Code" } as const;
+  const client = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" } as const;
   const out: Cut[] = [];
   const others = new Map<string, Built | null>();
   for (const one of picked) {
@@ -214,6 +215,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
+          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션은 아직 이 화면에서 이어 쓸 수 없습니다. 터미널의 Gemini CLI에서 이어 써 주세요" });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
           if ([...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
@@ -255,7 +257,7 @@ export function serve(port: number, webDir: string): Served {
           // project: the project it is of, for the screen to put on the map when it is not there.
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          const client: Client | null = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
+          const client = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
           if (!client) return send(400, { error: "어느 클라이언트로 시작할지 정해 주세요" });
           if (!text) return send(400, { error: "새 세션에 처음 할 말을 적어 주세요" });
           const blocked = client === "claude" ? await claudeBlock() : undefined;
@@ -370,6 +372,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
+          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           const prompt = made.bodies.get(String(asked.item ?? ""));
           if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
@@ -425,6 +428,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
+          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션에는 아직 조각을 걸어 둘 수 없습니다" });
           const pieces = await cut(read, made!, picked, { sessionId: session.id, where: placeOf(made!, session) }, Date.now());
           if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           const rows: Pending[] = pieces.map((piece) => ({ ...piece.transfer, block: pieceBlock(piece.block) }));
@@ -472,7 +476,7 @@ export function serve(port: number, webDir: string): Served {
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
-        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome())];
+        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome())];
         return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
@@ -509,7 +513,7 @@ export function serve(port: number, webDir: string): Served {
               response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(basename(kept)), "cache-control": "no-store", "x-content-type-options": "nosniff" });
               return response.end(readFileSync(kept));
             }
-          } else if (session.recordPath && item.turnId) {
+          } else if (session.client !== "gemini" && session.recordPath && item.turnId) {
             // several requests can be of one Codex turn: the turn's pictures are theirs in the order they were said
             const nth = (one: { id: string }) => Number(one.id.slice(one.id.lastIndexOf(":") + 1));
             let before = 0;
