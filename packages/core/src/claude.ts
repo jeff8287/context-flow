@@ -157,6 +157,7 @@ async function readTranscript(path: string, id: string, parentId: string | null,
   let first = 0;
   let last = 0;
   let summary = "";
+  let title = "";
   let turnId: string | null = null;
   let open = false;
   let answers: Item[] = [];
@@ -170,6 +171,10 @@ async function readTranscript(path: string, id: string, parentId: string | null,
     try {
       record = JSON.parse(line);
     } catch {
+      continue;
+    }
+    if (record?.type === "custom-title" && typeof record.customTitle === "string") {
+      title = record.customTitle;
       continue;
     }
     if (record?.type === "summary" && typeof record.summary === "string") {
@@ -280,7 +285,7 @@ async function readTranscript(path: string, id: string, parentId: string | null,
           client: "claude",
           projectId: null,
           cwd,
-          title: oneLine(summary || withoutPieces(firstPrompt?.text ?? "") || firstPrompt?.text || "(지시 없음)", 80),
+          title: oneLine(title || summary || withoutPieces(firstPrompt?.text ?? "") || firstPrompt?.text || "(지시 없음)", 80),
           model,
           startedAt: first,
           updatedAt: last,
@@ -328,8 +333,45 @@ export type Stood = { at: string | null } | { not: "found" | "back" | "summed" }
  *  the records lie. Where a summary comes first that way, it is the summary: or, when the summary left the last
  *  stretch of the talk as it was said, the last answer of that stretch. */
 export async function stoodBefore(path: string, prompt: string): Promise<Stood> {
+  const chain = await forkChain(path);
+  return chain ? stoodBeforeIn(chain, prompt) : { not: "found" };
+}
+
+/** A boundary after an answer belongs to the selected request, even if the next request follows a summary. */
+export async function stoodAfter(path: string, prompt: string, next?: string): Promise<Stood> {
+  const chain = await forkChain(path);
+  if (!chain || !chain.place.has(prompt)) return { not: "found" };
+  if (next !== undefined) {
+    const stood = stoodBeforeIn(chain, next);
+    if ("at" in stood && stood.at && chain.links[chain.place.get(stood.at)!].kind === "assistant" && askedBefore(chain, stood.at) === prompt) return stood;
+  }
+  // A summary can sit between these requests. Only a turn in the active or preserved stretch can be resumed.
+  let kept: Link["kept"];
+  const last = (from: number, end?: string): string | null => {
+    let answer: string | null = null;
+    for (const at of wayBack(chain, from)) {
+      const link = chain.links[at];
+      if (link.uuid === prompt) return answer;
+      if (link.kind === "mark") { kept = link.kept; break; }
+      if (link.asked) answer = null;
+      if (link.kind === "assistant") answer ??= link.uuid;
+      if (link.uuid === end) break;
+    }
+    return null;
+  };
+  const at = last(lastSaid(chain));
+  if (at) return { at };
+  if (kept) {
+    const preserved = last(chain.place.get(kept.tail) ?? -1, kept.head);
+    if (preserved) return { at: preserved };
+  }
+  const before = stoodBeforeIn(chain, prompt);
+  return "not" in before ? before : { not: "found" };
+}
+
+async function forkChain(path: string): Promise<Chain | null> {
   const chain: Chain = { links: [], place: new Map() };
-  if (!existsSync(path)) return { not: "found" };
+  if (!existsSync(path)) return null;
   for await (const line of createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity })) {
     let record: any;
     try {
@@ -339,17 +381,23 @@ export async function stoodBefore(path: string, prompt: string): Promise<Stood> 
     }
     if (!record?.isSidechain && typeof record?.uuid === "string") chained(chain, record);
   }
+  return chain;
+}
+
+/** The last answer or summary between two records, including the endpoints. */
+function lastAnswer(chain: Chain, from: number, end?: string): string | null {
+  for (const at of wayBack(chain, from)) {
+    const link = chain.links[at];
+    if (link.kind === "assistant" || link.kind === "summary") return link.uuid;
+    if (link.kind === "mark" || link.uuid === end) break;
+  }
+  return null;
+}
+
+function stoodBeforeIn(chain: Chain, prompt: string): Stood {
   const { links, place } = chain;
   const asked = place.get(prompt);
   if (asked === undefined) return { not: "found" };
-  /** Going back from a record to the one named: the last answer or summary on the way, the two ends among them. */
-  const last = (from: number, end?: string): string | null => {
-    for (const at of wayBack(chain, from)) {
-      if (links[at].kind === "assistant" || links[at].kind === "summary") return links[at].uuid;
-      if (links[at].kind === "mark" || links[at].uuid === end) break;
-    }
-    return null;
-  };
   // what Claude Code takes up: the talk from its last record back to the mark of its last summary
   const taken = new Set<number>();
   let mark = -1;
@@ -362,9 +410,9 @@ export async function stoodBefore(path: string, prompt: string): Promise<Stood> 
   }
   const kept = mark === -1 ? undefined : links[mark].kept;
   if (taken.has(asked)) {
-    const found = last(before(chain, asked));
+    const found = lastAnswer(chain, before(chain, asked));
     // a summary that left the end of the talk as it was said is taken to come before that stretch
-    if (found !== null && kept && kept.after === found && links[place.get(found) ?? -1]?.kind === "summary") return { at: last(place.get(kept.tail) ?? -1, kept.head) ?? found };
+    if (found !== null && kept && kept.after === found && links[place.get(found) ?? -1]?.kind === "summary") return { at: lastAnswer(chain, place.get(kept.tail) ?? -1, kept.head) ?? found };
     return { at: found };
   }
   if (mark === -1) return { not: "back" };
@@ -372,7 +420,7 @@ export async function stoodBefore(path: string, prompt: string): Promise<Stood> 
   if (kept) {
     for (const at of wayBack(chain, place.get(kept.tail) ?? -1)) {
       if (at === asked) {
-        const found = links[at].uuid === kept.head ? null : last(before(chain, at), kept.head);
+        const found = links[at].uuid === kept.head ? null : lastAnswer(chain, before(chain, at), kept.head);
         // nothing in the stretch before the request: the summary, when the stretch is taken to come after it
         return { at: found ?? (kept.after !== links[mark].uuid && place.has(kept.after) ? kept.after : null) };
       }

@@ -28,14 +28,15 @@ let live: { session: string; turn: string; source: EventSource } | null = null;
 let trouble = { id: "", text: "" };
 /** What was last sent from here, so that it can be put back in the box if the session did not take it. */
 let sent = { session: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
-/** The request that is being said again in the open talk. draft, attached, picked: what was in the box, and the
+/** The fork being composed in the open talk. draft, attached, picked: what was in the box, and the
  *  pieces and files that were with it before, put back if it is given up. lost: what went with the request and
  *  could not be had again (a file that is gone). */
-let redo: { session: string; item: string; draft: string; attached: string[]; picked: { file: File; url: string | null }[]; lost: string[] } | null = null;
+let redo: { session: string; item: string; after?: { end: boolean; title: string }; draft: string; attached: string[]; picked: { file: File; url: string | null }[]; lost: string[] } | null = null;
 /** The session a fork of which is being begun: until it is, nothing more is sent from its talk. */
 let forking = "";
 /** Each item now on the page, by its id: a piece is cut from its text. */
 const texts = new Map<string, Said>();
+let endAnswer: Said | undefined;
 /** A stretch of the open talk that was said and then taken back, and the request it is shown before. */
 interface Left { before: string | null; items: Said[] }
 /** Those of the talk that is open, and the ids of what is in them. */
@@ -700,6 +701,9 @@ function goneFold(session: Session, stretch: Left): HTMLDetailsElement {
 function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span) {
   body.textContent = "";
   texts.clear();
+  const lastPrompt = items.findLast((item) => item.kind === "prompt");
+  const lastAnswer = items.findLast((item) => item.kind === "answer" && item.final);
+  endAnswer = lastAnswer?.turnId === lastPrompt?.turnId ? lastAnswer : undefined;
   for (const item of items) texts.set(item.id, item);
   leftIds.clear();
   for (const one of left) for (const item of one.items) { texts.set(item.id, item); leftIds.add(item.id); }
@@ -708,7 +712,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   if (focus && items.findIndex((item) => item.id === focus) < from) from = 0;
   if (from > 0) {
     const more = h("button", "more", "앞선 대화 더 보기");
-    more.onclick = () => fill(body, session, items, true);
+    more.onclick = () => { fill(body, session, items, true); tune(); };
     body.append(more);
   }
   // A fork's talk is what was said in the fork: what it was given when it was made is the other session's.
@@ -753,6 +757,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     } else if (item.kind === "answer" && item.final) {
       flush();
       const made = bubble(item, "agent");
+      if (starts(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
       body.append(made);
       if (asked) answered = { asked, at: made };
     } else pending.push(item);
@@ -1052,22 +1057,85 @@ function tune() {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const go = pane().querySelector<HTMLButtonElement>(".composer .go");
   if (!box || !go) return; // a session spoken to only where it was opened has no box: what is attached can only wait for it
+  const after = again && redo?.after;
   const held = forking === session.id;
   const busy = !again && live?.session === session.id;
   const elsewhere = !again && !busy && session.activity === "running";
+  const chosen = after && redo ? texts.get(redo.item) : undefined;
+  const blocked = after && !held
+    ? chosen ? forkBlocked(session, chosen) : "고른 답을 현재 대화에서 찾지 못했습니다"
+    : "";
   box.disabled = elsewhere || held;
-  box.placeholder = again ? "고친 요청을 적어 주세요" : elsewhere ? (state.attached.size ? "붙인 조각을 다음 말에 실을 수 있습니다" : "다른 곳에서 작업 중인 세션입니다. 끝나면 여기서 이어 쓸 수 있습니다") : busy ? "답하는 중입니다" : CLIENT[session.client] + " 세션에 이어서 쓰기";
+  const title = pane().querySelector<HTMLInputElement>(".composer .fork-title input");
+  if (title) title.disabled = held;
+  const cancel = pane().querySelector<HTMLButtonElement>(".composer .redo-bar button");
+  if (cancel) cancel.disabled = held;
+  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : elsewhere ? (state.attached.size ? "붙인 조각을 다음 말에 실을 수 있습니다" : "다른 곳에서 작업 중인 세션입니다. 끝나면 여기서 이어 쓸 수 있습니다") : busy ? "답하는 중입니다" : CLIENT[session.client] + " 세션에 이어서 쓰기";
   go.innerHTML = busy ? ICON.stop : ICON.send;
-  go.title = again ? "갈라서 새 세션으로 보내기" : busy ? "멈추기" : "보내기";
+  go.title = after ? "새 세션으로 포크해서 보내기" : again ? "갈라서 새 세션으로 보내기" : busy ? "멈추기" : "보내기";
   go.classList.toggle("stop", busy);
   // pieces can go by themselves; pictures and files go with words that say what is wanted of them
-  go.disabled = held || (again ? !box.value.trim() : !busy && (elsewhere || !(box.value.trim() || (state.attached.size && !picked.length))));
+  go.disabled = held || Boolean(blocked) || (again ? !box.value.trim() : !busy && (elsewhere || !(box.value.trim() || (state.attached.size && !picked.length))));
   if (!elsewhere && !busy && !again && picked.length && !box.value.trim()) box.placeholder = "붙인 것과 함께 보낼 말을 적어 주세요";
   const clip = pane().querySelector<HTMLButtonElement>(".composer .clip");
   if (clip) clip.disabled = elsewhere || busy || held;
+  for (const button of pane().querySelectorAll<HTMLButtonElement>(".fork-after, .fork-end")) {
+    const item = button.dataset.answer ? texts.get(button.dataset.answer) : endAnswer;
+    const why = forkBlocked(session, item);
+    button.setAttribute("aria-disabled", String(Boolean(why)));
+    if (why) button.setAttribute("aria-description", why);
+    else button.removeAttribute("aria-description");
+    button.title = why || (button.dataset.answer ? "이 답까지의 대화로 새 세션을 포크합니다" : "이 세션을 새 세션으로 포크합니다");
+  }
+  const why = pane().querySelector<HTMLElement>(".composer .fork-blocked");
+  if (why) why.textContent = blocked;
 }
 
 // ---------- saying a request again ----------
+
+function forkBlocked(session: Session, item: Said | undefined): string {
+  if (!top(session)) return "다른 세션에 딸린 대화는 포크할 수 없습니다";
+  if (session.activity === "running" || live?.session === session.id) return "작업 중인 세션입니다. 끝난 뒤에 포크하세요";
+  if (forking) return "세션 포크 중입니다";
+  if (!item) return "세션 끝에 턴을 끝낸 답이 있어야 포크할 수 있습니다";
+  if (leftIds.has(item.id)) return "현재 대화에 남아 있는 답에서만 포크할 수 있습니다";
+  if (!item.turnId) return "이 기록에는 포크할 턴이 표시되어 있지 않습니다";
+  return "";
+}
+
+function forkButton(session: Session, item?: Said): HTMLButtonElement {
+  const button = h("button", item ? "fork-after" : "fork-end", item ? "여기서 포크하기" : "세션 포크");
+  button.type = "button";
+  if (item) button.dataset.answer = item.id;
+  button.onclick = () => {
+    const current = state.sessions.get(session.id);
+    const answer = item ?? endAnswer;
+    if (!current || state.open !== session.id || !answer || forkBlocked(current, answer)) return;
+    beginAnswerFork(answer, !item);
+  };
+  return button;
+}
+
+function beginAnswerFork(item: Said, end: boolean) {
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (!box) return;
+  if (redo?.after && redo.session === item.sessionId) {
+    redo.item = item.id;
+    redo.after.end = end;
+  } else {
+    if (redo) endRedo();
+    redo = { session: item.sessionId, item: item.id, after: { end, title: "" }, draft: box.value, attached: [...state.attached], picked, lost: [] };
+    box.value = "";
+    picked = [];
+    state.attached.clear();
+    drawPicked();
+    drawBasket();
+  }
+  drawRedo();
+  markRedo();
+  box.dispatchEvent(new Event("input"));
+  box.focus();
+}
 
 /** The pieces that came with a request, as pieces that can be attached again: where each was cut from is known from
  *  the line it left on the map (or, for one from another project, from the list of those). */
@@ -1102,7 +1170,16 @@ function drawRedo() {
   if (!on) return;
   bar.textContent = "";
   const says = h("div", "");
-  says.append(h("b", "", "고쳐 보내기"), nothingBefore(on.item)
+  if (on.after) {
+    const title = h("label", "fork-title", "세션 이름");
+    const input = h("input", "");
+    input.placeholder = "선택 사항";
+    input.maxLength = 80;
+    input.value = on.after.title;
+    input.oninput = () => { if (on.after) on.after.title = input.value; };
+    title.append(input);
+    says.append(h("b", "", "세션 포크"), on.after.end ? "지금까지의 대화를 물려받습니다." : "고른 답까지의 대화를 물려받습니다.", title, h("span", "redo-lost fork-blocked"));
+  } else says.append(h("b", "", "고쳐 보내기"), nothingBefore(on.item)
     ? "첫 요청이어서 물려받을 대화가 없습니다. 같은 폴더와 모델의 새 세션으로 시작합니다."
     : "이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다. 이 세션은 그대로 남습니다.");
   if (on.lost.length) says.append(h("span", "redo-lost", "함께 보냈던 것 가운데 다시 꺼내지 못한 것: " + on.lost.join(", ") + ". 필요하면 다시 붙여 주세요."));
@@ -1118,7 +1195,7 @@ function markRedo() {
   if (!body) return;
   body.querySelectorAll(".redoing, .after-redo").forEach((node) => node.classList.remove("redoing", "after-redo"));
   if (!redo || redo.session !== state.open) return;
-  const target = body.querySelector<HTMLElement>(':scope > .msg.user[data-item="' + CSS.escape(redo.item) + '"]');
+  const target = body.querySelector<HTMLElement>(':scope > .msg.' + (redo.after ? 'agent' : 'user') + '[data-item="' + CSS.escape(redo.item) + '"]');
   if (!target) return;
   target.classList.add("redoing");
   for (let node = target.nextElementSibling; node; node = node.nextElementSibling) if (!node.classList.contains("turn-live")) node.classList.add("after-redo");
@@ -1175,7 +1252,8 @@ async function beginRedo(item: Said, same = false) {
   const pieces = await cameWith(whole);
   const { files, lost } = await wentWith(whole);
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  if (!box || state.open !== session.id) return; // the pane has gone elsewhere meanwhile
+  if (!box || state.open !== session.id || forking) return; // the pane has gone elsewhere meanwhile
+  if (redo?.after) endRedo();
   // what was in the box and with it is kept to be put back; another request taken up meanwhile changes only what is said again
   const before = redo?.session === session.id ? redo : null;
   if (before) dropPicked();
@@ -1197,7 +1275,7 @@ async function beginRedo(item: Said, same = false) {
 /** Give up saying a request again: the box is as it was. */
 function endRedo() {
   const was = redo;
-  if (!was) return;
+  if (!was || forking === was.session) return;
   redo = null;
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   if (box && state.open === was.session) {
@@ -1224,12 +1302,14 @@ export async function seen(id: string): Promise<boolean> {
   return false;
 }
 
-/** Send the request that is being said again: to a fork of the session, which is then the talk that is open. */
+/** Send the first request to a fork of the session and open that fork. */
 async function submitRedo(id: string) {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const body = part("talk");
   const going = redo;
   if (!box || !body || !going || going.session !== id || forking) return;
+  const session = state.sessions.get(id);
+  if (going.after && (!session || forkBlocked(session, texts.get(going.item)))) return;
   const text = box.value.trim();
   if (!text) return;
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
@@ -1243,7 +1323,7 @@ async function submitRedo(id: string) {
   const others = taken.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
-  wait.append(h("i", "pulse"), "갈라서 새 세션으로 보내는 중");
+  wait.append(h("i", "pulse"), going.after ? "세션 포크 중…" : "갈라서 새 세션으로 보내는 중");
   sending.append(mine, wait);
   body.append(sending);
   body.scrollTop = body.scrollHeight;
@@ -1251,7 +1331,8 @@ async function submitRedo(id: string) {
   tune();
   try {
     const files = await wireFiles(taken);
-    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, item: going.item, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
+    const boundary = going.after ? { after: going.item, title: going.after.title } : { item: going.item };
+    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
     sent = { session: made.session, text, pieces: [], files: taken, taken: false };
     for (const piece of along) state.on.add(home(piece.sessionId)); // so that the line to the fork is on the map
     if (redo === going) {
@@ -1278,7 +1359,7 @@ async function submitRedo(id: string) {
     forking = "";
     sending.remove();
     if (state.open === id) {
-      body.append(h("div", "turn-error", "갈라 보내지 못했습니다: " + (error as Error).message));
+      body.append(h("div", "turn-error", (going.after ? "포크하지 못했습니다: " : "갈라 보내지 못했습니다: ") + (error as Error).message));
       body.scrollTop = body.scrollHeight;
     }
     tune();
@@ -1554,11 +1635,13 @@ function composer(form: HTMLFormElement, id: string) {
     box.style.height = Math.min(140, box.scrollHeight) + "px";
     tune();
   };
-  box.onkeydown = (event) => {
+  form.onkeydown = (event) => {
     if (event.key === "Escape" && redo?.session === id) {
-      event.stopPropagation(); // Escape gives up saying the request again, and leaves the talk open
-      return endRedo();
+      event.stopPropagation(); // Escape leaves the talk open
+      endRedo();
     }
+  };
+  box.onkeydown = (event) => {
     // Enter sends, Shift+Enter breaks the line; an Enter that only settles a Hangul syllable does neither
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -2452,6 +2535,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropPicked(); // what was picked was for the talk that was open
     wantModel = "";
     dropRedo();
+    endAnswer = undefined;
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
     if (!talks(session.client)) {
       const form = h("form", "composer waits");
@@ -2477,7 +2561,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.innerHTML = ICON.close;
   close.title = "닫기";
   close.onclick = closeChat;
-  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []), close);
+  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
+  if (starts(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
+  head.append(close);
   part("ties")!.replaceWith(ties(session));
   drawTabs(session);
   drawBasket();
@@ -2501,6 +2587,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
       if (whole) { wanted.text = whole.text; delete wanted.more; }
     }
     fill(body, session, items, false, focus, span);
+    tune();
     if (!same) void rejoin(id);
   } catch (error) {
     body.replaceChildren(h("div", "stamp", "대화를 읽지 못했습니다: " + (error as Error).message));

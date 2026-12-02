@@ -588,6 +588,14 @@ export function forkPoint(session: Session, items: Item[], prompt: Item, files: 
   return undefined;
 }
 
+/** Where to fork after a final answer, including the last turn of a thread. */
+export function forkAfter(session: Session, items: Item[], answer: Item, next?: Item): { from: string; at: string } | undefined {
+  if (!answer.turnId) return undefined;
+  if (!next) return { from: session.id, at: answer.turnId };
+  const point = forkPoint(session, items, next);
+  return point?.at === answer.turnId ? point : undefined;
+}
+
 /** Fill in what only the rollout knows: counts, activity, a fork's parent. (The file being changed is settled with the
  *  activity, by buildSnapshot.) */
 export function applyRollout(session: Session, rollout: Rollout, now = Date.now()): void {

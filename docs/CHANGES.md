@@ -20,6 +20,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 다른 창에서 나눈 대화가 1~2초 안에 화면에 따라옵니다. 세션이 끝나거나 나를 기다리기 시작하면 카드와 탭 제목, 시스템 알림으로 알려 줍니다 | 왼쪽 위 종 단추 | [USAGE.md](USAGE.md) 2절 '알림과 빠른 반영' | [#8](https://github.com/jeff8287/context-flow/pull/8), [#10](https://github.com/jeff8287/context-flow/pull/10) |
 | 말에 그림과 파일을 붙이고, 그 말만 다른 모델로 보냅니다 | 입력칸의 클립 단추와 '모델' | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 11절 | [#11](https://github.com/jeff8287/context-flow/pull/11) |
 | 보낸 요청을 고쳐 다시 보냅니다. 원래 세션은 그대로 두고 그 요청 앞에서 새 세션이 갈라져 나옵니다. 마지막 답은 '다시 받기'로 한 번 더 받습니다 | 요청 말풍선에 마우스를 올리면 뜨는 '고쳐 보내기' | [DEMO.md](DEMO.md) 9절 | [#12](https://github.com/jeff8287/context-flow/pull/12) |
+| 고른 답이나 세션 끝까지의 대화로 새 세션을 포크합니다. 첫 말에 조각을 붙이고 이름도 정할 수 있습니다 | 답 말풍선의 '여기서 포크하기', 대화창 맨 위 '세션 포크' | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 16절 | [#79](https://github.com/jeff8287/context-flow/issues/79) |
 | 같은 자리에서 갈라진 갈래를 ‹ 1/3 ›으로 넘겨 봅니다 | 고쳐 보낸 요청 아래 | [DEMO.md](DEMO.md) 9절 | [#17](https://github.com/jeff8287/context-flow/pull/17) |
 | 지난 대화에 붙어 갔던 그림이 보이고, 고쳐 보낼 때 그림과 파일이 입력칸에 다시 붙습니다 | 대화의 요청 말풍선 | [USAGE.md](USAGE.md) 3절 | [#16](https://github.com/jeff8287/context-flow/pull/16) |
 | 화면을 Dock의 앱으로 설치합니다. 서버가 꺼져 있으면 그렇다고 알려 주고, 다시 뜨면 저절로 돌아옵니다 | 왼쪽 위 설치 단추 | [USAGE.md](USAGE.md) 5절 'Dock의 앱으로 쓰기' | [#13](https://github.com/jeff8287/context-flow/pull/13) |

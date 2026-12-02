@@ -24,8 +24,8 @@ export interface Fresh { client: StartingClient; cwd: string; like: Session | nu
 
 /** What goes with a request besides its words. images: pictures, as files on this machine. dirs: folders the agent
  *  is let read without asking (the other files that were sent along lie there). model: the model to answer with,
- *  when it is not to be the session's own; the session goes on with it afterwards, as when it is changed in the client. */
-export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string }
+ *  when it is not to be the session's own; the session goes on with it afterwards. title: an optional name for a new session. */
+export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; title?: string }
 
 /** Where a turn runs. id: the session's, or null for a Codex thread that is yet to be given one. fork: the session
  *  is to be begun as another one stood after one of its turns (from: that session; at: the last turn of it that is
@@ -125,6 +125,11 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
     emit({ t: "done", ok, ...(error ? { error } : {}) });
     child.kill();
   };
+  const start = () => {
+    const pictures = (along.images ?? []).map((image) => ({ type: "localImage", path: image.path }));
+    const readOnly = session.apart ? { sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" } : {};
+    send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(context.effort ? { effort: context.effort } : {}), ...readOnly } });
+  };
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
   child.on("error", (error) => finish(false, notThere(error) ? "Codex를 찾지 못했습니다. 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_CODEX로 알려 줍니다" : "Codex를 실행하지 못했습니다: " + error.message));
   child.on("exit", (code) => finish(false, stopped ? "멈췄습니다" : "Codex가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr)));
@@ -149,6 +154,8 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
       emit({ t: "ask", id, title, detail: cut([what, params.reason].filter(Boolean).join("\n"), 1200) });
       return;
     }
+    // A client without thread naming can still start the turn and use its default title.
+    if (message.id === 4) return start();
     if (message.id !== undefined && message.error) {
       // Codex lets one process at a time write to a thread. A thread that the desktop app (or an editor) has opened is
       // held by it for as long as it keeps it loaded, and cannot be carried on from here.
@@ -180,10 +187,9 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
         threadId = typeof message.result?.thread?.id === "string" ? message.result.thread.id : null;
         if (!threadId) return finish(false, "Codex가 새 스레드를 만들지 못했습니다");
         if (session.fresh) named(threadId);
+        if (along.title) return send({ id: 4, method: "thread/name/set", params: { threadId, name: along.title } });
       }
-      const pictures = (along.images ?? []).map((image) => ({ type: "localImage", path: image.path }));
-      const readOnly = session.apart ? { sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" } : {};
-      send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(context.effort ? { effort: context.effort } : {}), ...readOnly } });
+      start();
     } else if (message.id === 2) {
       turnId = message.result?.turn?.id ?? null;
       if (stopped) stop();
@@ -269,6 +275,7 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
     // a fork is the other session carried on under an id of its own, from the answer it is to keep as its last
     flags.push("--permission-prompt-tool", "stdio", "--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
   } else flags.push("--permission-prompt-tool", "stdio", session.fresh ? "--session-id" : "--resume", session.id);
+  if (along.title) flags.push("--name", along.title);
   const model = along.model ?? (session.model && /^claude-/.test(session.model) ? session.model : undefined);
   if (model) flags.push("--model", model);
   for (const dir of along.dirs ?? []) flags.push("--add-dir", dir);
@@ -597,9 +604,8 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
   return { turn, ready };
 }
 
-/** Begin a session that is another one as it stood before one of its requests, with a request of its own in that
- *  one's place. The other stays as it is: nothing is taken out of its record. point: the session to fork and the
- *  last turn of it that is kept (Codex: the turn's id; Claude Code: the id of the record of the last answer). For a
+/** Begin a session that keeps a prefix of another one and begins a turn of its own. point: the original session
+ *  and the last turn of it that is kept (Codex: the turn's id; Claude Code: the id of the record of the last answer). For a
  *  Codex thread that is itself a fork it may name the thread that one came from. Null when nothing is kept: the new
  *  session is then simply one that runs like the other. */
 export function startFork(session: Session, point: { from: string; at: string } | null, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {

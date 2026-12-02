@@ -11,9 +11,9 @@ import { basename, extname, join, normalize } from "node:path";
 import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
-import { claudeHome, stoodBefore } from "./claude.ts";
+import { claudeHome, stoodAfter, stoodBefore } from "./claude.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
-import { codexHome, forkPoint, ownRecords } from "./codex.ts";
+import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
 import { askCodexOfHooks } from "./hooks.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
@@ -376,37 +376,47 @@ export function serve(port: number, webDir: string): Served {
           return send(200, { projects: projects.map(shown), from });
         }
         if (url.pathname === "/api/fork") {
-          // Say one of a session's requests again, in other words or the same. What was said stays said: the session
-          // is forked as it stood before that request (by its own client), and the fork is given the new request. On
-          // the map it is a session of its own, with the line of a fork from the session it came out of.
+          // A new request goes to a fork made before a request being edited, or after a selected answer.
+          const after = typeof asked.after === "string";
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
+          const title = after && typeof asked.title === "string" ? asked.title.trim().replace(/\s+/g, " ").slice(0, 80) : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          if (!text) return send(400, { error: "고쳐 보낼 말을 적어 주세요" });
+          if (!text) return send(400, { error: after ? "새 세션의 첫 말을 적어 주세요" : "고쳐 보낼 말을 적어 주세요" });
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
+          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
-          const prompt = made.bodies.get(String(asked.item ?? ""));
-          if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
+          if (after && (session.activity === "running" || [...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done))) {
+            return send(409, { error: "작업 중인 세션입니다. 끝난 뒤에 포크하세요" });
+          }
+          const item = made.bodies.get(String(after ? asked.after : asked.item ?? ""));
+          if (!item || item.sessionId !== session.id || (after ? item.kind !== "answer" || !item.final : item.kind !== "prompt")) {
+            return send(404, { error: after ? "현재 대화에서 턴을 끝낸 답을 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" : "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
+          }
           if (!existsSync(session.cwd)) return send(400, { error: "세션이 일하던 폴더가 없습니다: " + session.cwd });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
+          const nth = (one: { id: string }) => Number(one.id.slice(one.id.lastIndexOf(":") + 1));
+          const own = after || session.client === "codex"
+            ? [...made.bodies.values()].filter((one) => one.sessionId === session.id).sort((one, other) => nth(one) - nth(other))
+            : [];
+          const next = after ? own.slice(own.indexOf(item) + 1).find((one) => one.kind === "prompt" && one.turnId !== item.turnId) : undefined;
           // Where the session is to be forked: each client names the place in its own way.
           let point: { from: string; at: string } | null | undefined;
           if (session.client === "claude") {
-            const stood = session.recordPath && prompt.turnId ? await stoodBefore(session.recordPath, prompt.turnId) : { not: "found" as const };
-            if ("not" in stood && stood.not === "summed") return send(400, { error: "Claude Code가 이 요청 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 대화를 갈라 낼 수 없습니다" });
-            if ("not" in stood && stood.not === "back") return send(400, { error: "되감아서 지금 대화에 없는 요청입니다. 여기서는 대화를 갈라 낼 수 없습니다" });
+            const stood = session.recordPath && item.turnId
+              ? after ? await stoodAfter(session.recordPath, item.turnId, next?.turnId ?? undefined) : await stoodBefore(session.recordPath, item.turnId)
+              : { not: "found" as const };
+            if ("not" in stood && stood.not === "summed") return send(400, { error: after ? "Claude Code가 이 답 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 포크할 수 없습니다" : "Claude Code가 이 요청 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 대화를 갈라 낼 수 없습니다" });
+            if ("not" in stood && stood.not === "back") return send(400, { error: after ? "되감아서 지금 대화에 없는 답입니다. 여기서는 포크할 수 없습니다" : "되감아서 지금 대화에 없는 요청입니다. 여기서는 대화를 갈라 낼 수 없습니다" });
             point = "not" in stood ? undefined : stood.at === null ? null : { from: session.id, at: stood.at };
           } else {
-            const nth = (item: { id: string }) => Number(item.id.slice(item.id.lastIndexOf(":") + 1));
-            const own = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => nth(one) - nth(other));
-            point = forkPoint(session, own, prompt);
+            point = after ? forkAfter(session, own, item, next) : forkPoint(session, own, item);
           }
-          if (point === undefined) return send(400, { error: "이 요청 앞에서 대화를 갈라 낼 곳을 기록에서 찾지 못했습니다" });
+          if (point === undefined) return send(400, { error: after ? "이 답 뒤에서 포크할 자리를 기록에서 찾지 못했습니다" : "이 요청 앞에서 대화를 갈라 낼 곳을 기록에서 찾지 못했습니다" });
           const now = Date.now();
-          const pieces = await cut(read, made, picked, { sessionId: "", where: placeOf(made, { projectId: session.projectId, title: oneLine(text, 80), client: session.client }) }, now);
+          const pieces = await cut(read, made, picked, { sessionId: "", where: placeOf(made, { projectId: session.projectId, title: title || oneLine(text, 80), client: session.client }) }, now);
           if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           let more: ReturnType<typeof alongOf>;
           try {
@@ -414,7 +424,7 @@ export function serve(port: number, webDir: string): Served {
           } catch (error) {
             return send(400, { error: String(error instanceof Error ? error.message : error) });
           }
-          const { turn, ready } = startFork(session, point, withBlocks(text + more.note, pieces.map((piece) => pieceBlock(piece.block))), more.along);
+          const { turn, ready } = startFork(session, point, withBlocks(text + more.note, pieces.map((piece) => pieceBlock(piece.block))), { ...more.along, ...(title ? { title } : {}) });
           turns.set(turn.id, turn);
           follow(turn);
           let kept = false;

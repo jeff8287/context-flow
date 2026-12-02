@@ -326,6 +326,11 @@ function asClaude(args: string[]): void {
       writeFileSync(record, line({ type: "derived-from", v: 1, sessionId: session, sessions: way }) + copied.map(line).join(""));
       extra.kept = copied.filter(claudeAsks).length;
     }
+    const title = flag("--name");
+    if (title) {
+      mkdirSync(dirname(record), { recursive: true });
+      appendFileSync(record, line({ type: "custom-title", sessionId: session, customTitle: title }));
+    }
     const added = hooked(session, prompt, cwd, record, "claude");
     claudeRecord(session, cwd, claudeAsked(prompt, added, pictures));
     let edited: "done" | "refused" | null = null;
@@ -519,6 +524,11 @@ function asCodex(): void {
       db.close();
       thread = { id, cwd, kept: keptIn(kept.file, kept.end) };
       out({ id: message.id, result: { thread: { id } } });
+    } else if (message.method === "thread/name/set") {
+      const db = threads();
+      db.prepare("update threads set name = ? where id = ?").run(String(params.name ?? ""), String(params.threadId ?? ""));
+      db.close();
+      out({ id: message.id, result: {} });
     } else if (message.method === "thread/resume") {
       const db = threads();
       const row = db.prepare("select id, cwd from threads where id = ?").get(String(params.threadId ?? "")) as { id: string; cwd: string } | undefined;
