@@ -386,7 +386,7 @@ export function serve(port: number, webDir: string): Served {
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
           if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
-          if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
+          if (session.origin === "subagent" || session.origin === "side") return send(400, { error: after ? "다른 세션에 딸린 대화는 포크할 수 없습니다" : "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           if (after && (session.activity === "running" || [...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done))) {
             return send(409, { error: "작업 중인 세션입니다. 끝난 뒤에 포크하세요" });
           }
@@ -435,7 +435,7 @@ export function serve(port: number, webDir: string): Served {
             appendTransfers(pieces.map((piece) => ({ ...piece.transfer, to: { ...piece.transfer.to, sessionId: turn.sessionId } })));
           });
           try {
-            const fork = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error("갈라 낸 세션이 시작되지 않았습니다")), 20_000))]);
+            const fork = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error(after ? "포크한 세션이 시작되지 않았습니다" : "갈라 낸 세션이 시작되지 않았습니다")), 20_000))]);
             // from: the session the fork's record will name as the one it came out of; null when nothing was kept
             return send(200, { turn: turn.id, session: fork, from: point?.from ?? null });
           } catch (error) {

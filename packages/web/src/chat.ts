@@ -1353,7 +1353,7 @@ async function submitRedo(id: string) {
     if (state.open !== id) return act.render(); // the pane has gone elsewhere meanwhile: the fork is on the map all the same
     if (found) return act.openChat(made.session);
     wait.remove();
-    sending.append(h("div", "turn-error", "세션은 갈라져 나왔지만 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
+    sending.append(h("div", "turn-error", (going.after ? "세션을 포크했지만" : "세션은 갈라져 나왔지만") + " 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
     tune();
   } catch (error) {
     forking = "";
