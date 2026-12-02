@@ -246,6 +246,10 @@ try {
   await page.wait(showing("새 세션") + " && document.querySelector('#chat .fresh-pieces .ctx-card') !== null", "조각을 빈 곳에 놓아도 새 세션 창이 열리지 않았습니다");
   await write(composer, "이 응답 규칙을 모바일 앱에서도 지키는지 점검해줘");
   await shot("16-new-session");
+  await press("#chat .client[data-client=claude]");
+  await page.wait(talkSays("직접 지정한 실행 파일 · 로그인됨"), "Claude Code 실행 파일과 로그인 상태가 보이지 않습니다");
+  await shot("36-claude-setup");
+  await press("#chat .client[data-client=codex]");
   const before = await tiles();
   await press("#chat .composer .go");
   await page.wait("document.querySelectorAll('#world .tile').length > " + before + " && " + talkSays("함께 받은 조각 1개"), "새 세션이 시작되지 않았습니다", 20_000);

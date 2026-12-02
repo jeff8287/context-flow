@@ -9,6 +9,7 @@ import { userInfo } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
+import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkPoint, ownRecords } from "./codex.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
@@ -196,6 +197,14 @@ export function serve(port: number, webDir: string): Served {
       if (request.method === "POST") {
         if (request.headers.origin !== "http://" + host || !String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(403, { error: "이 화면에서 보낸 요청만 받습니다" });
         const asked = await body(request);
+        if (url.pathname === "/api/claude/plugin") {
+          try {
+            await installClaudePlugin();
+            return send(200, { installed: true });
+          } catch (error) {
+            return send(409, { error: error instanceof Error ? error.message : "Context Flow 플러그인을 설치하지 못했습니다." });
+          }
+        }
         if (url.pathname === "/api/send") {
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
@@ -205,6 +214,8 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
+          const blocked = session.client === "claude" ? await claudeBlock() : undefined;
+          if (blocked) return send(blocked.status, { error: blocked.error });
           if ([...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
           if (session.activity === "running") return send(409, { error: "이 세션은 지금 다른 곳에서 작업 중입니다. 끝난 뒤에 보내 주세요" });
           const now = Date.now();
@@ -247,6 +258,8 @@ export function serve(port: number, webDir: string): Served {
           const client: Client | null = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
           if (!client) return send(400, { error: "어느 클라이언트로 시작할지 정해 주세요" });
           if (!text) return send(400, { error: "새 세션에 처음 할 말을 적어 주세요" });
+          const blocked = client === "claude" ? await claudeBlock() : undefined;
+          if (blocked) return send(blocked.status, { error: blocked.error });
           const now = Date.now();
           let begun: { cwd: string; like: Session | null; pieces: Cut[]; into?: Project; keep?: string };
           if (!asked.project) {
@@ -361,6 +374,8 @@ export function serve(port: number, webDir: string): Served {
           const prompt = made.bodies.get(String(asked.item ?? ""));
           if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
           if (!existsSync(session.cwd)) return send(400, { error: "세션이 일하던 폴더가 없습니다: " + session.cwd });
+          const blocked = session.client === "claude" ? await claudeBlock() : undefined;
+          if (blocked) return send(blocked.status, { error: blocked.error });
           // Where the session is to be forked: each client names the place in its own way.
           let point: { from: string; at: string } | null | undefined;
           if (session.client === "claude") {
@@ -460,6 +475,7 @@ export function serve(port: number, webDir: string): Served {
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome())];
         return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
+      if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {
         const made = await read(url.searchParams.get("project") ?? "");
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });

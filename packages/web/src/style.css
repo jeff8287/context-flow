@@ -504,6 +504,11 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .client:disabled { border-style: dashed; color: var(--faint); cursor: not-allowed; }
 .client:disabled:hover { border-color: var(--edge); }
 .client-off { margin-left: auto; font-size: 11.5px; font-weight: 500; }
+.claude-setup { flex: none; padding: 9px 11px; border: 1px solid var(--edge); border-radius: 9px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.claude-setup code { display: block; margin-top: 5px; overflow-wrap: anywhere; user-select: all; }
+.claude-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.claude-actions button { padding: 3px 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: inherit; }
+.claude-actions button:hover:not(:disabled) { border-color: var(--edge-strong); }
 .fresh-ways { flex: none; display: flex; gap: 8px; }
 .fresh-way { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; color: var(--faint); font-size: 11.5px; font-weight: 600; }
 .fresh-way span { padding-left: 2px; }

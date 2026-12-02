@@ -1,14 +1,14 @@
 // The projects there are to choose from.
 // A project is a project of the Codex desktop app's sidebar when the app has any: that is what the word means there,
 // and the person arranged them (codex.ts). Where it has none (Codex is not used, or only from its CLI) the folders the
-// sessions worked in stand for projects: every git work tree a Claude Code session or a Codex thread worked in is
-// one, and so is a folder that lies in no work tree. A session is then of one project only: the one whose folder
+// sessions worked in stand for projects: each Git worktree is one, with worktrees made under .claude/worktrees
+// grouped with their repository. A folder outside Git is also a project. A session is of one project: the one whose folder
 // lies nearest above where it worked.
 // Beside those, a folder a session was begun in from the screen while it lay in no project is a project of its own
 // (store.ts keeps it): a repository just made, or one the sidebar does not have, is then on a map at once.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
 import type { Project } from "./model.ts";
@@ -24,7 +24,7 @@ export interface Projects {
 }
 
 /** What is said on a map whose project was found from the folders. */
-export const FROM_FOLDERS = "Codex 앱의 사이드바에 프로젝트가 없어서, 세션이 일한 폴더를 프로젝트로 삼았습니다. git 작업 폴더마다 하나이고, 저장소 밖의 폴더는 그 폴더가 하나입니다.";
+export const FROM_FOLDERS = "Codex 앱의 사이드바에 프로젝트가 없어서, 세션이 일한 폴더를 프로젝트로 삼았습니다. Claude의 기본 worktree는 본 저장소에 묶입니다.";
 
 /** The projects on offer. CONTEXT_FLOW_PROJECTS=folders has them found from the folders whatever the sidebar holds. */
 export function readProjects(now = Date.now()): Projects {
@@ -51,7 +51,7 @@ function besideSidebar(projects: Project[], kept: KeptFolder[]): Project[] {
  *  folder itself) as a project of its own, not kept yet (known: false): the server keeps it once a session has begun. */
 export function projectFor(folder: string): { project: Project; known: boolean } {
   const { projects, from } = readProjects();
-  const root = workTree(folder);
+  const root = projectRoot(folder);
   if (from === "folders") {
     const same = projects.find((project) => project.roots[0] === root);
     if (same) return { project: same, known: true };
@@ -86,6 +86,21 @@ export function workTree(folder: string): string {
   }
 }
 
+/** A worktree that Claude's Code tab made (<repo>/.claude/worktrees/<name>) is grouped with its repository, also after
+ *  it was removed. Any other linked worktree stays a project of its own. */
+function projectRoot(folder: string): string {
+  const root = workTree(folder);
+  const worktrees = dirname(root);
+  const repo = dirname(dirname(worktrees));
+  if (basename(worktrees) !== "worktrees" || basename(dirname(worktrees)) !== ".claude" || !existsSync(join(repo, ".git"))) return root;
+  if (!existsSync(root)) return repo; // removed since it was first seen
+  try {
+    const link = /^gitdir: (.+)$/m.exec(readFileSync(join(root, ".git"), "utf8"));
+    if (link && dirname(resolve(root, link[1].trim())) === join(repo, ".git", "worktrees")) return repo;
+  } catch { /* a repository of its own that happens to lie there */ }
+  return root;
+}
+
 let found: { at: number; of: string; list: Project[] } | null = null;
 
 /** The folders sessions of either client worked in, as projects: the one worked in last comes first. A project whose
@@ -101,13 +116,13 @@ export function folderProjects(now = Date.now(), claude = claudeHome(), codex = 
   for (const folders of [claudeFolders(claude), threadFolders(codex)]) {
     for (const [folder, at] of folders) {
       if (!isAbsolute(folder)) continue;
-      const root = workTree(folder);
+      const root = projectRoot(folder);
       worked.set(root, Math.max(worked.get(root) ?? 0, at));
     }
   }
   const recorded = new Set(worked.keys()); // (a folder kept that a session worked in is on the list for that alone)
   for (const one of kept) {
-    const root = workTree(one.root);
+    const root = projectRoot(one.root);
     worked.set(root, Math.max(worked.get(root) ?? 0, one.at));
   }
   const roots = [...worked.keys()];
@@ -140,7 +155,7 @@ export function shown(project: Project): Project {
  *  begun there from the screen again keeps it again. */
 export function forgetKept(project: Project): KeptFolder[] {
   const root = project.roots[0];
-  const gone = dropFolders((one) => one === root || workTree(one) === root);
+  const gone = dropFolders((one) => one === root || projectRoot(one) === root);
   lookAgain();
   return gone;
 }

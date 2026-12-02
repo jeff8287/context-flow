@@ -9,13 +9,14 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, makeBundle, maskBundle, readBundle } from "../src/bundle.ts";
 import { folderName, readClaudeSessions, stoodBefore } from "../src/claude.ts";
+import { claudeBlock, claudeStatus, findClaude } from "../src/claude-client.ts";
 import { freshPlan } from "../src/fresh.ts";
 import { applyRollout, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
-import type { Item, Place, Project, Session, Snapshot, Transfer } from "../src/model.ts";
+import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } from "../src/projects.ts";
@@ -616,20 +617,91 @@ test("Claude Code's live sessions are read from the files its processes keep; a 
 });
 
 test("the agent that keeps the server up says what to run, where, and with which PATH", () => {
-  const plist = servicePlist({ node: "/opt/n&v/bin/node", cli: "/work/context-flow/packages/core/src/cli.ts", port: 8801, cwd: "/work/context-flow", path: "/opt/n&v/bin:/usr/bin", log: "/home/me/.context-flow/server.log" });
+  const plist = servicePlist({ node: "/opt/n&v/bin/node", cli: "/work/context-flow/packages/core/src/cli.ts", port: 8801, cwd: "/work/context-flow", path: "/opt/n&v/bin:/usr/bin", log: "/home/me/.context-flow/server.log", claude: "/claude & tools/bin/claude", claudeConfig: "/my profile" });
   assert.ok(plist.includes("<key>Label</key><string>" + LABEL + "</string>"));
   const args = [...plist.matchAll(/^    <string>(.*)<\/string>$/gm)].map((found) => found[1]);
   assert.deepEqual(args, ["/opt/n&amp;v/bin/node", "--disable-warning=ExperimentalWarning", "/work/context-flow/packages/core/src/cli.ts", "serve", "--port", "8801"]);
   assert.ok(plist.includes("<key>PATH</key><string>/opt/n&amp;v/bin:/usr/bin</string>")); // written so that the file stays well formed
+  assert.ok(plist.includes("<key>CONTEXT_FLOW_CLAUDE</key><string>/claude &amp; tools/bin/claude</string>") && plist.includes("<key>CLAUDE_CONFIG_DIR</key><string>/my profile</string>"));
   assert.ok(plist.includes("<key>RunAtLoad</key><true/>") && plist.includes("<key>SuccessfulExit</key><false/>")); // up at login, up again after a fall, not after being stopped
-  // the PATH: this node's folder first, then where claude is found now, then the usual ones; nothing of the shell it was installed from
+  // Preserve the chosen Claude program even when Node's directory also has one.
   const bin = join(scratchDir, "claude-bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "claude"), "");
+  writeFileSync(join(bin, "claude"), "", { mode: 0o755 });
   const path = servicePath({ PATH: ["/tmp/passing-shell/bin", bin, "/usr/bin"].join(":") }, "/opt/node/bin/node").split(":");
-  assert.deepEqual(path.slice(0, 2), ["/opt/node/bin", bin]);
+  assert.deepEqual(path.slice(0, 2), [bin, "/opt/node/bin"]);
   assert.ok(path.includes("/usr/bin") && path.includes("/bin") && !path.includes("/tmp/passing-shell/bin"));
   assert.equal(new Set(path).size, path.length);
+});
+
+test("Claude discovery prefers an explicit executable, then PATH, then the newest usable Desktop version", () => {
+  const home = join(scratchDir, "claude-discovery");
+  const bundle = (version: string, hash: string) => join(home, "Library", "Application Support", "Claude", "claude-code", version, hash, "claude.app", "Contents", "MacOS", "claude");
+  const selected = bundle("2.1.100", "b");
+  const cli = join(home, "bin", "claude");
+  const override = join(home, "somewhere with spaces", "claude");
+  for (const path of [bundle("2.1.9", "x"), selected, bundle("2.1.101", "x"), cli, override]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "", { mode: path.includes("/2.1.101/") ? 0o644 : 0o755 });
+  }
+  assert.deepEqual(findClaude({}, home, "darwin"), { bin: selected, source: "desktop", version: "2.1.100" });
+  assert.equal(findClaude({}, home, "linux"), undefined);
+  assert.deepEqual(findClaude({ PATH: dirname(cli) }, home, "darwin"), { bin: cli, source: "path" });
+  assert.deepEqual(findClaude({ CONTEXT_FLOW_CLAUDE: override, PATH: dirname(cli) }, home, "darwin"), { bin: override, source: "override" });
+  assert.equal(findClaude({ CONTEXT_FLOW_CLAUDE: join(home, "missing"), PATH: dirname(cli) }, home, "darwin"), undefined);
+});
+
+test("an unauthenticated Claude executable offers its own login command and exposes no account details", async () => {
+  const home = join(scratchDir, "claude-auth");
+  mkdirSync(home);
+  const bin = join(home, "Claude's tool");
+  writeFileSync(bin, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":false,\"secret\":\"should stay here\"}'\nexit 1\n", { mode: 0o755 });
+  const before = { CONTEXT_FLOW_CLAUDE: process.env.CONTEXT_FLOW_CLAUDE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+  process.env.CONTEXT_FLOW_CLAUDE = bin;
+  process.env.CLAUDE_CONFIG_DIR = home;
+  try {
+    const status = await claudeStatus(true);
+    assert.deepEqual(status, { source: "override", version: undefined, auth: "login", installed: false, loginCommand: "'" + bin.replaceAll("'", "'\\''") + "' auth login" });
+    assert.match((await claudeBlock())?.error ?? "", /auth login/);
+    assert.equal((await claudeBlock())?.status, 401);
+    // signed in since: the next message goes at once, without waiting for an earlier answer to grow old
+    writeFileSync(bin, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n");
+    assert.equal(await claudeBlock(), undefined);
+    writeFileSync(bin, "#!/bin/sh\necho unknown\n");
+    assert.equal((await claudeStatus(true)).auth, "unknown");
+    assert.equal(await claudeBlock(), undefined);
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("a Claude Code turn ends once its process has exited, even while a process it started keeps its output open", async () => {
+  const dir = join(scratchDir, "claude-exits");
+  mkdirSync(dir);
+  const bin = join(dir, "claude");
+  const left = join(dir, "left.pid");
+  writeFileSync(bin, "#!/bin/sh\nsleep 5 &\necho $! > \"" + left + "\"\nexit 3\n", { mode: 0o755 });
+  const before = process.env.CONTEXT_FLOW_CLAUDE;
+  process.env.CONTEXT_FLOW_CLAUDE = bin;
+  const started = Date.now();
+  try {
+    const { turn } = startNew({ client: "claude", cwd: dir, like: null }, "안녕");
+    const done = await new Promise<Extract<TurnEvent, { t: "done" }>>((resolve) => turn.listen((event) => {
+      if (event.t === "done") resolve(event);
+    }));
+    assert.ok(Date.now() - started < 3000);
+    assert.equal(done.ok, false);
+    assert.match(done.error ?? "", /닫혔습니다 \(3\)/);
+  } finally {
+    if (before === undefined) delete process.env.CONTEXT_FLOW_CLAUDE;
+    else process.env.CONTEXT_FLOW_CLAUDE = before;
+    try {
+      process.kill(Number(readFileSync(left, "utf8")), "SIGTERM");
+    } catch { /* gone already */ }
+  }
 });
 
 test("a piece that went between projects is listed with the session of this project, and is no line on its map", () => {
@@ -765,12 +837,16 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   const codex = join(scratchDir, "only-codex");
   const repo = join(base, "repo"); // a git work tree
   const tree = join(base, "repo-tree"); // a linked work tree: what it holds is a .git file
+  const desktop = join(repo, ".claude", "worktrees", "desktop");
+  const deleted = join(repo, ".claude", "worktrees", "deleted");
   const notes = join(base, "notes"); // a folder that lies in no work tree but the "home" one's
   const cli = join(base, "cli"); // a folder only a Codex thread worked in
   mkdirSync(join(repo, ".git"), { recursive: true });
   mkdirSync(join(repo, "packages", "web"), { recursive: true });
   mkdirSync(tree, { recursive: true });
   writeFileSync(join(tree, ".git"), "gitdir: " + join(repo, ".git", "worktrees", "tree") + "\n");
+  mkdirSync(desktop, { recursive: true });
+  writeFileSync(join(desktop, ".git"), "gitdir: " + join(repo, ".git", "worktrees", "desktop") + "\n");
   mkdirSync(notes, { recursive: true });
   mkdirSync(cli, { recursive: true });
   mkdirSync(codex, { recursive: true });
@@ -788,6 +864,8 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   // its first lines do not say where it works, and one of them holds the words a record says it with: the record's own word is taken
   session("in-notes", notes, 2, line({ type: "queue-operation", content: "\"cwd\":\"/elsewhere\"" }) + line({ type: "last-prompt", lastPrompt: "x" }));
   session("in-tree", tree, 3);
+  session("in-desktop", desktop, 3);
+  session("in-deleted-worktree", deleted, 3);
   session("in-web", join(repo, "packages", "web"), 4);
   // Codex used from its CLI only: threads, and no projects
   const db = new DatabaseSync(join(codex, "state_5.sqlite"));
@@ -809,7 +887,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     const sessions = (await readClaudeSessions(project, claude, hour(6).getTime())).transcripts.map((one) => one.session.id);
     mine[project.name] = [...sessions, ...readCodexThreads(project, new Map(), codex).sessions.map((one) => one.id)].sort();
   }
-  assert.deepEqual(mine, { repo: ["in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
+  assert.deepEqual(mine, { repo: ["in-deleted-worktree", "in-desktop", "in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
   // a new session of the outer project is not begun in a folder that is another project's
   const home = found.find((one) => one.name === "only")!;
   assert.deepEqual(freshPlan(home, [], { client: "claude", cwd: repo }), { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" });
@@ -836,7 +914,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
       assert.deepEqual(snap.sessions.map((one) => one.id), ["at-home"]);
       assert.ok(snap.notes.some((note) => note.startsWith("Codex 앱의 사이드바에 프로젝트가 없어서")));
       // a project is asked for by its folder or its name as well (the Codex thread there has no record to be read, and is left out)
-      assert.deepEqual(((await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot).sessions.map((one) => one.id).sort(), ["in-repo", "in-web"]);
+      assert.deepEqual(((await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot).sessions.map((one) => one.id).sort(), ["in-deleted-worktree", "in-desktop", "in-repo", "in-web"]);
     } finally {
       await served.close();
     }

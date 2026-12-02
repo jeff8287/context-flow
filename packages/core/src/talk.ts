@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
+import { claudeLoginHelp, claudeMissing, findClaude } from "./claude-client.ts";
 import type { Client, Session, TurnEvent } from "./model.ts";
 
 /** A session to be begun: by which client, in which folder, and like which session of that client (its model and
@@ -58,14 +59,10 @@ function codexBin(): string {
   return process.env.CONTEXT_FLOW_CODEX ?? (existsSync(bundled) ? bundled : "codex");
 }
 
-/** The Claude Code to start: the one CONTEXT_FLOW_CLAUDE names, or the one on the PATH. */
-function claudeBin(): string {
-  return process.env.CONTEXT_FLOW_CLAUDE ?? "claude";
-}
-
 /** Whether a client can be started here: its program is where it is said to be, or in a folder on the PATH. */
 export function canStart(client: Client): boolean {
-  const program = client === "codex" ? codexBin() : claudeBin();
+  if (client === "claude") return Boolean(findClaude());
+  const program = codexBin();
   if (program.includes("/")) return existsSync(program);
   return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, program)));
 }
@@ -226,6 +223,11 @@ function claudeAsk(name: string, input: Record<string, any>, cwd: string): strin
 }
 
 function runClaude(session: Where & { id: string }, prompt: string, along: Along, emit: Emit): Runner {
+  const claude = findClaude();
+  if (!claude) {
+    queueMicrotask(() => emit({ t: "done", ok: false, error: claudeMissing }));
+    return { answer: () => false, stop() {} };
+  }
   const flags = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
   // a fork is the other session carried on under an id of its own, from the answer it is to keep as its last
   if (session.fork) flags.push("--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
@@ -233,7 +235,7 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   const model = along.model ?? (session.model && /^claude-/.test(session.model) ? session.model : undefined);
   if (model) flags.push("--model", model);
   for (const dir of along.dirs ?? []) flags.push("--add-dir", dir);
-  const child = spawn(claudeBin(), flags, { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(claude.bin, flags, { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
   const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n"); };
   const waiting = new Map<string, { request: string; input: unknown }>();
   let finished = false;
@@ -242,13 +244,23 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   const finish = (ok: boolean, error?: string) => {
     if (finished) return;
     finished = true;
-    emit({ t: "done", ok, ...(error ? { error } : {}) });
+    const helped = error && /(?:please run \/login|not logged in|authentication failed|invalid (?:bearer|oauth) token|\b401\b.*(?:authentication|unauthorized))/i.test(error) ? claudeLoginHelp(claude) : error;
+    emit({ t: "done", ok, ...(helped ? { error: helped } : {}) });
     if (child.stdin.writable) child.stdin.end();
     setTimeout(() => child.kill(), 500);
   };
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
-  child.on("error", (error) => finish(false, notThere(error) ? "Claude Code를 찾지 못했습니다. 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_CLAUDE로 알려 줍니다" : "Claude Code를 실행하지 못했습니다: " + error.message));
-  child.on("exit", (code) => finish(false, stopped ? "멈췄습니다" : "Claude Code가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr)));
+  child.on("error", (error) => finish(false, notThere(error) ? claudeMissing : "Claude Code를 실행하지 못했습니다: " + error.message));
+  const ended = (code: number | null) => finish(false, stopped ? "멈췄습니다" : "Claude Code가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr));
+  // "close" comes once the output has been read to its end. A process Claude Code started can keep that output open
+  // after Claude Code itself is gone: the turn is then ended a moment after Claude Code exited.
+  let late: ReturnType<typeof setTimeout> | undefined;
+  child.on("exit", (code) => { late = setTimeout(() => ended(code), 1000); });
+  child.on("close", (code) => {
+    clearTimeout(late);
+    ended(code);
+  });
+  child.stdin.on("error", () => { /* child close reports failures before it could read a prompt */ });
   // a picture is handed over as it is, before the words that are about it
   const pictures: unknown[] = [];
   for (const image of along.images ?? []) {

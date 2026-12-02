@@ -4,14 +4,14 @@
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { claudeConfigHome } from "./claude-client.ts";
 import type { Item, Project, Session } from "./model.ts";
 import { activityOf } from "./codex.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
-import { HOME } from "./home.ts";
 import { ms, oneLine, typed, within } from "./util.ts";
 
 export function claudeHome(): string {
-  return process.env.CONTEXT_FLOW_CLAUDE_HOME || join(HOME, ".claude");
+  return process.env.CONTEXT_FLOW_CLAUDE_HOME || claudeConfigHome();
 }
 
 /** The name Claude Code gives the folder of transcripts for a working folder. */

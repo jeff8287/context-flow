@@ -424,7 +424,8 @@ function say(name: string, prompt: string): void {
 }
 
 const [mode, ...rest] = process.argv.slice(2);
-if (mode === "claude") asClaude(rest);
+if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
+else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
 else if (mode === "say") say(rest[0] ?? "", rest.slice(1).join(" "));
 else {

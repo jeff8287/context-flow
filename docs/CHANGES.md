@@ -33,6 +33,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 첫 세션 창에서 모델을 고릅니다. 그 클라이언트가 내주는 모델이 목록에 나오고, 고르지 않으면 기본 모델입니다 | 첫 세션 창의 '모델' | [USAGE.md](USAGE.md) 1절 | [#52](https://github.com/jeff8287/context-flow/pull/52) |
 | 시간 흐름 서랍을 시간 축으로 확대합니다. Alt(Option)+휠과 핀치는 포인터 자리, `=`·`-`는 한 단계, `\`는 전체에 맞추기, 아래 범위 막대와 눈금 끌기로도 됩니다. 확대할수록 눈금이 잘게 나뉘고 겹쳐 있던 표식과 화살표가 갈라집니다. 턴이 많은 세션은 줌아웃하면 맥락이 오간 자리만, 더 멀리서는 갈라진 자리만 남기고 그 사이 턴들을 '턴 N' 막대로 묶습니다 | 시간 흐름 서랍 | [USAGE.md](USAGE.md) 2절 '시간 흐름' | [#76](https://github.com/jeff8287/context-flow/issues/76) |
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
+| Claude 데스크톱 앱만 있어도 화면에서 Claude 세션을 시작하고 이어 쓰고 고쳐 보냅니다. 새 세션 창이 쓰는 Claude Code와 로그인 상태를 보여 주고, 걸어 두기에 필요한 플러그인을 단추로 설치합니다 | 새 세션 → Claude Code | [USAGE.md](USAGE.md#macos에서-claude-데스크톱-앱만-쓰는-경우) | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 
 ## 기록을 읽는 법이 바뀐 것
 
@@ -47,6 +48,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Claude Code가 대화를 요약한(`/compact`, 자동 요약) 세션 | 요약 글이 사용자의 요청으로 읽혔고, 그 세션에서 고쳐 보내기가 시작하지 못했습니다 | 요약은 요청이 아닙니다. 요약 뒤의 요청은 고쳐 보낼 수 있고, 요약 앞의 요청은 안 되는 까닭을 알려 줍니다 | [#24](https://github.com/jeff8287/context-flow/pull/24) |
 | Codex에서 승인을 거절한 파일 변경 | 고친 파일로 셌습니다. 변경 수, 같은 파일 겹침, 작업 과정의 '고친 파일'에 들어갔습니다 | 거절한 변경은 세지 않습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
 | 작업 중인 세션의 '지금 고치는 파일' | 새 턴에서 아직 아무 파일도 고치지 않았거나 첫 변경의 승인을 기다리는 동안, 지난 턴에 고친 파일이 나왔습니다 | 이번 턴에 고친 파일만 나오고, 없으면 비어 있습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
+| Claude 앱 Code 탭에서 worktree로 연 세션(Codex 사이드바가 없을 때) | worktree(`.claude/worktrees/<이름>`)마다 따로 프로젝트가 됐습니다 | 본 저장소 프로젝트에 나옵니다 | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 
 ## 알아 둘 것
 
