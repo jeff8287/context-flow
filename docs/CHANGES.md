@@ -31,6 +31,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 목록에서 뺀 프로젝트를 잠시 뜨는 카드의 '되돌리기'로 원래 자리와 지도에 되돌립니다 | 빼고 난 뒤의 카드 | [USAGE.md](USAGE.md) 1절 | [#54](https://github.com/jeff8287/context-flow/pull/54) |
 | 새 세션 창에서 모델을 권한과 떼어 고릅니다. 권한은 어느 세션처럼 할지 고르고, 모델은 그 클라이언트가 내주는 모델 가운데서 따로 고릅니다 | 새 세션 창의 '모델'과 '권한' | [USAGE.md](USAGE.md) 3절 | [#56](https://github.com/jeff8287/context-flow/pull/56) |
 | 첫 세션 창에서 모델을 고릅니다. 그 클라이언트가 내주는 모델이 목록에 나오고, 고르지 않으면 기본 모델입니다 | 첫 세션 창의 '모델' | [USAGE.md](USAGE.md) 1절 | [#52](https://github.com/jeff8287/context-flow/pull/52) |
+| 시간 흐름 서랍을 시간 축으로 확대합니다. Alt(Option)+휠과 핀치는 포인터 자리, `=`·`-`는 한 단계, `\`는 전체에 맞추기, 아래 범위 막대와 눈금 끌기로도 됩니다. 확대할수록 눈금이 잘게 나뉘고 겹쳐 있던 표식과 화살표가 갈라집니다. 턴이 많은 세션은 줌아웃하면 맥락이 오간 자리만, 더 멀리서는 갈라진 자리만 남기고 그 사이 턴들을 '턴 N' 막대로 묶습니다 | 시간 흐름 서랍 | [USAGE.md](USAGE.md) 2절 '시간 흐름' | [#76](https://github.com/jeff8287/context-flow/issues/76) |
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
 
 ## 기록을 읽는 법이 바뀐 것
