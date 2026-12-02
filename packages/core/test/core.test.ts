@@ -16,7 +16,7 @@ import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
-import type { Item, Place, Project, Session, Snapshot, Transfer } from "../src/model.ts";
+import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } from "../src/projects.ts";
@@ -664,6 +664,9 @@ test("an unauthenticated Claude executable offers its own login command and expo
     assert.deepEqual(status, { source: "override", version: undefined, auth: "login", installed: false, loginCommand: "'" + bin.replaceAll("'", "'\\''") + "' auth login" });
     assert.match((await claudeBlock())?.error ?? "", /auth login/);
     assert.equal((await claudeBlock())?.status, 401);
+    // signed in since: the next message goes at once, without waiting for an earlier answer to grow old
+    writeFileSync(bin, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n");
+    assert.equal(await claudeBlock(), undefined);
     writeFileSync(bin, "#!/bin/sh\necho unknown\n");
     assert.equal((await claudeStatus(true)).auth, "unknown");
     assert.equal(await claudeBlock(), undefined);
@@ -672,6 +675,32 @@ test("an unauthenticated Claude executable offers its own login command and expo
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test("a Claude Code turn ends once its process has exited, even while a process it started keeps its output open", async () => {
+  const dir = join(scratchDir, "claude-exits");
+  mkdirSync(dir);
+  const bin = join(dir, "claude");
+  const left = join(dir, "left.pid");
+  writeFileSync(bin, "#!/bin/sh\nsleep 5 &\necho $! > \"" + left + "\"\nexit 3\n", { mode: 0o755 });
+  const before = process.env.CONTEXT_FLOW_CLAUDE;
+  process.env.CONTEXT_FLOW_CLAUDE = bin;
+  const started = Date.now();
+  try {
+    const { turn } = startNew({ client: "claude", cwd: dir, like: null }, "안녕");
+    const done = await new Promise<Extract<TurnEvent, { t: "done" }>>((resolve) => turn.listen((event) => {
+      if (event.t === "done") resolve(event);
+    }));
+    assert.ok(Date.now() - started < 3000);
+    assert.equal(done.ok, false);
+    assert.match(done.error ?? "", /닫혔습니다 \(3\)/);
+  } finally {
+    if (before === undefined) delete process.env.CONTEXT_FLOW_CLAUDE;
+    else process.env.CONTEXT_FLOW_CLAUDE = before;
+    try {
+      process.kill(Number(readFileSync(left, "utf8")), "SIGTERM");
+    } catch { /* gone already */ }
   }
 });
 

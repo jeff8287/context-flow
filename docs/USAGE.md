@@ -331,7 +331,7 @@ npm run service -- uninstall    # 내리고 그 파일을 지웁니다
 |---|---|---|
 | `CONTEXT_FLOW_HOME` | 이 도구가 쓰는 폴더 | `~/.context-flow` |
 | `CONTEXT_FLOW_CODEX_HOME` | Codex의 기록 폴더 | `~/.codex` |
-| `CONTEXT_FLOW_CLAUDE_HOME` | 지도에서 읽는 Claude Code 기록 폴더 | `CLAUDE_CONFIG_DIR` 또는 `~/.claude` |
+| `CONTEXT_FLOW_CLAUDE_HOME` | 지도에서 읽는 Claude Code 기록 폴더. 플러그인 상태는 이 값과 상관없이 Claude Code가 설정을 읽는 `CLAUDE_CONFIG_DIR` 또는 `~/.claude`에서 읽습니다 | `CLAUDE_CONFIG_DIR` 또는 `~/.claude` |
 | `CONTEXT_FLOW_CODEX` | 이어 쓸 때 부르는 Codex 실행 파일 | 데스크톱 앱에 든 것, 없으면 `codex` |
 | `CONTEXT_FLOW_CLAUDE` | 서버가 사용할 Claude Code 실행 파일을 직접 지정 | PATH의 `claude`, 또는 macOS에서 Claude 앱의 최신 내장 파일 |
 | `CONTEXT_FLOW_NODE` | 훅이 돌 node | 서버가 적어 둔 것 |

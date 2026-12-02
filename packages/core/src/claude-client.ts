@@ -79,6 +79,10 @@ function authOf(claude: ClaudeCode, refresh: boolean): Promise<Auth> {
     }
   });
   checked = { bin: claude.bin, at: Date.now(), auth };
+  // A sign-in that was missing is looked for again at the next asking: the person may have just signed in.
+  void auth.then((result) => {
+    if (result === "login" && checked?.auth === auth) checked = undefined;
+  });
   return auth;
 }
 

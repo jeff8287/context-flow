@@ -1,15 +1,15 @@
 // Whether each client has this tool's plugin, whose hook takes the pieces set to wait (plugin/context-flow).
-// Read from the clients' own files; nothing is written. Codex calls a plugin's hook only after the person approved it.
+// Read from the clients' own settings, where each client itself looks for its plugins; nothing is written. Codex calls
+// a plugin's hook only after the person approved it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeHome } from "./claude.ts";
-import { claudePluginReady } from "./claude-client.ts";
+import { claudeConfigHome, claudePluginReady } from "./claude-client.ts";
 import { codexHome } from "./codex.ts";
 import type { Client, HookState } from "./model.ts";
 
 export const PLUGIN = "context-flow";
 
-export function hookStates(codex = codexHome(), claude = claudeHome()): Record<Client, HookState> {
+export function hookStates(codex = codexHome(), claude = claudeConfigHome()): Record<Client, HookState> {
   const state: Record<Client, HookState> = { codex: "absent", claude: "absent" };
   try {
     const cache = join(codex, "plugins", "cache");

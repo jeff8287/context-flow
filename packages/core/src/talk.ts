@@ -251,7 +251,15 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   };
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
   child.on("error", (error) => finish(false, notThere(error) ? claudeMissing : "Claude Code를 실행하지 못했습니다: " + error.message));
-  child.on("close", (code) => finish(false, stopped ? "멈췄습니다" : "Claude Code가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr)));
+  const ended = (code: number | null) => finish(false, stopped ? "멈췄습니다" : "Claude Code가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr));
+  // "close" comes once the output has been read to its end. A process Claude Code started can keep that output open
+  // after Claude Code itself is gone: the turn is then ended a moment after Claude Code exited.
+  let late: ReturnType<typeof setTimeout> | undefined;
+  child.on("exit", (code) => { late = setTimeout(() => ended(code), 1000); });
+  child.on("close", (code) => {
+    clearTimeout(late);
+    ended(code);
+  });
   child.stdin.on("error", () => { /* child close reports failures before it could read a prompt */ });
   // a picture is handed over as it is, before the words that are about it
   const pictures: unknown[] = [];
