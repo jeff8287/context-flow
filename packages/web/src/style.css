@@ -111,6 +111,8 @@ button { cursor: pointer; }
 .row.on { color: var(--ink); }
 .sw { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border: 1.6px solid var(--edge-strong); border-radius: 5px; }
 .sw.codex { border-radius: 50%; }
+.sw.gemini { border: 0; border-radius: 0; background: var(--edge-strong); }
+.sw.gemini, .client-mark.gemini { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .row.on .sw, .chat-head .sw { background: var(--c); border-color: var(--c); }
 .row.on .sw::after { content: ""; width: 8px; height: 4.5px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: translateY(-1px) rotate(-45deg); }
 .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
@@ -423,6 +425,7 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .composer .later:hover { border-color: var(--ink); }
 .ctx-card.wait, .ctx-card.found { border-style: dashed; border-left-style: solid; }
 #chat.no-send > .composer { display: none; }
+#chat .record-only { margin: 0; padding: 10px 14px; color: var(--muted); border-top: 1px solid var(--edge); }
 .tab.t-trace { margin-left: auto; color: var(--ink); text-decoration: underline; font-weight: 500; }
 #chat.ctx-on > .ctx.trace { display: flex; flex-direction: column; padding-top: 12px; }
 .trace-stop { flex: none; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 12px; border: 1px solid var(--edge); border-left: 4px solid var(--c); border-radius: 10px; background: var(--surface); color: var(--ink); text-align: left; }

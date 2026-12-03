@@ -85,7 +85,7 @@ function flatOf(item: Item): string {
 }
 
 /** A link for each stretch of a prompt that was said or changed earlier in another session. What was found for a
- *  prompt is kept: records are only ever added to, so what came before a prompt does not change.
+ *  prompt is kept while the recorded items it points to remain visible. Gemini can rewrite its record on rewind.
  *  before: for a fork, the request of its parent that it was made before, where that is known (links.ts). */
 export function pasteLinks(items: Item[], sessions: Session[], scope = "", before: Map<string, string> = new Map()): Link[] {
   let kept = keptIn.get(scope);
@@ -116,7 +116,10 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
   };
   // what a person typed: a prompt handed to a subagent was written by an agent, and is no sign of a paste either way
   const prompts = items.filter((item) => item.kind === "prompt" && topOf(item.sessionId) === item.sessionId);
-  const fresh = new Set(prompts.filter((item) => kept.get(item.id)?.size !== item.text.length).map((item) => item.id));
+  const fresh = new Set(prompts.filter((item) => {
+    const previous = kept.get(item.id);
+    return !previous || previous.size !== item.text.length || previous.links.some((link) => link.from.itemId && !whenOf.has(link.from.itemId));
+  }).map((item) => item.id));
   if (fresh.size) {
     // every window of every prompt, and which prompts hold it: a fresh prompt is matched through it, and any prompt
     // tells whether an agent was only saying back what a person had typed
