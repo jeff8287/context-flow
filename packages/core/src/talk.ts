@@ -7,11 +7,14 @@
 //   conversations only; it is not begun or forked from here.
 // All are turned into one stream of small events for the screen. A request for approval is passed to the screen
 // and waits there; nothing is approved here.
+// An agy CLI conversation can also be summarized, to be handed on to another session: on a copy of it, apart from
+// everything of the person's, with every request for approval refused (summarize).
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { claudeLoginHelp, claudeMissing, findClaude } from "./claude-client.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
 import { starts, talks } from "./util.ts";
@@ -360,8 +363,15 @@ function agyAsk(call: Record<string, any>, cwd: string): string {
   return (parts.length ? parts : [String(call.title ?? "")]).join("\n");
 }
 
-function runAgy(session: Where & { id: string }, prompt: string, along: Along, emit: Emit): Runner {
-  const child = spawn(agyBin(), ["acp"], { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
+/** Where the agy CLI is run apart from the person's own: with a folder of Gemini files of its own (its own settings
+ *  and sign-in state, no plugins, the conversation copied into it under data/), in an empty folder to work in, and in
+ *  the mode it is put in once the conversation is loaded. */
+interface Apart { gemini: string; cwd: string; mode: string }
+
+function runAgy(session: Where & { id: string }, prompt: string, along: Along, emit: Emit, apart?: Apart): Runner {
+  // (the folder of Gemini files must be named in full, and the folder of the CLI's data under it must not be)
+  const cwd = apart?.cwd ?? session.cwd;
+  const child = spawn(agyBin(), apart ? ["acp", "--gemini-dir", apart.gemini, "--app-data-dir", "data"] : ["acp"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
   const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n"); };
   let next = 1;
   const answers = new Map<number, (message: any) => void>(); // what to do with the answer to each request of ours
@@ -421,15 +431,20 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
   };
   request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, (started) => {
     if (started.error) return failed(started, "agy CLI가 시작하지 못했습니다: ");
-    request("session/load", { sessionId: session.id, cwd: session.cwd, mcpServers: [] }, (opened) => {
+    request("session/load", { sessionId: session.id, cwd, mcpServers: [] }, (opened) => {
       if (opened.error) return failed(opened, "agy CLI가 이 대화를 불러오지 못했습니다: ");
       loaded = true;
+      // run apart, it is put in its mode before it is asked anything; a mode not taken is not gone on without
+      const settled = () => {
+        if (!apart) return ask();
+        request("session/set_mode", { sessionId: session.id, modeId: apart.mode }, (set) => (set.error ? failed(set, "agy CLI가 모드를 바꾸지 못했습니다: ") : ask()));
+      };
       // a conversation is loaded with the CLI's own model, not the one it ran on: that one is asked for again
       const model = along.model ?? session.model;
-      if (!model || opened.result?.models?.currentModelId === model) return ask();
+      if (!model || opened.result?.models?.currentModelId === model) return settled();
       request("session/set_model", { sessionId: session.id, modelId: model }, (set) => {
         if (set.error && along.model) return failed(set, "agy CLI가 모델을 바꾸지 못했습니다: ");
-        ask(); // the session's own model is no longer offered: it goes on with the CLI's own
+        settled(); // the session's own model is no longer offered: it goes on with the CLI's own
       });
     });
   });
@@ -487,6 +502,71 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
       setTimeout(() => finish(false, "멈췄습니다"), 2500);
     },
   };
+}
+
+/** What the agent of a conversation is asked when its work is to be handed on. Whoever takes the summary has not seen
+ *  the conversation. */
+export const SUMMARY_PROMPT = [
+  "이 작업을 다른 세션에 넘기려 합니다. 받는 쪽은 이 대화를 보지 못합니다.",
+  "도구를 쓰지 말고, 지금까지의 대화만 보고 아래 네 항목으로 간결하고 정확하게 요약해 주세요.",
+  "",
+  "1. 목표",
+  "2. 한 일과 정한 것",
+  "3. 관련 파일과 함수",
+  "4. 남은 일과 주의할 점",
+].join("\n");
+
+/** Have the agy CLI write a summary of one of its conversations, to be handed on to another session. It is asked on a
+ *  copy of the conversation, made in room (a folder of this tool's, store.ts summaryRoom) with a folder of Gemini files
+ *  of its own and an empty folder to work in. So what it is asked goes into the copy, and nothing of the person's is
+ *  touched: not the conversation, not their settings and plugins (a hook of theirs takes nothing waiting), and not
+ *  the folders the conversation worked in, which lie outside the folder it works in now. It answers in its default
+ *  mode, which asks before a file is changed or a command is run, and before a file outside that folder is read;
+ *  every such request is refused here. The room is cleared when it is done. wait: how long it may take. */
+export function summarize(session: Session, room: string, wait = 180_000): Promise<string> {
+  const gemini = join(room, "gemini");
+  const cwd = join(room, "work");
+  const clear = () => rmSync(room, { recursive: true, force: true });
+  try {
+    if (session.client !== "agy" || !session.recordPath) throw new Error("agy CLI 대화만 요약합니다");
+    const copies = join(gemini, "data", "conversations");
+    mkdirSync(copies, { recursive: true });
+    mkdirSync(cwd);
+    // as the conversation stands now, its write-ahead log too; the conversation itself is only read
+    const record = new DatabaseSync(session.recordPath, { readOnly: true });
+    try {
+      record.prepare("vacuum into ?").run(join(copies, session.id + ".db"));
+    } finally {
+      record.close();
+    }
+  } catch (error) {
+    clear();
+    return Promise.reject(new Error("대화 기록을 복사하지 못했습니다: " + (error instanceof Error ? error.message : String(error))));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const said: string[] = [];
+    let late = false;
+    const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model };
+    const runner = runAgy(where, SUMMARY_PROMPT, {}, (event) => {
+      if (event.t === "text") said.push(event.d);
+      else if (event.t === "break" && said.length) said.push("\n\n");
+      else if (event.t === "ask") runner.answer(event.id, false);
+      else if (event.t === "done") {
+        clearTimeout(timer);
+        clear(); // (the CLI has closed by now: a turn of it is done only then)
+        const text = said.join("").trim();
+        if (late) reject(new Error("요약이 " + Math.round(wait / 1000) + "초 안에 끝나지 않았습니다"));
+        else if (!event.ok) reject(new Error(event.error ?? "요약을 받지 못했습니다"));
+        // a turn in which the agent was refused something ends with no answer
+        else if (!text) reject(new Error("답이 비어 있습니다. 에이전트가 무언가를 하려다 거절되면 답 없이 끝납니다. 다시 해 보세요"));
+        else resolve(text);
+      }
+    }, { gemini, cwd, mode: "default" });
+    const timer = setTimeout(() => {
+      late = true;
+      runner.stop();
+    }, wait);
+  });
 }
 
 /** Start one turn in a session. The turn runs on whether or not anything listens. */

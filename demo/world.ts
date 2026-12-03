@@ -133,6 +133,7 @@ export function addSteps(record: string, conversation: string, steps: AppStep[],
   }
   db.close();
   const list = new DatabaseSync(join(dirname(dirname(record)), "conversation_summaries.db"), { timeout: 5000 });
+  list.exec(SUMMARIES); // (a copy run apart has no list beside it until the CLI writes one)
   list.prepare("update conversation_summaries set last_modified_time = ?, status = 'CASCADE_RUN_STATUS_IDLE' where conversation_id = ?").run(listTime(at), conversation);
   list.close();
 }

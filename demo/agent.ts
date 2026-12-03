@@ -5,6 +5,7 @@
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
 //   agent.ts agy acp              as the agy CLI's Agent Client Protocol server (JSON-RPC over stdio), started by the tool
+//                                 (with --gemini-dir: run apart on a copy of the conversation, to sum it up)
 //   agent.ts agy models           as agy models: the models it offers, a line each
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
 //                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
@@ -173,14 +174,44 @@ const appChanged = (change: { path: string; after: string; added: string }, done
 
 // ---------- as the agy CLI's ACP server, run by the tool ----------
 
-function asAgy(): void {
+/** What the stand-in sums up when it is run apart: the demo's one agy CLI conversation, the number of requests the
+ *  copy it was given holds, the mode it answered in, and whether it was let read the session's notes. */
+function summaryOf(asked: number, mode: string, read: boolean): string {
+  return [
+    "1. 목표: 예약이 끝나면 보낼 확인 메일 문구를 정합니다.",
+    "2. 한 일과 정한 것: src/confirm-mail.md에 문구를 적었고, 좌석과 시간은 자리표시자로 두었습니다.",
+    "3. 관련 파일과 함수: src/confirm-mail.md",
+    "4. 남은 일과 주의할 점: 예약 취소 방법을 메일에 적을지 정해야 합니다.",
+    "(대화 사본에서 요청 " + asked + "개를 읽었습니다 · 모드 " + mode + (read ? " · NOTES.md를 읽었습니다" : "") + ")",
+  ].join("\n");
+}
+
+function asAgy(args: string[]): void {
   const cwd = process.cwd();
+  // Run apart from the person's own, as a summary is asked for: the conversation is the copy in that folder of Gemini
+  // files, and nothing else is touched.
+  const apart = args.includes("--gemini-dir") ? args[args.indexOf("--gemini-dir") + 1] : undefined;
+  const record = () => (apart ? join(apart, "data", "conversations", AGY_SESSION.id + ".db") : agyRecord());
   const out = (message: unknown) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n");
   const update = (sessionId: string, value: unknown) => out({ method: "session/update", params: { sessionId, update: value } });
   const waiting = new Map<number, (allow: boolean) => void>();
   let asking = 1000;
   // As the real CLI does: a conversation is loaded with the CLI's own model, whatever it ran on before
   let model = "demo-agy-default";
+  // and in the default mode, in which it asks before it changes a file or reads one outside the folder it works in
+  let mode = "default";
+  /** Ask leave for a tool call: whether it was given. */
+  const leave = (sessionId: string, toolCall: Record<string, unknown>) => new Promise<boolean>((resolve) => {
+    const ask = asking++;
+    waiting.set(ask, resolve);
+    out({ id: ask, method: "session/request_permission", params: { sessionId, toolCall, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+  });
+  const speak = async (sessionId: string, text: string) => {
+    for (let at = 0; at < text.length; at += 14) {
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
+      await pause(12);
+    }
+  };
   createInterface({ input: process.stdin }).on("line", async (raw) => {
     let message: any;
     try {
@@ -197,18 +228,36 @@ function asAgy(): void {
     }
     if (method === "initialize") return out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
     if (method === "session/load") {
-      if (params?.sessionId !== AGY_SESSION.id || !existsSync(agyRecord())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
+      if (params?.sessionId !== AGY_SESSION.id || !existsSync(record())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
       update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
-      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) } } });
+      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) }, modes: { currentModeId: mode } } });
     }
     if (method === "session/set_model") {
       model = String(params?.modelId ?? model);
+      return out({ id, result: {} });
+    }
+    if (method === "session/set_mode") {
+      mode = String(params?.modeId ?? mode);
       return out({ id, result: {} });
     }
     if (method !== "session/prompt") return out({ id, error: { code: -32601, message: "Method not found" } });
     const session = String(params?.sessionId ?? "");
     const blocks: any[] = Array.isArray(params?.prompt) ? params.prompt : [];
     const prompt = String(blocks.find((block) => block?.type === "text")?.text ?? "");
+    if (apart) {
+      // Asked apart for a summary: it would look at the session's notes first, which lie outside the empty folder it
+      // works in now, and asks leave to; then it sums up the conversation it was given
+      const copy = new DatabaseSync(record(), { readOnly: true });
+      const { asked } = copy.prepare("select count(*) as asked from steps where step_type = 14").get() as { asked: number };
+      copy.close();
+      addSteps(record(), session, appAsked(prompt, ""));
+      const read = { toolCallId: "read-" + Date.now(), title: "NOTES.md", kind: "read", locations: [{ path: join(PROJECTS.web.root, "NOTES.md") }] };
+      update(session, { sessionUpdate: "tool_call", status: "pending", ...read });
+      const text = summaryOf(asked, mode, await leave(session, read));
+      await speak(session, text);
+      addSteps(record(), session, [appAnswered(text)], model);
+      return out({ id, result: { stopReason: "end_turn" } });
+    }
     const pictures = blocks.filter((block) => block?.type === "image");
     const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(model !== MODEL.agy ? { model } : {}) };
     const added = hooked(session, prompt, cwd, agyRecord(), "agy");
@@ -220,21 +269,13 @@ function asAgy(): void {
       const change = edit(cwd, prompt);
       const call = { toolCallId: "edit-" + Date.now(), title: "NOTES.md", kind: "edit", locations: [{ path: change.path }] };
       update(session, { sessionUpdate: "tool_call", status: "pending", ...call });
-      const allow = await new Promise<boolean>((resolve) => {
-        const ask = asking++;
-        waiting.set(ask, resolve);
-        out({ id: ask, method: "session/request_permission", params: { sessionId: session, toolCall: { ...call, content: [{ type: "diff", path: change.path, oldText: change.after, newText: change.after + "\n" + change.added }] },
-          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
-      });
+      const allow = await leave(session, { ...call, content: [{ type: "diff", path: change.path, oldText: change.after, newText: change.after + "\n" + change.added }] });
       if (allow) apply(change);
       steps.push(appChanged(change, allow));
       edited = allow ? "done" : "refused";
     }
     const text = answer(prompt, added, edited, extra);
-    for (let at = 0; at < text.length; at += 14) {
-      update(session, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
-      await pause(12);
-    }
+    await speak(session, text);
     addSteps(agyRecord(), session, [...steps, appAnswered(text)], model);
     out({ id, result: { stopReason: "end_turn" } });
   });
@@ -538,7 +579,7 @@ const [mode, ...rest] = process.argv.slice(2);
 if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
 else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
-else if (mode === "agy" && rest[0] === "acp") asAgy();
+else if (mode === "agy" && rest[0] === "acp") asAgy(rest.slice(1));
 else if (mode === "agy" && rest[0] === "models") console.log("Fetching available models...\n" + ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((id) => id + "\t" + id).join("\n"));
 else if (mode === "say") say(rest[0] ?? "", rest.slice(1).join(" "));
 else {
