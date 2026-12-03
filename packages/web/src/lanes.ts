@@ -8,7 +8,8 @@
 // was split off from it or it from another (digest.ts). Each lane goes by its own room, so a quiet one keeps its turns.
 // The white line is the playhead, and the talk in the pane its monitor (playhead.ts): the line stands at the moment of
 // what is at the top of the talk's page, and goes along as the talk is read, the drawer turning a page when it goes out
-// of sight; dragged by its head, the talk goes along with it.
+// of sight; dragged by its head, the talk goes along with it. A line of context that moved, pressed, shows in the pane
+// what went along it, as on the map.
 import * as d3 from "d3";
 import type { ItemHead, Link, Session } from "../../core/src/model.ts";
 import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
@@ -300,6 +301,8 @@ export function drawLanes() {
     head.append("path").attr("class", "lane-cursor-head").attr("d", "M-5 17 h10 v4 l-5 5 l-5 -5 z")
       .append("title").text("끌면 대화창이 그 시각에 한 말로 넘어갑니다");
   }
+  // under the marks, so that a mark on a line of context that moved can still be pressed: where the lines are pressed
+  const presses = plot.append("g");
 
   // where context went to or came from another session, by session: the places a lane zoomed out keeps
   const moves = new Map<string, { at: number; item?: string; link: Link; other: string; out: boolean }[]>();
@@ -433,8 +436,12 @@ export function drawLanes() {
     const at = x(link.to.at);
     const down = to > from ? 1 : -1;
     const group = plot.append("g").attr("class", "lane-flow").style("--c", colorOf(parent.id));
-    group.append("path").attr("d", "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12));
+    const d = "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12);
+    group.append("path").attr("d", d);
     group.append("path").attr("class", "head").attr("d", "M" + at + " " + (to - down * 6) + " l-4.5 " + -down * 7 + " h9 z");
-    group.append("title").text(LINK[link.kind]);
+    // pressed, the pane shows what went along it, as a line of the map does
+    presses.append("path").attr("class", "lane-press").attr("d", d + " V" + (to - down * 6))
+      .on("click", () => { cursor = link.to.at; act.openEdge(parent.id, child.id); })
+      .append("title").text(LINK[link.kind] + " · " + clock(link.to.at) + " · ‘" + parent.title + "’ → ‘" + child.title + "’ · 누르면 넘어간 것을 봅니다");
   }
 }
