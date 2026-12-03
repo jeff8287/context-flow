@@ -19,7 +19,7 @@ const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
-const { GEMINI_APP_SESSION, GEMINI_SESSION, ROOT, SESSIONS } = await import("./world.ts");
+const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, ROOT, SESSIONS } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 
 const SIZE = { width: 1440, height: 900 };
@@ -394,6 +394,23 @@ try {
   if (await page.eval<boolean>("document.getElementById('drawer').hidden")) await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + appId + " .lane-sw.antigravity") + ") !== null", "Gemini 앱의 시간 흐름 표식이 없습니다");
   await shot("38-gemini-app", 900);
+
+  // A conversation of the agy CLI is carried on here like a Codex or Claude Code session: with the model it ran on,
+  // and what it asks to be allowed answered on this screen.
+  const agyId = '[data-id="' + AGY_SESSION.id + '"]';
+  await press("#list .row" + agyId);
+  const agyTile = "#world .tile" + agyId;
+  await page.wait("document.querySelector(" + quoted(agyTile + " .tile-client.agy") + ") !== null", "agy CLI의 지도 표식이 없습니다");
+  await press(agyTile);
+  await page.wait(showing(AGY_SESSION.title) + " && document.querySelector('#chat .composer textarea') !== null && !document.querySelector('#chat .redo')", "agy CLI 대화에 입력칸이 없거나 고쳐 보내기가 보입니다");
+  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector('#chat .composer-foot select option')?.textContent === " + quoted(MODEL.agy), "agy CLI 세션의 모델이 입력칸 아래에 없습니다");
+  await write(composer, "확인 메일에 예약 취소 방법을 한 줄 적어줘");
+  await press("#chat .composer .go");
+  await page.wait("document.querySelector('#chat .allow') !== null", "agy CLI 세션의 승인 카드가 뜨지 않았습니다", 20_000);
+  await page.wait("document.querySelector(" + quoted(".lane" + agyId + " .lane-sw.agy") + ") !== null", "agy CLI의 시간 흐름 표식이 없습니다");
+  await shot("40-agy-cli", 900);
+  await press("#chat .allow");
+  await page.wait(talkSays("NOTES.md에 한 줄을 적었습니다"), "허용한 뒤 agy CLI의 답이 끝나지 않았습니다", 20_000);
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");
