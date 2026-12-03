@@ -80,7 +80,7 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
       items: snapshot.items.filter((item) => chosen.has(item.sessionId)),
       links: snapshot.links.filter((link: Link) => chosen.has(link.from.sessionId) && chosen.has(link.to.sessionId)),
       waiting: [], // nothing waits in a record that is only read
-      hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent" },
+      hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" },
       overlaps: snapshot.overlaps
         .map((overlap) => ({ path: overlap.path, touches: overlap.touches.filter((touch) => chosen.has(touch.sessionId)) }))
         .filter((overlap) => new Set(overlap.touches.map((touch) => touch.sessionId)).size > 1),
@@ -126,7 +126,7 @@ export function readBundle(value: unknown): Bundle {
   if (!snapshot || !Array.isArray(snapshot.sessions) || !Array.isArray(snapshot.items) || !Array.isArray(snapshot.links) || !Array.isArray(bundle.items) || !snapshot.project?.id) throw new Error("묶음 파일이 온전하지 않습니다");
   return {
     ...bundle,
-    snapshot: { ...snapshot, waiting: [], hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent" }, overlaps: snapshot.overlaps ?? [], notes: snapshot.notes ?? [] },
+    snapshot: { ...snapshot, waiting: [], hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" }, overlaps: snapshot.overlaps ?? [], notes: snapshot.notes ?? [] },
     view: {
       on: Array.isArray(bundle.view?.on) ? bundle.view.on : [], theme: bundle.view?.theme === "dark" ? "dark" : "light",
       ...(Array.isArray(bundle.view?.spots) ? { spots: bundle.view.spots.filter((spot) => Array.isArray(spot) && typeof spot[0] === "string" && Number.isFinite(spot[1]) && Number.isFinite(spot[2])) } : {}),

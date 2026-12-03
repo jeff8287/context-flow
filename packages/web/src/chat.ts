@@ -12,7 +12,7 @@ import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session,
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
-import { talks } from "../../core/src/util.ts";
+import { starts, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
@@ -512,7 +512,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && talks(session.client) && top(session) && !state.bundle) {
+  if (who === "user" && session && starts(session.client) && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -723,7 +723,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && talks(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && starts(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";

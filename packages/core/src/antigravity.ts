@@ -1,6 +1,9 @@
 // Reads what the Gemini desktop app's Code Mode (Antigravity) keeps of its conversations. Read-only.
 //   ~/.gemini/antigravity/conversation_summaries.db   one row a conversation: its title, folders, status and times
 //   ~/.gemini/antigravity/conversations/<id>.db       one row a step, its contents protobuf-encoded
+// The CLI that comes with the app (agy) keeps its own conversations the same way in ~/.gemini/antigravity-cli. Its list
+// also has rows for the app's conversations, whose steps are not there: a conversation is read where its steps are.
+// The app does not show the CLI's conversations, and the CLI cannot carry on the app's: they are two clients here.
 // There is no published schema for the steps. The field numbers below were read off the records of Gemini.app
 // 1.150.3 (see docs/USAGE.md); a step whose shape is not this one is passed over and counted in a note. Older
 // conversations are kept as encrypted <id>.pb files, and are only counted.
@@ -15,6 +18,14 @@ import { ms, oneLine, within } from "./util.ts";
 export function antigravityHome(): string {
   return process.env.CONTEXT_FLOW_ANTIGRAVITY_HOME || join(geminiHome(), "antigravity");
 }
+
+export function agyHome(): string {
+  return process.env.CONTEXT_FLOW_AGY_HOME || join(geminiHome(), "antigravity-cli");
+}
+
+/** The two clients whose conversations are kept in this form, and what each is called in a note. */
+export type AntigravityClient = "antigravity" | "agy";
+const NAME: Record<AntigravityClient, string> = { antigravity: "Gemini 앱", agy: "agy CLI" };
 
 // ---------- protobuf, as far as the records need ----------
 
@@ -104,7 +115,9 @@ function fileEdit(payload: Uint8Array): Pick<Item, "path" | "text" | "operation"
 
 // ---------- the conversations ----------
 
-interface Summary { id: string; title: string; folders: string[]; updatedAt: number; running: boolean }
+/** running: the conversation is at work. idle: it is said to be done with its turn; a turn whose last call of a tool
+ *  was refused ends with no answer after it, and the steps alone would leave that turn open. */
+interface Summary { id: string; title: string; folders: string[]; updatedAt: number; running: boolean; idle: boolean }
 
 function summaries(home: string): Summary[] {
   const path = join(home, "conversation_summaries.db");
@@ -119,7 +132,8 @@ function summaries(home: string): Summary[] {
         folders = (JSON.parse(String(row.workspace_uris ?? "[]")) as unknown[]).filter((one): one is string => typeof one === "string" && one.startsWith("file://")).map((one) => decodeURIComponent(new URL(one).pathname));
       } catch { /* no folders */ }
       const status = String(row.status ?? "");
-      return { id: String(row.conversation_id), title: String(row.title ?? ""), folders, updatedAt: ms(String(row.last_modified_time ?? "").replace(" ", "T")), running: status === "CASCADE_RUN_STATUS_RUNNING" || status === "CASCADE_RUN_STATUS_BUSY" || Number(row.not_fully_idle) === 1 };
+      const running = status === "CASCADE_RUN_STATUS_RUNNING" || status === "CASCADE_RUN_STATUS_BUSY" || Number(row.not_fully_idle) === 1;
+      return { id: String(row.conversation_id), title: String(row.title ?? ""), folders, updatedAt: ms(String(row.last_modified_time ?? "").replace(" ", "T")), running, idle: !running && status === "CASCADE_RUN_STATUS_IDLE" };
     });
   } catch {
     return [];
@@ -130,9 +144,19 @@ function summaries(home: string): Summary[] {
 
 export interface AntigravityTranscript { session: Session; items: Item[]; open: boolean }
 
+/** The model the conversation's last turn ran on: each turn's executor metadata names it (in 10.1.28). */
+function lastModel(db: DatabaseSync): string | null {
+  try {
+    const row = db.prepare("select data from executor_metadata order by idx desc limit 1").get() as { data: Uint8Array | null } | undefined;
+    return text(pick(row?.data ?? undefined, 10, 1, 28)) || null;
+  } catch {
+    return null; // no such table, or another shape
+  }
+}
+
 /** One conversation's steps. Its item ids are the steps' own ids: a step undone in the app is taken out of the record and
  *  its place is used again, so a place does not name a step for good. */
-function readConversation(home: string, summary: Summary, cwd: string): { transcript?: AntigravityTranscript; skipped: number } {
+function readConversation(home: string, summary: Summary, cwd: string, client: AntigravityClient): { transcript?: AntigravityTranscript; skipped: number } {
   const path = join(home, "conversations", summary.id + ".db");
   let db: DatabaseSync | undefined;
   try {
@@ -178,13 +202,13 @@ function readConversation(home: string, summary: Summary, cwd: string): { transc
     const prompt = items.find((item) => item.kind === "prompt")?.text ?? "";
     const count = (kind: Item["kind"]) => items.filter((item) => item.kind === kind).length;
     const session: Session = {
-      id: summary.id, client: "antigravity", projectId: null, cwd,
+      id: summary.id, client, projectId: null, cwd,
       title: oneLine(summary.title || withoutPieces(prompt) || "(지시 없음)", 80),
-      model: null, startedAt: first || summary.updatedAt, updatedAt: Math.max(summary.updatedAt, items.at(-1)!.at),
+      model: lastModel(db), startedAt: first || summary.updatedAt, updatedAt: Math.max(summary.updatedAt, items.at(-1)!.at),
       origin: "user", parentId: null, activity: "idle", nowFile: null, recordPath: path,
       counts: { prompts: count("prompt"), answers: count("answer"), changes: count("change") },
     };
-    return { transcript: { session, items, open: open || summary.running }, skipped };
+    return { transcript: { session, items, open: summary.running || (open && !summary.idle) }, skipped };
   } catch {
     return { skipped: 0 };
   } finally {
@@ -192,31 +216,37 @@ function readConversation(home: string, summary: Summary, cwd: string): { transc
   }
 }
 
+/** Whether a conversation of the list is kept here, as steps or in the old encrypted form. */
+const kept = (home: string, summary: Summary, form: ".db" | ".pb") => existsSync(join(home, "conversations", summary.id + form));
+
 /** The conversations whose folder lies in the project, with what was said in them and what they changed. */
-export function readAntigravitySessions(project: Project, home = antigravityHome()): { transcripts: AntigravityTranscript[]; notes: string[] } {
+export function readAntigravitySessions(project: Project, home = antigravityHome(), client: AntigravityClient = "antigravity"): { transcripts: AntigravityTranscript[]; notes: string[] } {
   const transcripts: AntigravityTranscript[] = [];
   let unread = 0;
   let skipped = 0;
   for (const summary of summaries(home)) {
     const cwd = summary.folders.find((folder) => within(folder, project));
     if (!cwd) continue;
-    if (!existsSync(join(home, "conversations", summary.id + ".db"))) {
-      unread += 1;
+    if (!kept(home, summary, ".db")) {
+      if (kept(home, summary, ".pb")) unread += 1;
       continue;
     }
-    const read = readConversation(home, summary, cwd);
+    const read = readConversation(home, summary, cwd, client);
     skipped += read.skipped;
     if (read.transcript) transcripts.push(read.transcript);
   }
   const notes: string[] = [];
-  if (unread) notes.push("Gemini 앱 대화 " + unread + "개는 기록이 암호화된 예전 형식이라 읽지 못했습니다.");
-  if (skipped) notes.push("Gemini 앱 기록에서 모양을 알아보지 못한 단계 " + skipped + "개는 뺐습니다.");
+  if (unread) notes.push(NAME[client] + " 대화 " + unread + "개는 기록이 암호화된 예전 형식이라 읽지 못했습니다.");
+  if (skipped) notes.push(NAME[client] + " 기록에서 모양을 알아보지 못한 단계 " + skipped + "개는 뺐습니다.");
   return { transcripts, notes };
 }
 
-/** Every folder a conversation worked in, and when it was worked in last: for projects found from folders. */
+/** Every folder a conversation kept here worked in, and when it was worked in last: for projects found from folders. */
 export function antigravityFolders(home = antigravityHome()): Map<string, number> {
   const found = new Map<string, number>();
-  for (const summary of summaries(home)) for (const folder of summary.folders) found.set(folder, Math.max(found.get(folder) ?? 0, summary.updatedAt));
+  for (const summary of summaries(home)) {
+    if (!kept(home, summary, ".db") && !kept(home, summary, ".pb")) continue;
+    for (const folder of summary.folders) found.set(folder, Math.max(found.get(folder) ?? 0, summary.updatedAt));
+  }
   return found;
 }

@@ -37,6 +37,7 @@ npm run demo
 | seat-web | 예약 폼 접근성 점검 | Claude Code | 위 세션과 같은 파일을 고쳤다. 중간에 대화를 한 번 되감았다 |
 | seat-web | 좌석 안내 문구 검토 | Gemini CLI | 나흘 전에 예약 화면의 도움말 파일을 만들었다 |
 | seat-web | 좌석 범례 문서 | Gemini 앱 | 닷새 전에 좌석 색의 뜻을 적은 문서를 만들었다 |
+| seat-web | 예약 확인 메일 문구 | agy CLI | 엿새 전에 예약 확인 메일 문구를 만들었다 |
 | seat-web | 좌석 배치도 컴포넌트 | Codex | 사흘 전의 무관한 일. 둘째 요청을 앱에서 고쳐 다시 보냈다 |
 
 ## 1. 지도를 읽는다
@@ -129,7 +130,7 @@ npm run demo:say -- batch "지우기 전에 몇 건인지 로그로 남겨줘"
 
 **왜 쓸모 있나.** 세션은 대개 다른 창이 쥐고 있고, 작업 중인 세션에 끼어들 수도 없습니다. 걸어 두면 사람이 그 세션에 다음 말을 걸 때 조각이 따라갑니다. 이때 불리는 것은 저장소의 실제 플러그인 훅(`plugin/context-flow/hooks/along.sh`)입니다. 데모는 클라이언트를 흉내 낼 뿐 훅은 진짜입니다.
 
-`demo:say`의 첫 인자는 세션의 짧은 이름입니다. `cause`, `fix`, `tests`, `batch`, `docs`, `dedupe`, `ci`, `logs`, `message`, `map`, `form`, Gemini CLI 세션인 `gemini`, Gemini 앱 대화인 `gemini-app`이 있고, 인자 없이 돌리면 목록이 나옵니다.
+`demo:say`의 첫 인자는 세션의 짧은 이름입니다. `cause`, `fix`, `tests`, `batch`, `docs`, `dedupe`, `ci`, `logs`, `message`, `map`, `form`, Gemini CLI 세션인 `gemini`, Gemini 앱 대화인 `gemini-app`, agy CLI 대화인 `agy`가 있고, 인자 없이 돌리면 목록이 나옵니다.
 
 ## 6. 조각이 지나온 길을 거슬러 간다
 
@@ -302,6 +303,16 @@ npm run demo:say -- gemini "좌석 배치도의 동작과 맞게 안내 문구�
 
 ![Gemini 앱 세션의 세모 표시와 파일 생성 기록](img/38-gemini-app.png)
 
+## 14. agy CLI 대화를 이어 쓴다
+
+같은 `seat-web`에서 **예약 확인 메일 문구**를 지도에 올립니다. Gemini 앱에 든 CLI(`agy`)로 나눈 대화입니다. 목록, 타일, 시간 흐름에 역삼각형으로 나옵니다. 앱의 대화와 달리 이 화면에서 이어 쓸 수 있습니다. 입력칸 아래 '모델'에는 이 대화가 마지막 턴에 쓴 모델이 나옵니다.
+
+입력칸에 "확인 메일에 예약 취소 방법을 한 줄 적어줘"를 적어 보냅니다. 서버가 `agy acp`로 이 대화를 불러오고 그 모델을 다시 고른 뒤 말을 보냅니다. 에이전트가 NOTES.md를 고치기 전에 허락을 구하면 대화에 카드가 뜹니다. 카드에는 고칠 파일, 앞에 있던 한 줄, 넣을 줄이 나옵니다.
+
+![agy CLI 대화에서 파일을 고쳐도 될지 묻는 카드](img/40-agy-cli.png)
+
+**허용**을 누르면 답이 이어지고, 작업 과정에 고친 파일이 남습니다. **거절**하면 파일은 그대로이고, 에이전트는 고치지 않았다고 답합니다. 고쳐 보내기와 다시 받기는 나오지 않습니다. agy CLI가 대화를 갈라 내는 방법을 내주지 않기 때문입니다.
+
 ## 끝내기
 
 `npm run demo`를 돌린 터미널에서 Ctrl+C를 누릅니다. 데모가 만든 것은 모두 `demo/home`에 있고, 지워도 됩니다. 데모를 끈 뒤 그 탭을 새로 고치면 '서버가 꺼져 있습니다' 화면이 나옵니다. 데모를 다시 띄우면 그 탭이 저절로 돌아옵니다.
@@ -314,7 +325,7 @@ npm run demo:say -- gemini "좌석 배치도의 동작과 맞게 안내 문구�
 | 조각을 싣는 훅 | 저장소의 실제 훅 스크립트 | 같은 스크립트를 클라이언트가 부름 |
 | 기록의 형식 | Codex·Claude Code는 실제 형식, Gemini CLI는 0.32.1의 JSON 형식, Gemini 앱은 1.150.3의 SQLite·protobuf 형식 | 같음. Gemini CLI 0.72.0의 JSONL은 단위 시험에서 읽음 |
 | 세션의 내용 | 지어낸 이야기 | 내 세션 |
-| 클라이언트 | `demo/agent.ts`가 같은 프로토콜로 대답. Gemini CLI와 Gemini 앱은 `demo:say`로 말을 친 것만 대신함 | Codex, Claude Code, Gemini CLI, Gemini 앱 |
+| 클라이언트 | `demo/agent.ts`가 같은 프로토콜로 대답(agy CLI는 ACP). Gemini CLI와 Gemini 앱은 `demo:say`로 말을 친 것만 대신함 | Codex, Claude Code, Gemini CLI, Gemini 앱, agy CLI |
 | 답하는 것 | 받은 것을 되짚는 대역. 모델 없음 | 그 세션의 모델 |
 | '자기 창'에서 말하기 | `npm run demo:say` | 데스크톱 앱이나 터미널에서 직접 |
 | 작업 중인 세션 | 데모가 쓴 상태 파일 | 클라이언트의 살아 있는 프로세스 |

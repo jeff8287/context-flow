@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -53,7 +53,11 @@ test("the demo's records tell its story: a fork, a pasted finding, two pieces se
   const app = snapshot.sessions.find((session) => session.id === GEMINI_APP_SESSION.id);
   assert.deepEqual([app?.client, app?.projectId, app?.counts], ["antigravity", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
   assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_APP_SESSION.id && item.kind === "change")?.operation, "create");
-  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready" });
+  // the agy CLI's list names the app's conversation too: it is read once, where its steps are
+  assert.equal(snapshot.sessions.filter((session) => session.id === GEMINI_APP_SESSION.id).length, 1);
+  const agy = snapshot.sessions.find((session) => session.id === AGY_SESSION.id);
+  assert.deepEqual([agy?.client, agy?.projectId, agy?.counts, agy?.model, agy?.activity], ["agy", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }, MODEL.agy, "idle"]);
+  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready", agy: "ready" });
 });
 
 test("a piece set to wait goes with the next thing typed in the session's own window, for a session of any client, and is then a line", { skip }, async () => {
@@ -66,9 +70,9 @@ test("a piece set to wait goes with the next thing typed in the session's own wi
   const text = answer.text.slice(start, start + 60);
   const wait = (to: string, id: string) => ({ id, at: Date.now(), from: { sessionId: answer.sessionId, itemId: answer.id, start, end: start + text.length }, to: { sessionId: to }, text,
     block: pieceBlock({ id, from: "‘" + SESSIONS.tests.title + "’ (Claude Code)", kind: "답변", text }) });
-  const to = [[SESSIONS.ci.id, "cftestcodex01", "ci"], [SESSIONS.batch.id, "cftestclaude1", "batch"], [GEMINI_SESSION.id, "cftestgemini1", "gemini"], [GEMINI_APP_SESSION.id, "cftestgemapp1", "gemini-app"]];
+  const to = [[SESSIONS.ci.id, "cftestcodex01", "ci"], [SESSIONS.batch.id, "cftestclaude1", "batch"], [GEMINI_SESSION.id, "cftestgemini1", "gemini"], [GEMINI_APP_SESSION.id, "cftestgemapp1", "gemini-app"], [AGY_SESSION.id, "cftestagycli1", "agy"]];
   queuePieces(to.map(([session, id]) => wait(session, id)));
-  assert.equal((await read()).snapshot.waiting.length, 4);
+  assert.equal((await read()).snapshot.waiting.length, 5);
 
   for (const [, , name] of to) assert.match(say(name, "이어서 해줘"), /조각 1개/);
   const { snapshot, bodies } = await read();
@@ -180,6 +184,71 @@ test("a message from the screen takes pictures, other files and another model al
     await served.close();
   }
 });
+
+test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; it is not forked from here", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  /** The events of a turn as the screen hears them, answering each request for approval as it comes. */
+  const hear = async (turn: string, allow: boolean) => {
+    const heard: Record<string, any>[] = [];
+    const stream = await fetch(at + "/api/turn/stream?turn=" + turn);
+    let rest = "";
+    for await (const chunk of stream.body!) {
+      rest += Buffer.from(chunk).toString("utf8");
+      for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+        const event = JSON.parse(rest.slice(0, end).replace(/^data: /, ""));
+        rest = rest.slice(end + 2);
+        heard.push(event);
+        if (event.t === "ask") assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+      }
+    }
+    return heard;
+  };
+  const said = (heard: Record<string, any>[]) => heard.filter((event) => event.t === "text").map((event) => event.d).join("");
+  const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const project = PROJECTS.web.id;
+  try {
+    assert.deepEqual((await (await fetch(at + "/api/models?client=agy")).json()).models.map((one: { id: string }) => one.id), ["demo-agy-default", MODEL.agy, "demo-agy-mini"]);
+    const before = (await read()).snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!.counts;
+    const sent = await post("/api/send", { project, session: AGY_SESSION.id, text: "메일 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const heard = await hear(sent.body.turn, true);
+    const ask = heard.find((event) => event.t === "ask");
+    assert.equal(ask?.title, "파일을 고쳐도 될까요?");
+    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 메일 문구를 고쳐줘$/); // the line it is put after, and the line put
+    assert.ok(heard.some((event) => event.t === "step" && event.kind === "change" && event.label === "NOTES.md"));
+    assert.deepEqual(heard.at(-1), { t: "done", ok: true });
+    assert.match(said(heard), /함께 받은 그림 1개: image\/png/);
+    assert.doesNotMatch(said(heard), /이번 답의 모델/); // it went on with the model it ran on, though it was loaded with the CLI's own
+    assert.match(said(heard), /NOTES\.md에 한 줄을 적었습니다/);
+    assert.match(readFileSync(join(PROJECTS.web.root, "NOTES.md"), "utf8"), /- 메일 문구를 고쳐줘/);
+    let { snapshot, bodies } = await read();
+    assert.equal([...bodies.values()].filter((item) => item.sessionId === AGY_SESSION.id && item.kind === "prompt").at(-1)?.text, "메일 문구를 고쳐줘");
+    assert.deepEqual(snapshot.sessions.find((one) => one.id === AGY_SESSION.id)?.counts, { prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 });
+    // refused, it changes nothing and no change is read; the model asked for is the session's from then on
+    const refused = await post("/api/send", { project, session: AGY_SESSION.id, text: "다시 고쳐줘", model: "demo-agy-mini" });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    const heardAgain = await hear(refused.body.turn, false);
+    assert.ok(heardAgain.some((event) => event.t === "answered" && event.allow === false));
+    assert.match(said(heardAgain), /허락을 받지 못해 NOTES\.md는 고치지 않았습니다/);
+    assert.match(said(heardAgain), /이번 답의 모델: demo-agy-mini/);
+    ({ snapshot, bodies } = await read());
+    const now = snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!;
+    assert.deepEqual([now.counts.changes, now.model, now.activity === "running"], [before.changes + 1, "demo-agy-mini", false]);
+    // an agy CLI session is not forked from here
+    const first = [...bodies.values()].find((one) => one.sessionId === AGY_SESSION.id && one.kind === "prompt")!;
+    assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
 
 test("a request said again begins a fork of the session as it stood before that request, for a session of either client; the session itself stays as it was", { skip }, async () => {
   useDemoHomes();

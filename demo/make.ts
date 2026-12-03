@@ -14,7 +14,7 @@ import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, appRecord, appStep, bytes, field, geminiRecord, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, ROOT, SESSIONS, SUMMARIES, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listTime, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -257,27 +257,36 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   // 1.150.3 keeps them (packages/core/src/antigravity.ts).
   const appAt = now - 5 * DAY; // older still: the map opens as before
   const legend = join(web.root, "src", "seat-legend.md");
-  mkdirSync(join(ANTIGRAVITY, "conversations"), { recursive: true });
-  const list = new DatabaseSync(join(ANTIGRAVITY, "conversation_summaries.db"));
-  list.exec("create table conversation_summaries (conversation_id text, title text, workspace_uris text, last_modified_time datetime, status text, not_fully_idle numeric, nesting_depth integer)");
-  list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)")
-    .run(GEMINI_APP_SESSION.id, GEMINI_APP_SESSION.title, JSON.stringify([pathToFileURL(web.root).href]), iso(appAt + 2 * MINUTE).replace("T", " ").replace("Z", "000+00:00"));
-  list.close();
-  const lines = ["# 좌석 범례", "", "- 초록: 고를 수 있는 좌석", "- 회색: 이미 예약된 좌석"];
-  // FileEdit: made (1) the file, every line of its diff inserted (1)
-  const diff = field(3, field(3, bytes(...lines.map((text) => field(3, bytes(field(1, text), field(2, 1)))))));
-  const made = bytes(field(1, 1), field(2, legend), diff);
-  const fileEdit = field(140, field(2, field(6, bytes(field(1, "type.googleapis.com/exa.cortex.core.tools.FileEdit"), field(2, made)))));
-  const app = new DatabaseSync(appRecord());
-  app.exec("create table steps (idx integer primary key, step_type integer, status integer, step_payload blob)");
-  const insert = app.prepare("insert into steps values (?, ?, 3, ?)");
-  [
+  /** A list of conversations, of the app or of the agy CLI, a row each, all working in seat-web. */
+  const listed = (home: string, rows: { id: string; title: string; at: number }[]) => {
+    mkdirSync(join(home, "conversations"), { recursive: true });
+    const list = new DatabaseSync(join(home, "conversation_summaries.db"));
+    list.exec(SUMMARIES);
+    const insert = list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)");
+    for (const row of rows) insert.run(row.id, row.title, JSON.stringify([pathToFileURL(web.root).href]), listTime(row.at));
+    list.close();
+  };
+  const app = { id: GEMINI_APP_SESSION.id, title: GEMINI_APP_SESSION.title, at: appAt + 2 * MINUTE };
+  listed(ANTIGRAVITY, [app]);
+  addSteps(appRecord(), app.id, [
     appStep(14, "s1", appAt, field(19, field(2, "좌석 색마다 무슨 뜻인지 범례 문서를 만들어줘."))),
     appStep(15, "s2", appAt + 20_000, field(20, field(7, field(2, "write_file")))),
-    appStep(132, "s3", appAt + MINUTE, fileEdit),
+    appStep(132, "s3", appAt + MINUTE, fileEditResult(legend, 1, ["# 좌석 범례", "", "- 초록: 고를 수 있는 좌석", "- 회색: 이미 예약된 좌석"].map((text) => [1, text]))),
     appStep(15, "s4", appAt + 2 * MINUTE, field(20, field(1, "seat-legend.md에 좌석 색의 뜻을 정리했습니다. 초록은 고를 수 있는 좌석, 회색은 이미 예약된 좌석입니다."))),
-  ].forEach((step, idx) => insert.run(idx, step.type, step.payload));
-  app.close();
+  ], undefined, app.at);
+
+  // A conversation of the agy CLI, kept the same way in a folder of its own, with the model each turn ran on. The CLI's
+  // list names the app's conversation too, whose steps are not there, as the real one's does.
+  const agyAt = now - 6 * DAY; // older still
+  const mail = join(web.root, "src", "confirm-mail.md");
+  const agy = { id: AGY_SESSION.id, title: AGY_SESSION.title, at: agyAt + 2 * MINUTE };
+  listed(AGY, [agy, app]);
+  addSteps(agyRecord(), agy.id, [
+    appStep(14, "a1", agyAt, field(19, field(2, "예약이 끝나면 보낼 확인 메일 문구를 적어줘."))),
+    appStep(15, "a2", agyAt + 20_000, field(20, field(7, field(2, "write_file")))),
+    appStep(132, "a3", agyAt + MINUTE, fileEditResult(mail, 1, [[1, "# 예약 확인"], [1, ""], [1, "{좌석} 좌석이 {시간}에 예약되었습니다."]])),
+    appStep(15, "a4", agyAt + 2 * MINUTE, field(20, field(1, "confirm-mail.md에 예약 확인 메일 문구를 적었습니다. 좌석과 시간은 자리표시자로 두었습니다."))),
+  ], MODEL.agy, agy.at);
 
   // The pieces that were sent with this tool. Each is cut from where it was said (found by reading the records made
   // so far, the way the tool does), written down as the tool writes it, and put between its marks in the request

@@ -26,7 +26,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `codex.ts` | Codex의 기록을 읽습니다. 스레드 목록(`state_5.sqlite`), 사이드바 프로젝트, 스레드별 기록 파일. 스레드를 어느 턴 뒤에서 갈라 낼지도 여기서 찾습니다 |
 | `claude.ts` | Claude Code의 기록을 읽습니다. 세션별 기록 파일과 서브에이전트. 갈라져 나온 세션의 기록에서 물려받은 부분을, 되감은 대화에서 버려진 턴을 가려냅니다. 세션을 어느 레코드에서 갈라 낼지도 여기서 찾습니다 |
 | `gemini.ts` | Gemini CLI의 기록을 읽습니다. 프로젝트 등록(`projects.json`, `.project_root`), 세션별 JSON·JSONL 기록과 그 갱신·되감기 줄, 훅이 요청에 붙인 `<hook_context>` |
-| `antigravity.ts` | Gemini 앱 코드 모드의 기록을 읽습니다. 대화 목록과 대화별 단계(protobuf), 훅이 넣은 시스템 메시지 단계 |
+| `antigravity.ts` | Gemini 앱 코드 모드와 그 앱에 든 agy CLI의 기록을 읽습니다. 둘은 같은 형식을 다른 폴더에 둡니다. 대화 목록과 대화별 단계(protobuf), 훅이 넣은 시스템 메시지 단계, 턴마다 쓴 모델 |
 | `projects.ts` | 고를 수 있는 프로젝트. Codex 앱의 사이드바에 있으면 그것, 없으면 세션이 일한 폴더에서 찾은 것(git 작업 폴더마다 하나). 여기에 이 화면에서 프로젝트 밖에 시작한 폴더가 더해지고, 한 폴더에서 시작한 세션이 어느 프로젝트의 것이 될지도 여기서 정합니다(`projectFor`) |
 | `snapshot.ts` | 프로젝트 하나(또는 여럿)를 화면이 보는 꼴로 만듭니다. 아래 부품들을 차례로 부릅니다 |
 | `links.ts` | 기록된 연결(갈라짐, 서브에이전트, 도착한 조각), 다른 프로젝트와 오간 조각, 같은 파일 겹침. 조각의 표식을 만들고 찾습니다 |
@@ -37,7 +37,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다 |
 | `pictures.ts` | 요청에 붙어 간 그림을 클라이언트의 기록에서 꺼냅니다. 그림이 든 줄이 어디 있는지만 한 번 찾아 두고, 달라고 할 때 그 줄만 읽습니다 |
 | `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 남은 것 치우기 |
-| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 두 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다 |
+| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션과 갈라 내기는 Codex와 Claude Code만 됩니다. 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다 |
 | `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다 |
 | `folders.ts` | 첫 세션이나 프로젝트 밖의 세션을 시작할 폴더 고르기. 폴더 안의 폴더 이름, git 저장소인지, 그 폴더에서 시작하면 어느 폴더가 프로젝트가 되는지, 홈 근처의 git 저장소. 파일의 내용은 읽지 않습니다 |
 | `read.ts` | 항목 묶음에 묻는 것(대화, 찾기). 서버와 내보낸 묶음이 같은 함수로 답합니다 |
@@ -241,16 +241,17 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 
 ## 대화 잇기 (`talk.ts`)
 
-| | Codex | Claude Code |
-|---|---|---|
-| 붙는 법 | 앱 서버를 띄워 JSON-RPC로. `thread/resume` 또는 `thread/start`, 그다음 `turn/start` | 화면 없는 실행에 stream-json 입출력. `--resume` 또는 `--session-id` |
-| 모델과 권한 | 기록의 마지막 턴에서 모델, 승인 정책, 샌드박스를 읽어 그대로 | 세션의 모델. 권한 요청을 표준 입출력으로 돌림 |
-| 승인 요청 | 서버가 보내는 승인 요청에 `accept` / `decline` | `control_request`(`can_use_tool`)에 allow / deny |
-| 답의 흐름 | `item/agentMessage/delta` | `stream_event` |
-| 그림 | `turn/start`의 입력에 `localImage`(파일 경로) | 요청의 내용에 base64 `image` 블록 |
-| 그 밖의 파일 | 말 뒤에 경로를 적음 | 말 뒤에 경로를 적고 `--add-dir`로 그 폴더를 읽게 함 |
-| 다른 모델 | `thread/resume`과 `turn/start`의 `model` | `--model` |
-| 갈라 내기 | `thread/fork`에 `lastTurnId`(남길 마지막 턴) | `--resume <원래 세션> --fork-session --session-id <새 id> --resume-session-at <남길 마지막 답의 레코드 uuid>` |
+| | Codex | Claude Code | agy CLI |
+|---|---|---|---|
+| 붙는 법 | 앱 서버를 띄워 JSON-RPC로. `thread/resume` 또는 `thread/start`, 그다음 `turn/start` | 화면 없는 실행에 stream-json 입출력. `--resume` 또는 `--session-id` | `agy acp`(Agent Client Protocol)를 띄워 JSON-RPC로. `session/load`, 그다음 `session/prompt` |
+| 모델과 권한 | 기록의 마지막 턴에서 모델, 승인 정책, 샌드박스를 읽어 그대로 | 세션의 모델. 권한 요청을 표준 입출력으로 돌림 | 불러오면 CLI의 기본 모델이라, 기록의 마지막 턴이 쓴 모델을 `session/set_model`로 다시 고름. 권한은 CLI의 기본 모드(고치기와 명령 전에 물음) |
+| 승인 요청 | 서버가 보내는 승인 요청에 `accept` / `decline` | `control_request`(`can_use_tool`)에 allow / deny | `session/request_permission`에 `allow_once` / `reject_once` 선택지 |
+| 답의 흐름 | `item/agentMessage/delta` | `stream_event` | `session/update`의 `agent_message_chunk` |
+| 그림 | `turn/start`의 입력에 `localImage`(파일 경로) | 요청의 내용에 base64 `image` 블록 | `session/prompt`에 base64 `image` 블록 |
+| 그 밖의 파일 | 말 뒤에 경로를 적음 | 말 뒤에 경로를 적고 `--add-dir`로 그 폴더를 읽게 함 | 말 뒤에 경로를 적음 |
+| 다른 모델 | `thread/resume`과 `turn/start`의 `model` | `--model` | `session/set_model` |
+| 갈라 내기 | `thread/fork`에 `lastTurnId`(남길 마지막 턴) | `--resume <원래 세션> --fork-session --session-id <새 id> --resume-session-at <남길 마지막 답의 레코드 uuid>` | 없음 |
+| 턴의 끝 | `turn/completed` | `result` | `session/prompt`의 답. 그 뒤 CLI가 닫히며 대화 목록에 쉬는 중이라고 적을 때까지 기다림 |
 
 ### 요청을 고쳐 보내기 (`/api/fork`)
 
@@ -278,7 +279,7 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 |---|---|
 | `world.ts` | 데모의 가짜 세계. 폴더, 프로젝트, 세션의 이름. 도구가 `demo/home`만 보게 하는 환경 변수 |
 | `make.ts` | 두 클라이언트의 실제 형식으로 기록을 씁니다. 다 쓴 뒤 도구로 다시 읽어 이야기대로 연결이 나오는지 스스로 확인합니다 |
-| `agent.ts` | 클라이언트의 대역. Codex·Claude Code와는 같은 프로토콜로 말하고, 네 클라이언트 모두 같은 훅을 같은 이벤트로 부르고 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
+| `agent.ts` | 클라이언트의 대역. Codex·Claude Code·agy CLI와는 같은 프로토콜로 말하고, 다섯 클라이언트 모두 같은 훅을 같은 이벤트로 부르고 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
 | `stage.ts` | `npm run demo`와 `demo:shots`가 함께 쓰는 준비. 기록을 만들고, 대역을 클라이언트 자리에 걸고, 작업 중인 두 세션의 상태 파일을 씁니다 |
 | `run.ts` | `npm run demo`. `stage.ts`로 준비하고 서버를 띄웁니다 |
 | `shots.ts` | `npm run demo:shots`. 데모를 자기 기록 폴더로 띄우고, DEMO.md의 단계를 헤드리스 Chrome으로 눌러 가며 `docs/img`의 그림을 찍습니다. 단계가 문서대로 나오지 않으면 멈춥니다 |

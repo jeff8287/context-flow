@@ -3,7 +3,9 @@
 // a session of the same client that is already in the project.
 //   Codex: its app server, JSON-RPC over stdio (thread/resume or thread/start, then turn/start).
 //   Claude Code: headless, stream-json in both directions (--resume, or --session-id for a new one).
-// Both are turned into one stream of small events for the screen. A request for approval is passed to the screen
+//   agy CLI: the Agent Client Protocol over stdio (agy acp: session/load, then session/prompt). It carries on its own
+//   conversations only; it is not begun or forked from here.
+// All are turned into one stream of small events for the screen. A request for approval is passed to the screen
 // and waits there; nothing is approved here.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,12 +13,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, findClaude } from "./claude-client.ts";
-import type { Client, Session, TalkingClient, TurnEvent } from "./model.ts";
-import { talks } from "./util.ts";
+import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
+import { starts, talks } from "./util.ts";
 
 /** A session to be begun: by which client, in which folder, and like which session of that client (its model and
  *  what it may do without asking); with none to go by, the client's own defaults. */
-export interface Fresh { client: TalkingClient; cwd: string; like: Session | null }
+export interface Fresh { client: StartingClient; cwd: string; like: Session | null }
 
 /** What goes with a request besides its words. images: pictures, as files on this machine. dirs: folders the agent
  *  is let read without asking (the other files that were sent along lie there). model: the model to answer with,
@@ -60,11 +62,16 @@ function codexBin(): string {
   return process.env.CONTEXT_FLOW_CODEX ?? (existsSync(bundled) ? bundled : "codex");
 }
 
+/** The agy CLI is carried by the Gemini desktop app. */
+function agyBin(): string {
+  return process.env.CONTEXT_FLOW_AGY ?? "/Applications/Gemini.app/Contents/Helpers/agy";
+}
+
 /** Whether a client can be started here: its program is where it is said to be, or in a folder on the PATH. */
 export function canStart(client: Client): boolean {
   if (!talks(client)) return false;
   if (client === "claude") return Boolean(findClaude());
-  const program = codexBin();
+  const program = client === "codex" ? codexBin() : agyBin();
   if (program.includes("/")) return existsSync(program);
   return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, program)));
 }
@@ -316,11 +323,182 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   };
 }
 
+/** A tool call of the agy CLI, said in a line: by the kind the protocol gives it, and the title the CLI gives it. */
+function agyStep(call: Record<string, any>, cwd: string): Extract<TurnEvent, { t: "step" }> {
+  const kind = ["edit", "delete", "move"].includes(call.kind) ? "change" : call.kind === "execute" ? "command" : "tool";
+  const path = Array.isArray(call.locations) ? call.locations[0]?.path : undefined;
+  return { t: "step", kind, label: cut(kind === "change" && path ? within(path, cwd) : call.title ?? call.kind ?? "", 300) };
+}
+
+/** The lines a change takes out and puts in, given the text before and after it, with one line it leaves as it was on
+ *  each side. */
+function changedLines(before: unknown, after: unknown): string {
+  const split = (text: unknown) => (typeof text === "string" && text ? text.replace(/\n$/, "").split("\n") : []);
+  const old = split(before);
+  const now = split(after);
+  let head = 0;
+  while (head < old.length && head < now.length && old[head] === now[head]) head += 1;
+  let foot = 0;
+  while (foot < old.length - head && foot < now.length - head && old[old.length - 1 - foot] === now[now.length - 1 - foot]) foot += 1;
+  return [
+    ...old.slice(Math.max(0, head - 1), head).map((line) => "  " + line),
+    ...old.slice(head, old.length - foot).map((line) => "- " + line),
+    ...now.slice(head, now.length - foot).map((line) => "+ " + line),
+    ...old.slice(old.length - foot, old.length - foot + 1).map((line) => "  " + line),
+  ].join("\n");
+}
+
+/** What a tool call of the agy CLI would do, for the person who is asked to allow it: for a change the file with the
+ *  lines that go and the lines that come, for a command the command, else what the call is called. */
+function agyAsk(call: Record<string, any>, cwd: string): string {
+  const parts: string[] = [];
+  for (const one of Array.isArray(call.content) ? call.content : []) {
+    if (one?.type === "diff") parts.push([within(one.path, cwd), changedLines(one.oldText, one.newText)].filter(Boolean).join("\n"));
+    else if (one?.type === "content" && one.content?.type === "text") parts.push(String(one.content.text));
+  }
+  if (typeof call.rawInput?.command === "string") parts.push(call.rawInput.command);
+  return (parts.length ? parts : [String(call.title ?? "")]).join("\n");
+}
+
+function runAgy(session: Where & { id: string }, prompt: string, along: Along, emit: Emit): Runner {
+  const child = spawn(agyBin(), ["acp"], { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n"); };
+  let next = 1;
+  const answers = new Map<number, (message: any) => void>(); // what to do with the answer to each request of ours
+  const request = (method: string, params: unknown, then: (message: any) => void) => {
+    const id = next++;
+    answers.set(id, then);
+    send({ id, method, params });
+  };
+  const waiting = new Map<string, { request: number | string; allow?: string; reject?: string }>(); // our id for a request → the CLI's, and its choices
+  const kinds = new Map<string, Record<string, any>>(); // a tool call's id → the call, for the request that names it
+  let loaded = false; // while the conversation is loaded its past talk is said again: that is not this turn's
+  let speaking = false; // the last thing heard was the agent's words: more words go on with the same answer
+  let finished = false;
+  let stopped = false;
+  let gone = false;
+  let stderr = "";
+  // The CLI says in its list of conversations that this one is idle again as it closes: the turn is over once it has
+  // closed, so that what is said next is not taken for a turn still at work.
+  const finish = (ok: boolean, error?: string) => {
+    if (finished) return;
+    finished = true;
+    const done = () => emit({ t: "done", ok, ...(error ? { error } : {}) });
+    if (gone) return done();
+    child.once("exit", done);
+    child.stdin.end();
+    setTimeout(() => child.kill(), 3000);
+  };
+  const failed = (message: any, what: string) => {
+    const why = cut(message.error?.message ?? JSON.stringify(message.error), 300);
+    finish(false, /auth|log ?in|sign ?in/i.test(why) ? "agy CLI에 로그인돼 있지 않습니다. 터미널에서 agy를 한 번 실행해 로그인한 뒤 다시 보내 주세요" : what + why);
+  };
+  child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
+  child.on("error", (error) => {
+    gone = true;
+    finish(false, notThere(error) ? "agy CLI를 찾지 못했습니다. Gemini 앱이 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_AGY로 알려 줍니다" : "agy CLI를 실행하지 못했습니다: " + error.message);
+  });
+  child.on("exit", (code) => {
+    gone = true;
+    finish(false, stopped ? "멈췄습니다" : "agy CLI가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr));
+  });
+  child.stdin.on("error", () => { /* the exit reports it */ });
+  const ask = () => {
+    // a picture is handed over as it is, before the words that are about it
+    const pictures: unknown[] = [];
+    for (const image of along.images ?? []) {
+      try {
+        pictures.push({ type: "image", mimeType: image.type, data: readFileSync(image.path).toString("base64") });
+      } catch { /* it went away since it was kept: the words go without it */ }
+    }
+    request("session/prompt", { sessionId: session.id, prompt: [...pictures, { type: "text", text: prompt }] }, (message) => {
+      if (message.error) return failed(message, "agy CLI가 말을 받지 않았습니다: ");
+      const reason = message.result?.stopReason;
+      if (stopped || reason === "cancelled") finish(false, "멈췄습니다");
+      else if (reason === "end_turn") finish(true);
+      else finish(false, "턴이 끝까지 가지 못했습니다 (" + reason + ")");
+    });
+  };
+  request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, (started) => {
+    if (started.error) return failed(started, "agy CLI가 시작하지 못했습니다: ");
+    request("session/load", { sessionId: session.id, cwd: session.cwd, mcpServers: [] }, (opened) => {
+      if (opened.error) return failed(opened, "agy CLI가 이 대화를 불러오지 못했습니다: ");
+      loaded = true;
+      // a conversation is loaded with the CLI's own model, not the one it ran on: that one is asked for again
+      const model = along.model ?? session.model;
+      if (!model || opened.result?.models?.currentModelId === model) return ask();
+      request("session/set_model", { sessionId: session.id, modelId: model }, (set) => {
+        if (set.error && along.model) return failed(set, "agy CLI가 모델을 바꾸지 못했습니다: ");
+        ask(); // the session's own model is no longer offered: it goes on with the CLI's own
+      });
+    });
+  });
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    let message: any;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.id !== undefined && !message.method) {
+      const then = answers.get(message.id);
+      answers.delete(message.id);
+      return then?.(message);
+    }
+    if (message.method === "session/request_permission") {
+      // the CLI asks before it does something: the person answers on the screen, with its choice to allow or refuse once
+      const options: any[] = Array.isArray(message.params?.options) ? message.params.options : [];
+      const call = { ...kinds.get(message.params?.toolCall?.toolCallId), ...message.params?.toolCall };
+      const id = randomUUID();
+      waiting.set(id, { request: message.id, allow: options.find((one) => one?.kind === "allow_once")?.optionId, reject: options.find((one) => one?.kind === "reject_once")?.optionId });
+      const step = agyStep(call, session.cwd);
+      const title = step.kind === "change" ? "파일을 고쳐도 될까요?" : step.kind === "command" ? "이 명령을 실행해도 될까요?" : "이 도구를 써도 될까요?";
+      emit({ t: "ask", id, title, detail: cut(agyAsk(call, session.cwd), 1500) });
+      return;
+    }
+    if (message.id !== undefined) return send({ id: message.id, error: { code: -32601, message: "this client does not answer that" } });
+    if (message.method !== "session/update" || !loaded) return;
+    const update = message.params?.update ?? {};
+    if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && update.content.text) {
+      if (!speaking) emit({ t: "break" });
+      speaking = true;
+      emit({ t: "text", d: update.content.text });
+    } else if (update.sessionUpdate === "tool_call") {
+      speaking = false;
+      kinds.set(update.toolCallId, update);
+      emit(agyStep(update, session.cwd));
+    }
+  });
+  const choose = (asking: number | string, optionId: string | undefined) => send({ id: asking, result: { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } } });
+  return {
+    answer(id, allow) {
+      const held = waiting.get(id);
+      if (!held) return false;
+      waiting.delete(id);
+      choose(held.request, allow ? held.allow : held.reject);
+      emit({ t: "answered", id, allow });
+      return true;
+    },
+    stop() {
+      stopped = true;
+      for (const held of waiting.values()) choose(held.request, undefined);
+      waiting.clear();
+      send({ method: "session/cancel", params: { sessionId: session.id } });
+      setTimeout(() => finish(false, "멈췄습니다"), 2500);
+    },
+  };
+}
+
 /** Start one turn in a session. The turn runs on whether or not anything listens. */
 export function startTurn(session: Session, prompt: string, along: Along = {}): Turn {
   if (!talks(session.client)) throw new Error("이 세션은 세션을 연 곳에서 이어서 말해 주세요");
+  const client = session.client;
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model };
-  return begin(session.id, prompt, (emit) => (session.client === "codex" ? runCodex(where, prompt, along, emit, () => {}) : runClaude(where, prompt, along, emit)));
+  return begin(session.id, prompt, (emit) => {
+    if (client === "codex") return runCodex(where, prompt, along, emit, () => {});
+    if (client === "claude") return runClaude(where, prompt, along, emit);
+    return runAgy(where, prompt, along, emit);
+  });
 }
 
 /** Begin a new session with a first request. ready: the new session's id, once the client has given it one; it fails
@@ -352,7 +530,7 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
  *  Codex thread that is itself a fork it may name the thread that one came from. Null when nothing is kept: the new
  *  session is then simply one that runs like the other. */
 export function startFork(session: Session, point: { from: string; at: string } | null, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
-  if (!talks(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
+  if (!starts(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
   if (point === null) return startNew({ client: session.client, cwd: session.cwd, like: session }, prompt, along);
   const where = { fresh: true, cwd: session.cwd, recordPath: session.recordPath, model: session.model, fork: point };
   if (session.client === "claude") {
@@ -407,15 +585,17 @@ function begin(sessionId: string, prompt: string, run: (emit: Emit) => Runner): 
 export interface ModelChoice { id: string; name: string }
 
 let codexModels: { at: number; list: ModelChoice[] } | null = null;
+let agyModels: { at: number; list: ModelChoice[] } | null = null;
 
 /** The models a client offers, as far as it will say. Codex is asked (its app server lists them); Claude Code takes
- *  the short names of its newest models. What the sessions themselves were seen to run on is added by the screen.
- *  Never fails: a client that does not answer offers nothing. wait: how long the asker is kept waiting. Codex is let
- *  answer for longer than that (it is slow the first time it is started), and what it says then is kept for the next
- *  asking. */
+ *  the short names of its newest models; the agy CLI is asked (agy models). What the sessions themselves were seen to
+ *  run on is added by the screen. Never fails: a client that does not answer offers nothing. wait: how long the asker
+ *  is kept waiting. Codex and the agy CLI are let answer for longer than that (they are slow the first time they are
+ *  started), and what they say then is kept for the next asking. */
 export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
   if (!talks(client)) return [];
   if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
+  if (client === "agy") return agyModelList(wait);
   if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
   return new Promise<ModelChoice[]>((resolve) => {
     const child = spawn(codexBin(), ["app-server"], { stdio: ["pipe", "pipe", "ignore"] });
@@ -449,6 +629,29 @@ export async function listModels(client: Client, wait = 8000): Promise<ModelChoi
         const data = Array.isArray(message.result?.data) ? message.result.data : [];
         done(data.filter((one: any) => one && typeof one.model === "string" && !one.hidden).map((one: any) => ({ id: one.model, name: typeof one.displayName === "string" && one.displayName ? one.displayName : one.model })));
       }
+    });
+  });
+}
+
+/** The models agy models lists, a line each: the model's id, a tab, and its name. */
+function agyModelList(wait: number): Promise<ModelChoice[]> {
+  if (agyModels && Date.now() - agyModels.at < 10 * 60_000) return Promise.resolve(agyModels.list);
+  return new Promise<ModelChoice[]>((resolve) => {
+    const child = spawn(agyBin(), ["models"], { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    const late = setTimeout(() => resolve([]), wait);
+    const gone = setTimeout(() => child.kill(), Math.max(wait, 40_000));
+    child.stdout.on("data", (chunk) => { out += String(chunk); });
+    child.on("error", () => resolve([]));
+    child.on("close", () => {
+      clearTimeout(late);
+      clearTimeout(gone);
+      const list = out.split("\n").flatMap((line) => {
+        const found = /^([\w.:@-]+)\t(.+)$/.exec(line.trim());
+        return found ? [{ id: found[1], name: found[2].trim() }] : [];
+      });
+      if (list.length) agyModels = { at: Date.now(), list };
+      resolve(list); // (a promise answered already stays as it was answered)
     });
   });
 }
