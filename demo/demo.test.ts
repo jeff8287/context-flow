@@ -547,11 +547,11 @@ test("a Codex or a Claude Code session is summed up apart, on a copy that is not
   try {
     const before = await read();
     const records = { codex: readFileSync(rolloutPath(SESSIONS.map.id)), claude: readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)) };
-    // Codex: an ephemeral fork in a read-only sandbox that asks nobody, with no hooks, MCP servers or plugins
+    // Codex: an ephemeral fork in a read-only sandbox that asks nobody, with no hooks, apps, MCP servers or plugins
     const codex = await post("/api/summary", { project, session: SESSIONS.map.id });
     assert.equal(codex.status, 200, JSON.stringify(codex.body));
     assert.match(codex.body.summary.text, /^1\. 목표: /);
-    assert.match(codex.body.summary.text, /\(기록 남기지 않음 · 샌드박스 read-only\/readOnly · 승인 never\/never · 훅 꺼짐 · MCP 서버 1개 꺼짐 · 플러그인 1개 꺼짐\)$/);
+    assert.match(codex.body.summary.text, /\(기록 남기지 않음 · 샌드박스 read-only\/readOnly · 승인 never\/never · 훅 꺼짐 · 앱 꺼짐 · MCP 서버 1개 꺼짐 · 플러그인 1개 꺼짐\)$/);
     // Claude Code: a fork that is not saved, with no tools, no MCP servers and no hooks, in plan mode, asking nobody
     const claude = await post("/api/summary", { project, session: SESSIONS.form.id });
     assert.equal(claude.status, 200, JSON.stringify(claude.body));

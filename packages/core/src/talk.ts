@@ -96,10 +96,11 @@ function lastTurnContext(recordPath: string | null): Record<string, any> {
 }
 
 /** Settings for a Codex thread asked apart (Where.apart), over the person's own (config: what those come to, as the
- *  app server reads them): no hooks, no apps, no plugins, and none of the MCP servers the settings name. What Codex
- *  still gives the thread runs in its read-only sandbox, and asks nobody. */
+ *  app server reads them): no hooks, no ChatGPT apps (features.apps takes away their MCP server, codex_apps), no
+ *  plugins, and none of the MCP servers the settings name. What Codex still gives the thread runs in its read-only
+ *  sandbox, and asks nobody. */
 function nothingToActWith(config: Record<string, any>): Record<string, unknown> {
-  const off: Record<string, unknown> = { "features.hooks": false, "apps._default.enabled": false };
+  const off: Record<string, unknown> = { "features.hooks": false, "features.apps": false };
   for (const [name, server] of Object.entries(config.mcp_servers ?? {})) if ((server as { enabled?: boolean })?.enabled !== false) off["mcp_servers." + name + ".enabled"] = false;
   const plugins = Object.keys(config.plugins ?? {});
   if (plugins.length) off.plugins = Object.fromEntries(plugins.map((id) => [id, { enabled: false }]));

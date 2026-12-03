@@ -262,7 +262,7 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 |---|---|---|
 | 갈래 | 앱 서버의 `thread/fork`에 `ephemeral: true`(디스크에 쓰지 않음), `excludeTurns` | `--resume <id> --fork-session --no-session-persistence` |
 | 바꿀 수 없게 | 갈래에 `sandbox: "read-only"`, `approvalPolicy: "never"`, 턴에 `sandboxPolicy: {type: "readOnly", networkAccess: false}` | `--tools ""`(도구 없음), `--strict-mcp-config`(MCP 서버 없음), `--permission-mode plan`, `--permission-prompts none`(물을 일은 바로 거절) |
-| 끄는 것 | `config/read`로 그 폴더의 설정을 읽고, 갈래의 `config`로 `features.hooks`, `apps._default.enabled`, 켜져 있는 `mcp_servers.<이름>.enabled`, 모든 `plugins.<id>.enabled`를 끔 | `--settings '{"disableAllHooks":true}'` |
+| 끄는 것 | `config/read`로 그 폴더의 설정을 읽고, 갈래의 `config`로 `features.hooks`, `features.apps`(ChatGPT 앱의 MCP 서버 `codex_apps`), 켜져 있는 `mcp_servers.<이름>.enabled`, 모든 `plugins.<id>.enabled`를 끔 | `--settings '{"disableAllHooks":true}'` |
 | 모델 | 기록의 마지막 턴이 쓴 모델 | 그 세션의 모델 |
 
 훅을 끄므로 Context Flow 훅도 돌지 않고, 그 세션에 걸어 둔 조각은 다음 말을 계속 기다립니다. 요약은 `summaries/<id>.json`에 세션, 요약한 마지막 항목, 모델, 글과 함께 둡니다.

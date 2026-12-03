@@ -409,7 +409,7 @@ function asCodex(): void {
       out({ id, result: { turn: { id: "turn-" + Date.now().toString(36) } } });
       const off = (prefix: string) => Object.keys(config).filter((key) => key.startsWith(prefix) && key.endsWith(".enabled") && config[key] === false).length;
       const given = ["기록 남기지 않음", "샌드박스 " + sandbox + "/" + (turnSandbox ?? "?"), "승인 " + approval + "/" + (turnApproval ?? "?"), config["features.hooks"] === false ? "훅 꺼짐" : "훅 켜짐",
-        "MCP 서버 " + off("mcp_servers.") + "개 꺼짐", "플러그인 " + Object.values(config.plugins ?? {}).filter((one: any) => one?.enabled === false).length + "개 꺼짐"];
+        config["features.apps"] === false ? "앱 꺼짐" : "앱 켜짐", "MCP 서버 " + off("mcp_servers.") + "개 꺼짐", "플러그인 " + Object.values(config.plugins ?? {}).filter((one: any) => one?.enabled === false).length + "개 꺼짐"];
       const text = summaryOf(first, keptIn(from, Infinity), given);
       out({ method: "item/started", params: { item: { type: "agentMessage" } } });
       out({ method: "item/agentMessage/delta", params: { delta: text } });
