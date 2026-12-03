@@ -19,12 +19,17 @@ export function standalonePage(webDir: string, bundle: Bundle): string {
   const style = page.match(/<link rel="stylesheet"[^>]*\shref="([^"]+)"[^>]*>/);
   if (!script || !style || !readdirSync(webDir).includes("assets")) throw new Error("빌드된 화면의 꼴이 예상과 다릅니다");
   const code = asset(script[1]);
+  const styles = asset(style[1]).replace(/url\((['"]?)(\/assets\/KaTeX_[^)'\"]+)\1\)/g, (_whole, _quote: string, path: string) => {
+    const extension = path.slice(path.lastIndexOf(".") + 1);
+    const mime = extension === "woff2" ? "font/woff2" : extension === "woff" ? "font/woff" : "font/ttf";
+    return 'url("data:' + mime + ";base64," + readFileSync(join(webDir, path.slice(1))).toString("base64") + '")';
+  });
   if (code.includes("<!--")) throw new Error("화면의 스크립트를 한 파일에 넣을 수 없습니다 (<!-- 가 들어 있습니다)");
   const data = JSON.stringify(bundle).replace(/</g, "\\u003c"); // still the same JSON; no tag can begin in it
   const name = bundle.snapshot.project.name.replace(/[<>&]/g, " ");
   // replacements are given as functions: a "$" in the code or the data must stay a "$"
   return page
     .replace(script[0], () => '<script type="application/json" id="cf-bundle">' + data + "</script>\n  <script type=\"module\">" + code.replace(/<\/script/gi, "<\\/script") + "</script>")
-    .replace(style[0], () => "<style>" + asset(style[1]).replace(/<\/style/gi, "<\\/style") + "</style>")
+    .replace(style[0], () => "<style>" + styles.replace(/<\/style/gi, "<\\/style") + "</style>")
     .replace(/<title>[^<]*<\/title>/, () => "<title>맥락 흐름 · " + name + "</title>");
 }

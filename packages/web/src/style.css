@@ -366,6 +366,11 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .edge-end:hover { text-decoration: underline; }
 .edge-end .ctx-far { display: inline-block; vertical-align: 1.5px; font-weight: 500; white-space: nowrap; text-decoration: none; }
 .msg .text { white-space: pre-wrap; }
+.msg .record-image { display: block; max-width: 100%; margin: 7px 0; }
+.msg .record-image img { display: block; max-width: min(100%, 520px); max-height: 380px; border: 1px solid var(--edge); border-radius: 9px; background: var(--surface); cursor: zoom-in; object-fit: contain; }
+.msg .math-inline { display: inline-block; max-width: 100%; vertical-align: middle; white-space: normal; }
+.msg .math-display { max-width: 100%; margin: 9px 0; overflow-x: auto; text-align: center; white-space: normal; }
+.msg .math-display .katex-display { margin: 0; }
 .msg pre { margin: 6px 0; padding: 9px 11px; border-radius: 8px; background: var(--hover); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg code { padding: 1px 4px; border-radius: 4px; background: var(--hover); font: 12px var(--mono); }
 /* a table in an answer: drawn as one, scrolled sideways when it is wider than the pane */

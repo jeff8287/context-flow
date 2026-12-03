@@ -10,6 +10,8 @@
 // sent goes to a fork of that session as it stood before the request.
 import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
@@ -59,26 +61,91 @@ function run(text: string, at: number, stands?: number): HTMLSpanElement {
   if (stands !== undefined) made.dataset.n = String(stands);
   return made;
 }
-const INLINE = new RegExp("(" + TICK + "[^" + TICK + "\\n]+" + TICK + ")|(\\*\\*[^*\\n]+\\*\\*)|(!\\[[^\\]]*\\]\\([^)]*\\))|(\\[[^\\]]+\\]\\([^)]+\\))", "g");
-function inline(parent: HTMLElement, text: string, base: number) {
+const INLINE = new RegExp("(" + TICK + "[^" + TICK + "\\n]+" + TICK + ")|(\\$\\$[^\\n]+?\\$\\$)|(?<!\\\\)(\\$(?!\\$)(?:\\\\.|[^$\\\\\\n])+(?<!\\\\)\\$(?!\\$))|(\\\\\\([^\\n]*?\\\\\\))|(\\*\\*[^*\\n]+\\*\\*)|(!\\[[^\\]]*\\]\\([^)]*\\))|(\\[[^\\]]+\\]\\([^)]+\\))", "g");
+function math(parent: HTMLElement, source: string, at: number, length: number, display = false) {
+  const wrapper = h(display ? "div" : "span", display ? "math-display" : "math-inline");
+  wrapper.dataset.o = String(at);
+  wrapper.dataset.n = String(length);
+  const rendered = h("span", "math-render");
+  katex.render(source, rendered, { displayMode: display, throwOnError: false, trust: false, strict: "ignore" });
+  wrapper.append(rendered);
+  parent.append(wrapper);
+}
+function localPicture(path: string): string | null {
+  const project = state.snap?.project.id;
+  if (!project || state.bundle) return null;
+  let target = path.trim();
+  if (/^file:/i.test(target)) {
+    try { target = decodeURIComponent(new URL(target).pathname); } catch { return null; }
+  } else {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) return null;
+    try { target = decodeURIComponent(target); } catch { /* a literal percent is still a possible path character */ }
+  }
+  return "/api/local-picture?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(target);
+}
+function inline(parent: HTMLElement, text: string, base: number, markdown = true) {
   let last = 0;
   for (const found of text.matchAll(INLINE)) {
     const at = found.index ?? 0;
     const whole = found[0];
     if (at > last) parent.append(run(text.slice(last, at), base + last));
     if (found[1]) {
-      const code = h("code");
-      code.append(run(whole.slice(1, -1), base + at + 1));
-      parent.append(code);
+      if (markdown) {
+        const code = h("code");
+        code.append(run(whole.slice(1, -1), base + at + 1));
+        parent.append(code);
+      } else parent.append(run(whole, base + at));
     } else if (found[2]) {
-      const bold = h("b");
-      bold.append(run(whole.slice(2, -2), base + at + 2));
-      parent.append(bold);
-    } else if (found[3]) parent.append(run("[그림: " + whole.slice(2, whole.indexOf("]")) + "]", base + at, whole.length));
-    else parent.append(run(whole.slice(1, whole.indexOf("](")), base + at + 1));
+      math(parent, whole.slice(2, -2), base + at, whole.length, true);
+    } else if (found[3]) math(parent, whole.slice(1, -1), base + at, whole.length);
+    else if (found[4]) math(parent, whole.slice(2, -2), base + at, whole.length);
+    else if (found[5]) {
+      if (markdown) {
+        const bold = h("b");
+        bold.append(run(whole.slice(2, -2), base + at + 2));
+        parent.append(bold);
+      } else parent.append(run(whole, base + at));
+    } else if (found[6]) {
+      const label = whole.slice(2, whole.indexOf("]")) || "그림";
+      if (markdown) {
+        const inside = whole.slice(whole.indexOf("](") + 2, -1).trim();
+        const target = inside.startsWith("<") ? inside.match(/^<([^>]+)>/)?.[1] ?? "" : inside.split(/\s+/, 1)[0];
+        const src = localPicture(target);
+        if (src) {
+          const wrap = h("span", "record-image");
+          wrap.dataset.o = String(base + at);
+          wrap.dataset.n = String(whole.length);
+          const image = h("img", "", "");
+          image.loading = "lazy";
+          image.alt = label;
+          image.title = "누르면 크게 봅니다";
+          image.src = src;
+          image.onclick = () => showPicture(src);
+          image.onerror = () => wrap.replaceWith(run("[그림: " + label + "]", base + at, whole.length));
+          wrap.append(image);
+          parent.append(wrap);
+        } else parent.append(run("[그림: " + label + "]", base + at, whole.length));
+      } else parent.append(run(whole, base + at));
+    } else if (markdown) parent.append(run(whole.slice(1, whole.indexOf("](")), base + at + 1));
+    else parent.append(run(whole, base + at));
     last = at + whole.length;
   }
   if (last < text.length) parent.append(run(text.slice(last), base + last));
+}
+/** Render math in a user request while keeping its Markdown and code exactly as typed. */
+function plainMath(parent: HTMLElement, text: string, base = 0) {
+  parent.textContent = "";
+  let at = 0;
+  const pieces = text.split(FENCE);
+  pieces.forEach((piece, index) => {
+    if (index > 0) {
+      parent.append(run(FENCE, base + at));
+      at += FENCE.length;
+    }
+    if (index % 2) parent.append(run(piece, base + at));
+    else inline(parent, piece, base + at, false);
+    at += piece.length;
+  });
 }
 /** The cells of a row of a table, each with where in the line it starts. A bar inside code, or after a backslash, is no cell's edge. */
 function cells(line: string): { text: string; at: number }[] {
@@ -115,7 +182,41 @@ function rich(parent: HTMLElement, text: string) {
       let lineAt = at;
       const lines = piece.split("\n");
       let table: { body: HTMLTableSectionElement; sides: string[] } | null = null;
-      lines.forEach((line, n) => {
+      for (let n = 0; n < lines.length; n += 1) {
+        const line = lines[n];
+        // A display equation may span lines; keep its complete source range attached for picking and tracing.
+        const open = /^(\s*)(\$\$|\\\[)/.exec(line);
+        if (open) {
+          const close = open[2] === "$$" ? "$$" : "\\]";
+          const start = open[1].length;
+          const tail = line.slice(open[0].length);
+          let endLine = n;
+          let endAt = tail.indexOf(close);
+          let source = endAt >= 0 ? tail.slice(0, endAt) : tail;
+          if (endAt < 0) {
+            for (let next = n + 1; next < lines.length; next += 1) {
+              const closing = lines[next].indexOf(close);
+              if (closing >= 0) {
+                source += "\n" + lines.slice(n + 1, next).join("\n") + (next > n + 1 ? "\n" : "") + lines[next].slice(0, closing);
+                endLine = next;
+                endAt = closing;
+                break;
+              }
+            }
+          }
+          if (endAt >= 0) {
+            table = null;
+            const closeLineOffset = endLine === n ? open[0].length + endAt : endAt;
+            const closeOffset = lines.slice(n, endLine).reduce((sum, row) => sum + row.length + 1, 0) + closeLineOffset;
+            const blockLength = closeOffset - start + close.length;
+            math(parent, source, lineAt + start, blockLength, true);
+            const consumed = lines.slice(n, endLine + 1).reduce((sum, row) => sum + row.length, 0) + endLine - n;
+            if (endLine < lines.length - 1) parent.append(run("\n", lineAt + consumed));
+            lineAt += consumed + (endLine < lines.length - 1 ? 1 : 0);
+            n = endLine;
+            continue;
+          }
+        }
         // a table: a row with bars, then a ruled line, then rows as long as they have bars. Each cell keeps the place of its letters.
         if (!table && line.includes("|") && ruled(lines[n + 1])) {
           const wrap = h("div", "table-wrap");
@@ -132,7 +233,7 @@ function rich(parent: HTMLElement, text: string) {
           wrap.append(made);
           parent.append(wrap);
           lineAt += line.length + 1;
-          return;
+          continue;
         }
         if (table && line.includes("|") && line.trim()) {
           if (!ruled(line) || table.body.rows.length) {
@@ -144,7 +245,7 @@ function rich(parent: HTMLElement, text: string) {
             });
           }
           lineAt += line.length + 1;
-          return;
+          continue;
         }
         table = null;
         const heading = /^#{1,4} +/.exec(line);
@@ -158,18 +259,35 @@ function rich(parent: HTMLElement, text: string) {
         inline(target, line.slice(skip), lineAt + skip);
         if (n < lines.length - 1) parent.append(run("\n", lineAt + line.length));
         lineAt += line.length + 1;
-      });
+      }
     }
     at += piece.length + FENCE.length;
   });
 }
 
 /** The other way: the place on the page of a letter of the item's text. */
+function edgeText(node: Node | null, end: boolean): Text | null {
+  if (!node) return null;
+  if (node.nodeType === Node.TEXT_NODE) return (node as Text).length ? node as Text : null;
+  const children = [...node.childNodes];
+  if (end) children.reverse();
+  for (const child of children) {
+    const found = edgeText(child, end);
+    if (found) return found;
+  }
+  return null;
+}
 function pagePlace(holder: HTMLElement, at: number, end: boolean): [Node, number] | null {
   let found: [Node, number] | null = null;
   for (const one of holder.querySelectorAll<HTMLElement>("[data-o]")) {
     const from = Number(one.dataset.o);
-    const text = one.firstChild;
+    const image = one.classList.contains("record-image") ? one.querySelector("img") : null;
+    if (image?.parentNode) {
+      const index = [...image.parentNode.childNodes].indexOf(image);
+      const long = Number(one.dataset.n);
+      if (end ? at > from && at <= from + long : at >= from && at < from + long) return [image.parentNode, index + (end ? 1 : 0)];
+    }
+    const text = one.dataset.n ? edgeText(one.querySelector(".katex-html") ?? one, end) : one.firstChild;
     if (!text) continue;
     const long = one.dataset.n ? Number(one.dataset.n) : (text as Text).length;
     if (end ? at > from && at <= from + long : at >= from && at < from + long) return [text, one.dataset.n ? (end ? (text as Text).length : 0) : at - from];
@@ -206,6 +324,8 @@ function rawOffset(container: Node, offset: number, end: boolean): number | null
   if (container.nodeType !== Node.TEXT_NODE) {
     // the place is between elements: take the run of letters next to it
     node = (end ? container.childNodes[offset - 1] : container.childNodes[offset]) ?? null;
+    const image = node instanceof Element ? node.closest<HTMLElement>(".record-image") : null;
+    if (image) return Number(image.dataset.o) + (end ? Number(image.dataset.n) : 0);
     while (node && node.nodeType !== Node.TEXT_NODE) node = end ? node.lastChild : node.firstChild;
     inside = node && end ? (node as Text).length : 0;
   }
@@ -502,8 +622,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   const text = h("div", "text");
   const put = (body: string) => {
     if (who === "agent") return rich(text, body);
-    text.textContent = "";
-    if (typedPart(body)) text.append(run(typedPart(body), 0));
+    plainMath(text, typedPart(body));
   };
   put(item.text);
   made.append(text);
@@ -584,8 +703,7 @@ function was(item: Said): HTMLElement {
   const put = (body: string) => {
     text.textContent = "";
     if (who === "agent") rich(text, body);
-    else if (typedPart(body)) text.append(run(typedPart(body), 0));
-    else text.append("(조각만 보냄)");
+    else plainMath(text, typedPart(body) || "(조각만 보냄)");
   };
   put(item.text);
   made.append(text);
@@ -1190,7 +1308,9 @@ async function submitRedo(id: string) {
   const mine = h("div", "msg user");
   const shown = sentPictures(taken);
   if (shown) mine.append(shown);
-  mine.append(h("div", "text", text));
+  const words = h("div", "text");
+  plainMath(words, text);
+  mine.append(words);
   const others = taken.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
@@ -1298,7 +1418,11 @@ function askCard(turn: string, event: Extract<TurnEvent, { t: "ask" }>): HTMLEle
 function sentBubble(text: string): HTMLElement {
   const mine = h("div", "msg user");
   const typed = typedPart(text);
-  if (typed) mine.append(h("div", "text", typed));
+  if (typed) {
+    const words = h("div", "text");
+    plainMath(words, typed);
+    mine.append(words);
+  }
   mine.append(...fileCards(text), ...sentCards(text));
   return mine;
 }
@@ -1437,7 +1561,11 @@ async function submit(id: string) {
   const mine = h("div", "msg user");
   const shown = sentPictures(going);
   if (shown) mine.append(shown);
-  if (text) mine.append(h("div", "text", text));
+  if (text) {
+    const words = h("div", "text");
+    plainMath(words, text);
+    mine.append(words);
+  }
   const others = going.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
@@ -2066,7 +2194,9 @@ async function startNew() {
   const mine = h("div", "msg user");
   const shown = sentPictures(going);
   if (shown) mine.append(shown);
-  mine.append(h("div", "text", text));
+  const words = h("div", "text");
+  plainMath(words, text);
+  mine.append(words);
   const others = going.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
