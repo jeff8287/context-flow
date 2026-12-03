@@ -50,7 +50,7 @@ npm run build
 npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니다
 ```
 
-프로젝트 목록은 Codex 데스크톱 앱의 사이드바 프로젝트에서 가져오고, 그 폴더에서 돈 Claude Code, Gemini CLI, Gemini 앱 세션을 함께 읽습니다. Gemini CLI와 Gemini 앱의 대화는 그 클라이언트에서 이어 씁니다. Codex 앱을 쓰지 않으면 세션이 일한 폴더가 프로젝트가 되므로, Claude Code나 Gemini CLI만 써도 지도를 볼 수 있습니다. 지도를 보고 대화를 이어 쓰는 데에는 이것으로 충분합니다. 다른 창에서 쓰고 있는 세션에 조각을 걸어 두려면 플러그인을 한 번 설치합니다. 설치와 화면 기능, 문제 해결은 [docs/USAGE.md](docs/USAGE.md)에 있습니다.
+프로젝트 목록은 Codex 데스크톱 앱의 사이드바 프로젝트에서 가져오고, 그 폴더에서 돈 Claude Code, Gemini CLI, Gemini 앱 세션을 함께 읽습니다. 사이드바에 없는 폴더에서 돈 세션은 그 폴더가 프로젝트가 되어 사이드바 프로젝트 아래에 따로 나옵니다. Gemini CLI와 Gemini 앱의 대화는 그 클라이언트에서 이어 씁니다. Codex 앱을 쓰지 않으면 세션이 일한 폴더가 프로젝트가 되므로, Claude Code나 Gemini CLI만 써도 지도를 볼 수 있습니다. 지도를 보고 대화를 이어 쓰는 데에는 이것으로 충분합니다. 다른 창에서 쓰고 있는 세션에 조각을 걸어 두려면 플러그인을 한 번 설치합니다. 설치와 화면 기능, 문제 해결은 [docs/USAGE.md](docs/USAGE.md)에 있습니다.
 
 ## 써 보고 알려 줄 것
 

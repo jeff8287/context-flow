@@ -19,7 +19,7 @@ const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
-const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS } = await import("./world.ts");
+const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, OUTSIDE, PROJECTS, ROOT, SESSIONS } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 
 const SIZE = { width: 1440, height: 900 };
@@ -479,6 +479,14 @@ try {
   if (await source("form") !== formBefore) throw new Error("Claude Code 원래 대화가 바뀌었습니다");
   await scrollTalk("start");
   await shot("43-fork-at-end");
+
+  // the project list: under the sidebar's projects, the folder the sidebar does not have, found from where a session worked
+  await goto("seat-api", 6);
+  await press("#project");
+  await page.wait("[...document.querySelectorAll('#project-list .proj-row[data-beside]')].some((one) => one.textContent.includes(" + quoted(OUTSIDE.name) + ")) && document.querySelector('#project-list .proj-beside') !== null", "프로젝트 목록에 사이드바에 없는 폴더의 프로젝트가 없습니다");
+  await note("프로젝트 목록", "[...document.querySelectorAll('#project-list .proj-beside, #project-list .proj-row .proj-title')].map((one) => one.textContent.trim()).join(', ')");
+  await shot("44-projects-beside");
+  await page.key("Escape", 27);
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");

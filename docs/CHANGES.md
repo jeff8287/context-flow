@@ -45,6 +45,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Gemini 앱에 든 agy CLI로 나눈 대화를 'agy CLI'로 따로 읽고, 이 화면에서 이어 씁니다. 그 대화가 쓰던 모델로 답하고, 입력칸 아래에서 다른 모델을 고를 수 있고, 파일을 고치거나 명령을 실행하기 전의 허락을 카드로 받습니다. 고쳐 보내기와 새 세션은 Codex와 Claude Code만 됩니다 | 세션 목록, 지도, 시간 흐름, 대화창 | [USAGE.md](USAGE.md) 1절과 3절, [DEMO.md](DEMO.md) 14절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 | Codex나 Claude Code 세션의 대화창 위 '요약 담기'로, 그 세션의 에이전트가 쓴 지금까지의 요약을 바구니에 담아 다른 세션이나 새 세션에 넘깁니다. 요약은 클라이언트가 저장하지 않는 갈래에서 받고, 그 갈래는 읽기 전용(Codex는 읽기 전용 샌드박스와 승인 없음, Claude Code는 도구 없이 plan 모드)이며 훅, MCP 서버, 플러그인을 쓰지 않습니다. 받은 세션의 기록에 남으면 그 세션에서 나간 선이 생기고 맥락 탭에 '전달 · 요약'으로 나옵니다. Gemini 세션은 요약하지 않습니다 | 대화창 위, 바구니, 맥락 탭, 지도 | [USAGE.md](USAGE.md) 3절과 6절, [DEMO.md](DEMO.md) 15절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 | 코드가 바뀌면 세션 목록 위에 '업데이트' 단추가 나옵니다. 누르면 새 커밋을 받고, 필요하면 `npm install`, 화면 빌드, 서버 다시 띄우기까지 한 뒤 창을 새로 엽니다 | 세션 목록 위 '업데이트' | [USAGE.md](USAGE.md) 5절 '코드가 바뀌었을 때' | [#99](https://github.com/jeff8287/context-flow/pull/99) |
+| Codex 앱의 사이드바에 프로젝트가 있어도, 사이드바에 없는 폴더에서 일한 세션을 봅니다. 그 폴더가 프로젝트로 잡혀 프로젝트 목록의 '사이드바에 없는 폴더 · 최근에 일한 순' 아래에 나오고, 어느 클라이언트로 돌렸든 같은 폴더의 세션이 한 지도에 올라옵니다. 전에는 `CONTEXT_FLOW_PROJECTS=folders`로 띄워야 보였습니다 | 프로젝트 목록 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법' | [#101](https://github.com/jeff8287/context-flow/issues/101) |
 
 ## 기록을 읽는 법이 바뀐 것
 
@@ -60,6 +61,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Codex에서 승인을 거절한 파일 변경 | 고친 파일로 셌습니다. 변경 수, 같은 파일 겹침, 작업 과정의 '고친 파일'에 들어갔습니다 | 거절한 변경은 세지 않습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
 | 작업 중인 세션의 '지금 고치는 파일' | 새 턴에서 아직 아무 파일도 고치지 않았거나 첫 변경의 승인을 기다리는 동안, 지난 턴에 고친 파일이 나왔습니다 | 이번 턴에 고친 파일만 나오고, 없으면 비어 있습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
 | Claude 앱 Code 탭에서 worktree로 연 세션(Codex 사이드바가 없을 때) | worktree(`.claude/worktrees/<이름>`)마다 따로 프로젝트가 됐습니다 | 본 저장소 프로젝트에 나옵니다 | [#80](https://github.com/jeff8287/context-flow/issues/80) |
+| Codex의 승인 검토 스레드만 일한 폴더(사이드바가 없을 때) | 세션이 하나도 없는 프로젝트로 목록에 나왔습니다 | 프로젝트로 치지 않습니다 | [#101](https://github.com/jeff8287/context-flow/issues/101) |
 
 ## 알아 둘 것
 

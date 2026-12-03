@@ -19,7 +19,7 @@ import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../s
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
-import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } from "../src/projects.ts";
+import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
@@ -947,6 +947,8 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   const thread = db.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived) values (?, ?, ?, ?, ?, 0)");
   thread.run("t1", repo, "저장소에서", hour(5).getTime(), hour(5).getTime());
   thread.run("t2", cli, "CLI에서", hour(0.5).getTime(), hour(0.5).getTime());
+  // (the reviewer Codex runs on its own is no session: the folder only it worked in is no project)
+  db.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived, thread_source) values (?, ?, ?, ?, ?, 0, 'guardian_review')").run("t-review", join(scratchDir, "only-reviewed"), "검토", hour(9).getTime(), hour(9).getTime());
   db.close();
 
   const found = folderProjects(Date.now(), claude, codex);
@@ -992,11 +994,43 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     } finally {
       await served.close();
     }
-    // once the app has projects, they are the projects; unless the folders are asked for
+    // Once the app has projects they come first, as the person arranged them. The folders sessions worked in that lie
+    // in none of them follow, found as before and said to be found: the one worked in last first.
     writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
-    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.id)], ["sidebar", ["side"]]);
+    const beside = readProjects();
+    assert.deepEqual([beside.from, beside.projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, Boolean(one.found)])], ["sidebar", [["side", [repo], false], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]]);
+    // the folder the others lie under says which folders under it are theirs, the sidebar project's among them
+    assert.deepEqual(beside.projects.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [], [cli, notes, repo, tree].sort()]);
+    // every session is of one project still: what worked under the sidebar project's folder is its own, as before
+    const theirs: Record<string, string[]> = {};
+    for (const project of beside.projects) {
+      const sessions = (await readClaudeSessions(project, claude, hour(6).getTime())).transcripts.map((one) => one.session.id);
+      theirs[project.id === "side" ? project.id : project.name] = [...sessions, ...readCodexThreads(project, beside.assigned, codex).sessions.map((one) => one.id)].sort();
+    }
+    assert.deepEqual(theirs, { side: ["in-deleted-worktree", "in-desktop", "in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
+    // the screen is told which ones were found, and the map of one says so, naming it
+    assert.deepEqual(beside.projects.map((one) => Object.keys(shown(one)).sort().join(" ")), ["id name roots", ...Array<string>(4).fill("found id name roots")]);
+    assert.deepEqual([foldersNote("sidebar", [beside.projects[0]]), foldersNote("sidebar", beside.projects.slice(0, 3))?.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘repo-tree’, ‘notes’)")], [undefined, true]);
+    // A Codex thread the app put in a project of its sidebar is that project's wherever it worked (a work tree Codex
+    // made elsewhere): the folder it worked in is no project for that.
+    const elsewhere = join(scratchDir, "only-elsewhere");
+    const more = new DatabaseSync(join(codex, "state_5.sqlite"));
+    more.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived) values (?, ?, ?, ?, ?, 0)").run("t3", elsewhere, "앱이 넣어 둔 것", hour(8).getTime(), hour(8).getTime());
+    writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } }, "thread-project-assignments": { t3: { projectId: "side" } } }));
+    forgetProjects();
+    const put = readProjects();
+    assert.deepEqual(put.projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "repo-tree", "notes", "cli", "only"]);
+    assert.deepEqual(readCodexThreads(put.projects[0], put.assigned, codex).sessions.map((one) => one.id).sort(), ["t1", "t3"]);
+    // (not put in a project, it is found by its folder like any other)
+    writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
+    forgetProjects();
+    assert.deepEqual(readProjects().projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "only-elsewhere", "repo-tree", "notes", "cli", "only"]);
+    more.exec("delete from threads where id = 't3'");
+    more.close();
+    forgetProjects();
     // A folder a session was begun in from the screen while it was in no project is kept, and is a project beside the
-    // sidebar's: the one begun in last first. One in a sidebar project is that project's; one deleted since is let go.
+    // sidebar's: the one begun in last first, before the ones found from the folders. One in a sidebar project is that
+    // project's; one deleted since is let go.
     const newRepo = join(scratchDir, "only-new"); // a repository just made
     const plain = join(scratchDir, "only-plain"); // a folder in no repository
     mkdirSync(join(newRepo, ".git"), { recursive: true });
@@ -1006,11 +1040,17 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     keepFolder(join(scratchDir, "only-gone"), hour(2).getTime());
     keepFolder(newRepo, hour(6).getTime());
     keepFolder(plain, hour(7).getTime());
-    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true]]);
-    // those are the ones the screen may take off the list again; the sidebar's is not
-    assert.deepEqual(readProjects().projects.map((one) => Boolean(one.kept)), [false, true, true]);
-    // the project a session begun in a folder is of: the one it is in, kept or the sidebar's; or, in none, its work tree, not kept yet
+    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]);
+    // the kept ones are the ones the screen may drop again; the sidebar's and the ones found are not
+    assert.deepEqual(readProjects().projects.map((one) => (one.kept ? "kept" : one.found ? "found" : "")), ["", "kept", "kept", "found", "found", "found", "found"]);
+    // the project a session begun in a folder is of: the one it is in, kept or the sidebar's; of the ones found, the
+    // one that is its work tree; or, in none, its work tree, not kept yet
     assert.deepEqual([projectFor(join(repo, "packages", "web")).project.id, projectFor(join(newRepo, "src")).project.name, projectFor(join(newRepo, "src")).known], ["side", "only-new", true]);
+    assert.deepEqual([projectFor(notes).project.name, projectFor(notes).known, projectFor(join(tree, "src")).project.name], ["notes", true, "repo-tree"]);
+    // (a repository made under the folder of a project found from the folders is not of it: a project of its own)
+    const inner = join(base, "inner");
+    mkdirSync(join(inner, ".git"), { recursive: true });
+    assert.deepEqual([projectFor(inner).known, projectFor(inner).project.roots], [false, [inner]]);
     const other = join(scratchDir, "only-other");
     mkdirSync(join(other, ".git"), { recursive: true });
     mkdirSync(join(other, "docs"), { recursive: true });

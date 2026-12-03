@@ -23,6 +23,9 @@ export interface Project {
   /** The person took it off the screen's list (store.ts keeps its id): the screen shows it apart, to be put back.
    *  Only the screen is told of it; everything else reads the project as before. */
   hidden?: boolean;
+  /** It was found from the folders the sessions worked in, while the Codex sidebar has projects and none of them (nor
+   *  a folder kept from the screen) holds its folder: the screen lists it after those, apart (projects.ts). */
+  found?: boolean;
 }
 
 /** How a session came to be. */

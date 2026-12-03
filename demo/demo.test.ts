@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -497,7 +497,20 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     // it is kept, and is a project beside the sidebar's from then on
     assert.deepEqual((JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")) as { root: string }[]).map((one) => one.root), [made]);
     const listed = await get("/api/projects");
-    assert.deepEqual([listed.from, listed.projects.map((one: { id: string }) => one.id)], ["sidebar", [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id]]);
+    // (the ones found from the folders come after those: told apart here, since the tests before this one left
+    // sessions of their own in folders the sidebar does not have)
+    const arranged = (projects: { id: string; found?: boolean }[]) => projects.filter((one) => !one.found).map((one) => one.id);
+    assert.deepEqual([listed.from, arranged(listed.projects)], ["sidebar", [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id]]);
+    // The folder of the demo that the sidebar does not have is on the list for the session that worked there: found
+    // from the folders, after the others, and on a map like any project, which says where it was found.
+    const found = listed.projects.filter((one: { found?: boolean }) => one.found) as { id: string; name: string; roots: string[]; kept?: boolean }[];
+    assert.deepEqual(listed.projects.slice(-found.length), found);
+    const outside = found.find((one) => one.name === OUTSIDE.name);
+    assert.deepEqual([outside?.roots, outside?.kept], [[OUTSIDE.root], undefined]);
+    const ops = await get("/api/snapshot?project=" + outside!.id);
+    assert.deepEqual(ops.sessions.map((one: { id: string; client: string }) => [one.id, one.client]), [[OUTSIDE_SESSION.id, "claude"]]);
+    assert.ok(ops.notes.some((note: string) => note.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘" + OUTSIDE.name + "’)")));
+    assert.ok(!(await get("/api/snapshot?project=" + PROJECTS.api.id)).notes.some((note: string) => note.includes("사이드바에 없는 폴더")));
     // put on the map beside the one it was begun from, the session is in it, with the line of the piece it was given
     const both = await get("/api/snapshot?project=" + PROJECTS.api.id + "," + begun.body.project.id);
     const session = both.sessions.find((one: { id: string }) => one.id === begun.body.session);
@@ -505,27 +518,35 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     assert.ok(both.links.some((link: { kind: string; from: { itemId: string }; to: { sessionId: string } }) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
     // The screen may take any of them off its list. A project of the sidebar is set apart (hidden.json), and is read
     // as before; it is put back on the list as it was.
-    assert.deepEqual(listed.projects.map((one: { kept?: boolean }) => Boolean(one.kept)), [false, false, true]);
+    assert.deepEqual(listed.projects.filter((one: { found?: boolean }) => !one.found).map((one: { kept?: boolean }) => Boolean(one.kept)), [false, false, true]);
     const apart = await post("/api/projects/forget", { project: PROJECTS.api.id });
     assert.equal(apart.status, 200, JSON.stringify(apart.body));
-    assert.deepEqual([apart.body.gone, apart.body.projects.map((one: { id: string; hidden?: boolean }) => one.id + (one.hidden ? " hidden" : ""))], [undefined, [PROJECTS.api.id + " hidden", PROJECTS.web.id, begun.body.project.id]]);
+    assert.deepEqual([apart.body.gone, apart.body.projects.filter((one: { found?: boolean }) => !one.found).map((one: { id: string; hidden?: boolean }) => one.id + (one.hidden ? " hidden" : ""))], [undefined, [PROJECTS.api.id + " hidden", PROJECTS.web.id, begun.body.project.id]]);
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "hidden.json"), "utf8")), [PROJECTS.api.id]);
     assert.equal((await get("/api/snapshot?project=" + PROJECTS.api.id)).project.id, PROJECTS.api.id);
     const unhidden = await post("/api/projects/unhide", { project: PROJECTS.api.id });
-    assert.deepEqual(unhidden.body.projects.map((one: { hidden?: boolean }) => Boolean(one.hidden)), [false, false, false]);
+    assert.ok(unhidden.body.projects.every((one: { hidden?: boolean }) => !one.hidden));
     assert.equal((await post("/api/projects/unhide", { project: "dir-000000000000" })).status, 404);
     assert.equal((await post("/api/projects/forget", { project: "dir-000000000000" })).status, 404);
-    // The one the screen put there goes: only the note of it, the session's own record stays where its client wrote it.
+    // One found from the folders is set apart the same way, and put back.
+    const aside = await post("/api/projects/forget", { project: outside!.id });
+    assert.deepEqual([aside.status, aside.body.gone, aside.body.projects.find((one: { id: string }) => one.id === outside!.id)?.hidden], [200, undefined, true]);
+    assert.ok(!(await post("/api/projects/unhide", { project: outside!.id })).body.projects.some((one: { hidden?: boolean }) => one.hidden));
+    // The one the screen put there goes: only the note of it, the session's own record stays where its client wrote
+    // it. A session worked in its folder, so the folder is on the list for that still, found from the folders: taken
+    // off the list, it is set apart there.
     const forgot = await post("/api/projects/forget", { project: begun.body.project.id });
     assert.equal(forgot.status, 200, JSON.stringify(forgot.body));
-    assert.deepEqual(forgot.body.projects.map((one: { id: string }) => one.id), [PROJECTS.api.id, PROJECTS.web.id]);
+    assert.deepEqual(arranged(forgot.body.projects), [PROJECTS.api.id, PROJECTS.web.id]);
+    const left = forgot.body.projects.find((one: { id: string }) => one.id === begun.body.project.id);
+    assert.deepEqual([left?.found, left?.hidden, left?.kept], [true, true, undefined]);
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), []);
     assert.ok(session.recordPath && existsSync(session.recordPath), "the session's record is still there");
-    // What was let go is said, and can be put back as it was: the same project, kept at the same time
+    // What was let go is said, and can be put back as it was: the same project, kept at the same time, and on the list
     assert.deepEqual(forgot.body.gone.map((one: { root: string }) => one.root), [made]);
     const back = await post("/api/projects/keep", { folders: forgot.body.gone });
     assert.equal(back.status, 200, JSON.stringify(back.body));
-    assert.deepEqual(back.body.projects.map((one: { id: string; kept?: boolean }) => one.id + (one.kept ? " kept" : "")), [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id + " kept"]);
+    assert.deepEqual(back.body.projects.filter((one: { found?: boolean }) => !one.found).map((one: { id: string; kept?: boolean; hidden?: boolean }) => one.id + (one.kept ? " kept" : "") + (one.hidden ? " hidden" : "")), [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id + " kept"]);
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), forgot.body.gone);
     // nothing to put back, the top folder, and a folder that is not there, are refused
     for (const folders of [[], [{ root: "/", at: 1 }], [{ root: join(made, "nowhere"), at: 1 }]]) assert.equal((await post("/api/projects/keep", { folders })).status, 400);
@@ -542,7 +563,7 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     const added = await post("/api/projects/add", { folder: join(other, "docs") });
     assert.equal(added.status, 200, JSON.stringify(added.body));
     assert.deepEqual([added.body.known, added.body.project.roots, added.body.project.kept], [false, [other], true]);
-    assert.deepEqual(added.body.projects.map((one: { id: string }) => one.id), [PROJECTS.api.id, PROJECTS.web.id, added.body.project.id, begun.body.project.id]);
+    assert.deepEqual(arranged(added.body.projects), [PROJECTS.api.id, PROJECTS.web.id, added.body.project.id, begun.body.project.id]);
     // the top folder, and a folder that is not there, are refused
     for (const folder of ["/", join(made, "nowhere")]) assert.equal((await post("/api/projects/add", { folder })).status, 400);
   } finally {

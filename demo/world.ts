@@ -44,6 +44,11 @@ export const GEMINI_SESSION = { id: id(14), title: "좌석 안내 문구 검토"
 export const GEMINI_APP_SESSION = { id: id(15), title: "좌석 범례 문서" };
 /** A conversation of the agy CLI, carried on from the screen like a Codex or Claude Code session. */
 export const AGY_SESSION = { id: id(16), title: "예약 확인 메일 문구" };
+/** A folder the Codex sidebar does not have. A session worked there, so the folder is on the project list all the
+ *  same, found from the folders, after the sidebar's projects. */
+export const OUTSIDE = { name: "seat-ops", root: join(WORK, "seat-ops") };
+/** The Claude Code session that worked there. */
+export const OUTSIDE_SESSION = { id: id(17), title: "예약 실패 건수 뽑기" };
 
 export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1", agy: "demo-agy-1" };
 
