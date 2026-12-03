@@ -4,17 +4,18 @@
 // sessions worked in stand for projects: each Git worktree is one, with worktrees made under .claude/worktrees
 // grouped with their repository. A folder outside Git is also a project. A session is of one project: the one whose folder
 // lies nearest above where it worked.
-// Beside those, a folder a session was begun in from the screen while it lay in no project is a project of its own
-// (store.ts keeps it): a repository just made, or one the sidebar does not have, is then on a map at once.
+// Beside those, a folder put on the list from the screen, or that a session was begun in from it while it lay in no
+// project, is a project of its own (store.ts keeps it): a repository just made, or one the sidebar does not have, is
+// then on a map at once. A project the person took off the screen's list is still a project: only the list sets it apart.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
 import { agyHome, antigravityFolders, antigravityHome } from "./antigravity.ts";
 import { geminiFolders, geminiHome } from "./gemini.ts";
 import type { Project } from "./model.ts";
-import { dropFolders, readFolders, type KeptFolder } from "./store.ts";
+import { dropFolders, hideProject, keepFolder, readFolders, readHidden, type KeptFolder } from "./store.ts";
 import { under, within } from "./util.ts";
 
 export interface Projects {
@@ -153,6 +154,28 @@ export function forgetProjects(): void {
 /** A project as the screen is told of it: its name and its folders, and whether the screen put it on the list. */
 export function shown(project: Project): Project {
   return { id: project.id, name: project.name, roots: project.roots, ...(project.kept ? { kept: true } : {}) };
+}
+
+/** The projects as the screen's list is told of them: the ones taken off it say so. */
+export function listed(projects: Project[]): Project[] {
+  const hidden = new Set(readHidden());
+  return projects.map((project) => ({ ...shown(project), ...(hidden.has(project.id) ? { hidden: true } : {}) }));
+}
+
+/** A folder put on the list from the screen. Of a project there is already, that project is the one (put back on the
+ *  list if it was taken off); otherwise its work tree (or the folder itself) is kept as a project of its own. */
+export function addFolder(folder: string): { project: Project; known: boolean } {
+  // named as the disk has it: on macOS a Korean name may be kept with its letters taken apart (NFD) and be typed whole
+  // (NFC), and the project whose folder it is is found only by the same letters
+  const found = projectFor(realpathSync.native(folder));
+  if (found.known) {
+    hideProject(found.project.id, false);
+    return found;
+  }
+  const root = found.project.roots[0];
+  keepFolder(root);
+  lookAgain();
+  return { project: readProjects().projects.find((one) => one.roots[0] === root) ?? found.project, known: false };
 }
 
 /** Take a project the screen put on the list off it again: the folders kept that are it are let go, and are said
