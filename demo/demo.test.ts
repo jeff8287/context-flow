@@ -4,7 +4,7 @@
 // disturbed. (Not to the system's temporary folder: the tool takes files there for scratch notes, not shared work.)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { FLOW, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -47,10 +47,20 @@ test("the demo's records tell its story: a fork, a pasted finding, two pieces se
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
   assert.equal(paste?.to.sessionId, SESSIONS.tests.id);
   assert.deepEqual(snapshot.overlaps.map((one) => one.path).sort(), ["app/reserve.py", "src/ReserveForm.tsx"]);
-  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready" });
+  const gemini = snapshot.sessions.find((session) => session.id === GEMINI_SESSION.id);
+  assert.deepEqual([gemini?.client, gemini?.projectId, gemini?.counts], ["gemini", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
+  assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "change")?.operation, "create");
+  const app = snapshot.sessions.find((session) => session.id === GEMINI_APP_SESSION.id);
+  assert.deepEqual([app?.client, app?.projectId, app?.counts], ["antigravity", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
+  assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_APP_SESSION.id && item.kind === "change")?.operation, "create");
+  // the agy CLI's list names the app's conversation too: it is read once, where its steps are
+  assert.equal(snapshot.sessions.filter((session) => session.id === GEMINI_APP_SESSION.id).length, 1);
+  const agy = snapshot.sessions.find((session) => session.id === AGY_SESSION.id);
+  assert.deepEqual([agy?.client, agy?.projectId, agy?.counts, agy?.model, agy?.activity], ["agy", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }, MODEL.agy, "idle"]);
+  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready", agy: "ready" });
 });
 
-test("a piece set to wait goes with the next thing typed in the session's own window, for a session of either client, and is then a line", { skip }, async () => {
+test("a piece set to wait goes with the next thing typed in the session's own window, for a session of any client, and is then a line", { skip }, async () => {
   useDemoHomes();
   const before = await read();
   const sentence = "화면 쪽에서 알아야 할 것";
@@ -60,18 +70,18 @@ test("a piece set to wait goes with the next thing typed in the session's own wi
   const text = answer.text.slice(start, start + 60);
   const wait = (to: string, id: string) => ({ id, at: Date.now(), from: { sessionId: answer.sessionId, itemId: answer.id, start, end: start + text.length }, to: { sessionId: to }, text,
     block: pieceBlock({ id, from: "‘" + SESSIONS.tests.title + "’ (Claude Code)", kind: "답변", text }) });
-  queuePieces([wait(SESSIONS.ci.id, "cftestcodex01"), wait(SESSIONS.batch.id, "cftestclaude1")]);
-  assert.equal((await read()).snapshot.waiting.length, 2);
+  const to = [[SESSIONS.ci.id, "cftestcodex01", "ci"], [SESSIONS.batch.id, "cftestclaude1", "batch"], [GEMINI_SESSION.id, "cftestgemini1", "gemini"], [GEMINI_APP_SESSION.id, "cftestgemapp1", "gemini-app"], [AGY_SESSION.id, "cftestagycli1", "agy"]];
+  queuePieces(to.map(([session, id]) => wait(session, id)));
+  assert.equal((await read()).snapshot.waiting.length, 5);
 
-  assert.match(say("ci", "이어서 해줘"), /조각 1개/);
-  assert.match(say("batch", "이어서 해줘"), /조각 1개/);
+  for (const [, , name] of to) assert.match(say(name, "이어서 해줘"), /조각 1개/);
   const { snapshot, bodies } = await read();
   assert.equal(snapshot.waiting.length, 0);
-  for (const [to, id] of [[SESSIONS.ci.id, "cftestcodex01"], [SESSIONS.batch.id, "cftestclaude1"]]) {
+  for (const [session, id] of to) {
     const link = snapshot.links.find((one) => one.id === "transfer:" + id);
     assert.equal(link?.from.sessionId, SESSIONS.tests.id);
-    assert.equal(link?.to.sessionId, to);
-    const said = [...bodies.values()].filter((item) => item.sessionId === to && item.kind === "answer").at(-1);
+    assert.equal(link?.to.sessionId, session);
+    const said = [...bodies.values()].filter((item) => item.sessionId === session && item.kind === "answer").at(-1);
     assert.match(said?.text ?? "", /함께 받은 조각 1개/);
   }
   // nothing waits for it any more: the next thing typed goes alone
@@ -174,6 +184,71 @@ test("a message from the screen takes pictures, other files and another model al
     await served.close();
   }
 });
+
+test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; it is not forked from here", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  /** The events of a turn as the screen hears them, answering each request for approval as it comes. */
+  const hear = async (turn: string, allow: boolean) => {
+    const heard: Record<string, any>[] = [];
+    const stream = await fetch(at + "/api/turn/stream?turn=" + turn);
+    let rest = "";
+    for await (const chunk of stream.body!) {
+      rest += Buffer.from(chunk).toString("utf8");
+      for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+        const event = JSON.parse(rest.slice(0, end).replace(/^data: /, ""));
+        rest = rest.slice(end + 2);
+        heard.push(event);
+        if (event.t === "ask") assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+      }
+    }
+    return heard;
+  };
+  const said = (heard: Record<string, any>[]) => heard.filter((event) => event.t === "text").map((event) => event.d).join("");
+  const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const project = PROJECTS.web.id;
+  try {
+    assert.deepEqual((await (await fetch(at + "/api/models?client=agy")).json()).models.map((one: { id: string }) => one.id), ["demo-agy-default", MODEL.agy, "demo-agy-mini"]);
+    const before = (await read()).snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!.counts;
+    const sent = await post("/api/send", { project, session: AGY_SESSION.id, text: "메일 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const heard = await hear(sent.body.turn, true);
+    const ask = heard.find((event) => event.t === "ask");
+    assert.equal(ask?.title, "파일을 고쳐도 될까요?");
+    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 메일 문구를 고쳐줘$/); // the line it is put after, and the line put
+    assert.ok(heard.some((event) => event.t === "step" && event.kind === "change" && event.label === "NOTES.md"));
+    assert.deepEqual(heard.at(-1), { t: "done", ok: true });
+    assert.match(said(heard), /함께 받은 그림 1개: image\/png/);
+    assert.doesNotMatch(said(heard), /이번 답의 모델/); // it went on with the model it ran on, though it was loaded with the CLI's own
+    assert.match(said(heard), /NOTES\.md에 한 줄을 적었습니다/);
+    assert.match(readFileSync(join(PROJECTS.web.root, "NOTES.md"), "utf8"), /- 메일 문구를 고쳐줘/);
+    let { snapshot, bodies } = await read();
+    assert.equal([...bodies.values()].filter((item) => item.sessionId === AGY_SESSION.id && item.kind === "prompt").at(-1)?.text, "메일 문구를 고쳐줘");
+    assert.deepEqual(snapshot.sessions.find((one) => one.id === AGY_SESSION.id)?.counts, { prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 });
+    // refused, it changes nothing and no change is read; the model asked for is the session's from then on
+    const refused = await post("/api/send", { project, session: AGY_SESSION.id, text: "다시 고쳐줘", model: "demo-agy-mini" });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    const heardAgain = await hear(refused.body.turn, false);
+    assert.ok(heardAgain.some((event) => event.t === "answered" && event.allow === false));
+    assert.match(said(heardAgain), /허락을 받지 못해 NOTES\.md는 고치지 않았습니다/);
+    assert.match(said(heardAgain), /이번 답의 모델: demo-agy-mini/);
+    ({ snapshot, bodies } = await read());
+    const now = snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!;
+    assert.deepEqual([now.counts.changes, now.model, now.activity === "running"], [before.changes + 1, "demo-agy-mini", false]);
+    // an agy CLI session is not forked from here
+    const first = [...bodies.values()].find((one) => one.sessionId === AGY_SESSION.id && one.kind === "prompt")!;
+    assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
 
 test("a request said again begins a fork of the session as it stood before that request, for a session of either client; the session itself stays as it was", { skip }, async () => {
   useDemoHomes();
@@ -448,6 +523,94 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     for (const folders of [[], [{ root: "/", at: 1 }], [{ root: join(made, "nowhere"), at: 1 }]]) assert.equal((await post("/api/projects/keep", { folders })).status, 400);
   } finally {
     rmSync(join(FLOW, "folders.json"), { force: true });
+    await served.close();
+  }
+});
+
+test("a Codex or a Claude Code session is summed up apart, on a copy that is not kept and has nothing to act with; the summary goes like a piece, and its line says it was one; a Gemini session is not summed up", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  const ended = async (session: string) => {
+    for (let tries = 0; tries < 40; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (!(await (await fetch(at + "/api/turn/active?session=" + session)).json()).turn) return read();
+    }
+    throw new Error("the turn did not end");
+  };
+  const project = PROJECTS.web.id;
+  try {
+    const before = await read();
+    const records = { codex: readFileSync(rolloutPath(SESSIONS.map.id)), claude: readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)) };
+    // Codex: an ephemeral fork in a read-only sandbox that asks nobody, with no hooks, apps, MCP servers or plugins
+    const codex = await post("/api/summary", { project, session: SESSIONS.map.id });
+    assert.equal(codex.status, 200, JSON.stringify(codex.body));
+    assert.match(codex.body.summary.text, /^1\. 목표: /);
+    assert.match(codex.body.summary.text, /\(기록 남기지 않음 · 샌드박스 read-only\/readOnly · 승인 never\/never · 훅 꺼짐 · 앱 꺼짐 · MCP 서버 1개 꺼짐 · 플러그인 1개 꺼짐\)$/);
+    // Claude Code: a fork that is not saved, with no tools, MCP servers, plugins, commands or hooks, in plan mode, asking nobody
+    const claude = await post("/api/summary", { project, session: SESSIONS.form.id });
+    assert.equal(claude.status, 200, JSON.stringify(claude.body));
+    assert.match(claude.body.summary.text, /\(기록 남기지 않음 · 도구 없음 · 모드 plan · 물음 none · MCP 없음 · 플러그인 6개 꺼짐 · 명령 없음 · 훅 꺼짐\)$/);
+    // neither session was touched, and no session was added
+    assert.deepEqual(readFileSync(rolloutPath(SESSIONS.map.id)), records.codex);
+    assert.deepEqual(readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)), records.claude);
+    let { snapshot, bodies } = await read();
+    assert.deepEqual(snapshot.sessions.map((one) => one.id).sort(), before.snapshot.sessions.map((one) => one.id).sort());
+    // it is of the talk up to its last item
+    const last = (session: string) => [...bodies.values()].filter((one) => one.sessionId === session).sort((one, other) => one.at - other.at).at(-1)!.id;
+    assert.equal(codex.body.summary.itemId, last(SESSIONS.map.id));
+    const piece = (made: Record<string, any>) => ({ sessionId: made.summary.sessionId, itemId: made.summary.itemId, start: 0, end: 0, summary: made.summary.id });
+    // a summary that is not kept here goes nowhere
+    assert.equal((await post("/api/send", { project, session: SESSIONS.message.id, text: "이어서 해줘", pieces: [{ ...piece(codex.body), summary: "smnotkept" }] })).status, 400);
+    // sent with a message, it goes as a piece of the kind 요약 and is a line from the item it is of
+    const sent = await post("/api/send", { project, session: SESSIONS.message.id, text: "이 요약을 보고 이어서 해줘", pieces: [piece(codex.body)] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    ({ snapshot, bodies } = await ended(SESSIONS.message.id));
+    const asked = [...bodies.values()].filter((one) => one.sessionId === SESSIONS.message.id && one.kind === "prompt").at(-1)!;
+    assert.match(asked.text, /kind="요약">\n1\. 목표: /);
+    const line = snapshot.links.find((link) => link.kind === "transfer" && link.from.sessionId === SESSIONS.map.id && link.to.sessionId === SESSIONS.message.id);
+    assert.deepEqual([line?.summary, line?.from.itemId, line?.from.start, line?.excerpt?.startsWith("1. 목표: ")], [true, codex.body.summary.itemId, undefined, true]);
+    // set to wait for a Gemini app session, it goes through the hook with what is typed there, and is a line of a summary too
+    const queued = await post("/api/queue", { project, session: GEMINI_APP_SESSION.id, pieces: [piece(claude.body)] });
+    assert.equal(queued.status, 200, JSON.stringify(queued.body));
+    assert.match(say("gemini-app", "요약을 보고 이어서 해줘"), /조각 1개/);
+    ({ snapshot } = await read());
+    assert.equal(snapshot.links.find((link) => link.kind === "transfer" && link.from.sessionId === SESSIONS.form.id && link.to.sessionId === GEMINI_APP_SESSION.id)?.summary, true);
+    // a Gemini CLI, Gemini app or agy CLI session is not summed up here
+    for (const session of [GEMINI_SESSION.id, GEMINI_APP_SESSION.id, AGY_SESSION.id]) assert.equal((await post("/api/summary", { project, session })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
+test("a picture an answer names in its project's folder is served from there, and nothing else is", { skip }, async () => {
+  useDemoHomes();
+  const root = PROJECTS.api.root;
+  const dot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); // a picture of one dot
+  mkdirSync(join(root, "plots"), { recursive: true });
+  writeFileSync(join(root, "plots", "dot.png"), dot);
+  writeFileSync(join(root, "plots", "notes.txt"), "no picture\n");
+  symlinkSync(join(root, "plots", "notes.txt"), join(root, "plots", "notes.png")); // a link named like a picture, to a file in the project
+  writeFileSync(join(home, "outside.png"), dot);
+  symlinkSync(join(home, "outside.png"), join(root, "plots", "outside.png")); // a link out of the project
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const picture = (path: string) => fetch(at + "/api/local-picture?project=" + encodeURIComponent(PROJECTS.api.id) + "&path=" + encodeURIComponent(path));
+  try {
+    const got = await picture("plots/dot.png");
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), dot);
+    assert.equal((await picture(join(root, "plots", "dot.png"))).status, 200); // named by its whole path
+    for (const path of ["plots/notes.txt", "plots/notes.png", "plots/outside.png", join(home, "outside.png"), "../../outside.png", "plots/missing.png"]) {
+      assert.equal((await picture(path)).status, 404, path);
+    }
+  } finally {
     await served.close();
   }
 });

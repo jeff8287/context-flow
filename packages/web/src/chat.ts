@@ -10,32 +10,37 @@
 // sent goes to a fork of that session as it stood before the request.
 import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
+import { starts, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
+import { INLINE } from "./inline.ts";
 import { rowAt, topOf } from "./playhead.ts";
-import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
+import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
 type Said = Item & { more?: number };
 const TICK = String.fromCharCode(96);
 const FENCE = TICK + TICK + TICK;
 const LAST = 120; // how many items are laid out at first; the rest wait behind a button
 const STEP = { command: "명령", change: "변경", tool: "도구" } as const;
-let have = { id: "", count: -1 };
+let have: { id: string; count: number; updatedAt?: number } = { id: "", count: -1 };
 /** The turn this screen is following: one it sent, or one it found under way when the talk was opened. */
 let live: { session: string; turn: string; source: EventSource } | null = null;
 /** Why the last turn sent from here did not finish, kept on show until the next one is sent. */
 let trouble = { id: "", text: "" };
 /** What was last sent from here, so that it can be put back in the box if the session did not take it. */
 let sent = { session: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
-/** The request that is being said again in the open talk. draft, attached, picked: what was in the box, and the
+/** The fork being composed in the open talk. draft, attached, picked: what was in the box, and the
  *  pieces and files that were with it before, put back if it is given up. lost: what went with the request and
  *  could not be had again (a file that is gone). */
-let redo: { session: string; item: string; draft: string; attached: string[]; picked: { file: File; url: string | null }[]; lost: string[] } | null = null;
+let redo: { session: string; item: string; after?: { end: boolean; title: string }; draft: string; attached: string[]; picked: { file: File; url: string | null }[]; lost: string[] } | null = null;
 /** The session a fork of which is being begun: until it is, nothing more is sent from its talk. */
 let forking = "";
 /** Each item now on the page, by its id: a piece is cut from its text. */
 const texts = new Map<string, Said>();
+let endAnswer: Said | undefined;
 /** A stretch of the open talk that was said and then taken back, and the request it is shown before. */
 interface Left { before: string | null; items: Said[] }
 /** Those of the talk that is open, and the ids of what is in them. */
@@ -113,26 +118,90 @@ function run(text: string, at: number, stands?: number): HTMLSpanElement {
   if (stands !== undefined) made.dataset.n = String(stands);
   return made;
 }
-const INLINE = new RegExp("(" + TICK + "[^" + TICK + "\\n]+" + TICK + ")|(\\*\\*[^*\\n]+\\*\\*)|(!\\[[^\\]]*\\]\\([^)]*\\))|(\\[[^\\]]+\\]\\([^)]+\\))", "g");
-function inline(parent: HTMLElement, text: string, base: number) {
+function math(parent: HTMLElement, source: string, at: number, length: number, display = false) {
+  const wrapper = h(display ? "div" : "span", display ? "math-display" : "math-inline");
+  wrapper.dataset.o = String(at);
+  wrapper.dataset.n = String(length);
+  const rendered = h("span", "math-render");
+  katex.render(source, rendered, { displayMode: display, throwOnError: false, trust: false, strict: "ignore" });
+  wrapper.append(rendered);
+  parent.append(wrapper);
+}
+function localPicture(path: string): string | null {
+  const project = state.snap?.project.id;
+  if (!project || state.bundle) return null;
+  let target = path.trim();
+  if (/^file:/i.test(target)) {
+    try { target = decodeURIComponent(new URL(target).pathname); } catch { return null; }
+  } else {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("//")) return null;
+    try { target = decodeURIComponent(target); } catch { /* a literal percent is still a possible path character */ }
+  }
+  return "/api/local-picture?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(target);
+}
+function inline(parent: HTMLElement, text: string, base: number, markdown = true) {
   let last = 0;
   for (const found of text.matchAll(INLINE)) {
     const at = found.index ?? 0;
     const whole = found[0];
     if (at > last) parent.append(run(text.slice(last, at), base + last));
     if (found[1]) {
-      const code = h("code");
-      code.append(run(whole.slice(1, -1), base + at + 1));
-      parent.append(code);
+      if (markdown) {
+        const code = h("code");
+        code.append(run(whole.slice(1, -1), base + at + 1));
+        parent.append(code);
+      } else parent.append(run(whole, base + at));
     } else if (found[2]) {
-      const bold = h("b");
-      bold.append(run(whole.slice(2, -2), base + at + 2));
-      parent.append(bold);
-    } else if (found[3]) parent.append(run("[그림: " + whole.slice(2, whole.indexOf("]")) + "]", base + at, whole.length));
-    else parent.append(run(whole.slice(1, whole.indexOf("](")), base + at + 1));
+      math(parent, whole.slice(2, -2), base + at, whole.length, true);
+    } else if (found[3]) math(parent, whole.slice(1, -1), base + at, whole.length);
+    else if (found[4]) math(parent, whole.slice(2, -2), base + at, whole.length);
+    else if (found[5]) {
+      if (markdown) {
+        const bold = h("b");
+        bold.append(run(whole.slice(2, -2), base + at + 2));
+        parent.append(bold);
+      } else parent.append(run(whole, base + at));
+    } else if (found[6]) {
+      const label = whole.slice(2, whole.indexOf("]")) || "그림";
+      if (markdown) {
+        const inside = whole.slice(whole.indexOf("](") + 2, -1).trim();
+        const target = inside.startsWith("<") ? inside.match(/^<([^>]+)>/)?.[1] ?? "" : inside.split(/\s+/, 1)[0];
+        const src = localPicture(target);
+        if (src) {
+          const wrap = h("span", "record-image");
+          wrap.dataset.o = String(base + at);
+          wrap.dataset.n = String(whole.length);
+          const image = h("img", "", "");
+          image.loading = "lazy";
+          image.alt = label;
+          image.title = "누르면 크게 봅니다";
+          image.src = src;
+          image.onclick = () => showPicture(src);
+          image.onerror = () => wrap.replaceWith(run("[그림: " + label + "]", base + at, whole.length));
+          wrap.append(image);
+          parent.append(wrap);
+        } else parent.append(run("[그림: " + label + "]", base + at, whole.length));
+      } else parent.append(run(whole, base + at));
+    } else if (markdown) parent.append(run(whole.slice(1, whole.indexOf("](")), base + at + 1));
+    else parent.append(run(whole, base + at));
     last = at + whole.length;
   }
   if (last < text.length) parent.append(run(text.slice(last), base + last));
+}
+/** Render math in a user request while keeping its Markdown and code exactly as typed. */
+function plainMath(parent: HTMLElement, text: string, base = 0) {
+  parent.textContent = "";
+  let at = 0;
+  const pieces = text.split(FENCE);
+  pieces.forEach((piece, index) => {
+    if (index > 0) {
+      parent.append(run(FENCE, base + at));
+      at += FENCE.length;
+    }
+    if (index % 2) parent.append(run(piece, base + at));
+    else inline(parent, piece, base + at, false);
+    at += piece.length;
+  });
 }
 /** The cells of a row of a table, each with where in the line it starts. A bar inside code, or after a backslash, is no cell's edge. */
 function cells(line: string): { text: string; at: number }[] {
@@ -169,7 +238,41 @@ function rich(parent: HTMLElement, text: string) {
       let lineAt = at;
       const lines = piece.split("\n");
       let table: { body: HTMLTableSectionElement; sides: string[] } | null = null;
-      lines.forEach((line, n) => {
+      for (let n = 0; n < lines.length; n += 1) {
+        const line = lines[n];
+        // A display equation may span lines; keep its complete source range attached for picking and tracing.
+        const open = /^(\s*)(\$\$|\\\[)/.exec(line);
+        if (open) {
+          const close = open[2] === "$$" ? "$$" : "\\]";
+          const start = open[1].length;
+          const tail = line.slice(open[0].length);
+          let endLine = n;
+          let endAt = tail.indexOf(close);
+          let source = endAt >= 0 ? tail.slice(0, endAt) : tail;
+          if (endAt < 0) {
+            for (let next = n + 1; next < lines.length; next += 1) {
+              const closing = lines[next].indexOf(close);
+              if (closing >= 0) {
+                source += "\n" + lines.slice(n + 1, next).join("\n") + (next > n + 1 ? "\n" : "") + lines[next].slice(0, closing);
+                endLine = next;
+                endAt = closing;
+                break;
+              }
+            }
+          }
+          if (endAt >= 0) {
+            table = null;
+            const closeLineOffset = endLine === n ? open[0].length + endAt : endAt;
+            const closeOffset = lines.slice(n, endLine).reduce((sum, row) => sum + row.length + 1, 0) + closeLineOffset;
+            const blockLength = closeOffset - start + close.length;
+            math(parent, source, lineAt + start, blockLength, true);
+            const consumed = lines.slice(n, endLine + 1).reduce((sum, row) => sum + row.length, 0) + endLine - n;
+            if (endLine < lines.length - 1) parent.append(run("\n", lineAt + consumed));
+            lineAt += consumed + (endLine < lines.length - 1 ? 1 : 0);
+            n = endLine;
+            continue;
+          }
+        }
         // a table: a row with bars, then a ruled line, then rows as long as they have bars. Each cell keeps the place of its letters.
         if (!table && line.includes("|") && ruled(lines[n + 1])) {
           const wrap = h("div", "table-wrap");
@@ -186,7 +289,7 @@ function rich(parent: HTMLElement, text: string) {
           wrap.append(made);
           parent.append(wrap);
           lineAt += line.length + 1;
-          return;
+          continue;
         }
         if (table && line.includes("|") && line.trim()) {
           if (!ruled(line) || table.body.rows.length) {
@@ -198,7 +301,7 @@ function rich(parent: HTMLElement, text: string) {
             });
           }
           lineAt += line.length + 1;
-          return;
+          continue;
         }
         table = null;
         const heading = /^#{1,4} +/.exec(line);
@@ -212,18 +315,35 @@ function rich(parent: HTMLElement, text: string) {
         inline(target, line.slice(skip), lineAt + skip);
         if (n < lines.length - 1) parent.append(run("\n", lineAt + line.length));
         lineAt += line.length + 1;
-      });
+      }
     }
     at += piece.length + FENCE.length;
   });
 }
 
 /** The other way: the place on the page of a letter of the item's text. */
+function edgeText(node: Node | null, end: boolean): Text | null {
+  if (!node) return null;
+  if (node.nodeType === Node.TEXT_NODE) return (node as Text).length ? node as Text : null;
+  const children = [...node.childNodes];
+  if (end) children.reverse();
+  for (const child of children) {
+    const found = edgeText(child, end);
+    if (found) return found;
+  }
+  return null;
+}
 function pagePlace(holder: HTMLElement, at: number, end: boolean): [Node, number] | null {
   let found: [Node, number] | null = null;
   for (const one of holder.querySelectorAll<HTMLElement>("[data-o]")) {
     const from = Number(one.dataset.o);
-    const text = one.firstChild;
+    const image = one.classList.contains("record-image") ? one.querySelector("img") : null;
+    if (image?.parentNode) {
+      const index = [...image.parentNode.childNodes].indexOf(image);
+      const long = Number(one.dataset.n);
+      if (end ? at > from && at <= from + long : at >= from && at < from + long) return [image.parentNode, index + (end ? 1 : 0)];
+    }
+    const text = one.dataset.n ? edgeText(one.querySelector(".katex-html") ?? one, end) : one.firstChild;
     if (!text) continue;
     const long = one.dataset.n ? Number(one.dataset.n) : (text as Text).length;
     if (end ? at > from && at <= from + long : at >= from && at < from + long) return [text, one.dataset.n ? (end ? (text as Text).length : 0) : at - from];
@@ -260,6 +380,8 @@ function rawOffset(container: Node, offset: number, end: boolean): number | null
   if (container.nodeType !== Node.TEXT_NODE) {
     // the place is between elements: take the run of letters next to it
     node = (end ? container.childNodes[offset - 1] : container.childNodes[offset]) ?? null;
+    const image = node instanceof Element ? node.closest<HTMLElement>(".record-image") : null;
+    if (image) return Number(image.dataset.o) + (end ? Number(image.dataset.n) : 0);
     while (node && node.nodeType !== Node.TEXT_NODE) node = end ? node.lastChild : node.firstChild;
     inside = node && end ? (node as Text).length : 0;
   }
@@ -301,9 +423,9 @@ function drawBasket() {
     const on = state.attached.has(piece.id);
     const chip = h("span", "piece" + (on ? " on" : ""));
     chip.style.setProperty("--c", colorOf(piece.sessionId));
-    const body = h("button", "piece-body", flat(piece.text, 20));
+    const body = h("button", "piece-body", (piece.summary ? "요약 · " : "") + flat(piece.text, 20));
     body.type = "button";
-    body.title = "‘" + whose(piece) + "’의 " + KIND[piece.kind] + "에서" + (piece.left ? " (고치거나 되감기 전의 말)" : "") + (afar(piece) && piece.where?.projectName ? " (프로젝트 " + piece.where.projectName + ")" : "") + "\n" + piece.text.slice(0, 400) + "\n\n" + (on ? "누르면 이 말에서 뗍니다 · 끌면 붙인 조각이 모두 함께 갑니다" : "누르면 이 말에 붙여 보냅니다 · 끌어서 다른 세션에 놓을 수 있습니다");
+    body.title = "‘" + whose(piece) + "’" + (piece.summary ? " 대화의 요약" : "의 " + KIND[piece.kind] + "에서") + (piece.left ? " (고치거나 되감기 전의 말)" : "") + (afar(piece) && piece.where?.projectName ? " (프로젝트 " + piece.where.projectName + ")" : "") + "\n" + piece.text.slice(0, 400) + "\n\n" + (on ? "누르면 이 말에서 뗍니다 · 끌면 붙인 조각이 모두 함께 갑니다" : "누르면 이 말에 붙여 보냅니다 · 끌어서 다른 세션에 놓을 수 있습니다");
     carries(body, () => together(piece));
     body.onclick = () => {
       if (on) state.attached.delete(piece.id);
@@ -330,7 +452,7 @@ function unhold(id: string) {
 }
 
 /** A kept piece as the server is told of it: where it is, and in which project when that is not the one on the screen. */
-const wire = (piece: Held) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
+const wire = (piece: Held) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(piece.summary ? { summary: piece.summary } : {}), ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
 
 /** What is carried when a kept piece is dragged: a piece that is attached takes the other attached pieces along. */
 const together = (piece: Spec & { id: string }): Spec[] => (state.attached.has(piece.id) && state.attached.size > 1 ? state.basket.filter((one) => state.attached.has(one.id)) : [piece]);
@@ -344,7 +466,7 @@ function specOf(itemId: string, start: number, end: number): Spec | null {
 
 /** Put a piece in the basket, once; the id it is kept under. */
 function keep(spec: Spec): string {
-  let held = state.basket.find((one) => one.itemId === spec.itemId && one.start === spec.start && one.end === spec.end);
+  let held = state.basket.find((one) => one.itemId === spec.itemId && one.start === spec.start && one.end === spec.end && one.summary === spec.summary);
   if (!held) {
     held = { ...spec, id: Math.random().toString(36).slice(2, 10), at: Date.now() };
     state.basket.push(held);
@@ -377,7 +499,11 @@ onLanding((drop, specs) => {
 /** Keep a stretch of an item's text in the basket. */
 function hold(itemId: string, start: number, end: number) {
   const spec = specOf(itemId, start, end);
-  if (!spec) return;
+  if (spec) put(spec);
+}
+
+/** Keep a piece in the basket, and show where it went. */
+function put(spec: Spec) {
   keep(spec);
   keepBasket();
   drawBasket();
@@ -387,6 +513,39 @@ function hold(itemId: string, start: number, end: number) {
   tab?.classList.remove("bump");
   void tab?.offsetWidth; // so that the mark plays again
   tab?.classList.add("bump");
+}
+
+/** The sessions whose agent is writing a summary now, asked from this page. */
+const summarizing = new Set<string>();
+
+/** The button that has a Codex or Claude Code session's agent write a summary of its talk so far, kept in the basket as
+ *  a piece to be handed on. The server asks it on a copy of the session that is not kept, with nothing to change
+ *  anything with. */
+function summaryButton(session: Session): HTMLElement {
+  const button = h("button", "chip-btn sum-act", summarizing.has(session.id) ? "요약하는 중…" : "요약 담기");
+  button.type = "button";
+  button.disabled = summarizing.has(session.id);
+  button.title = "이 세션의 사본에서 에이전트에게 지금까지의 요약을 받아 바구니에 담습니다. 사본은 남지 않고, 에이전트는 파일을 고치거나 명령으로 무엇을 바꿀 수 없습니다";
+  button.onclick = async () => {
+    summarizing.add(session.id);
+    button.disabled = true;
+    button.textContent = "요약하는 중…";
+    try {
+      const { summary } = await post<{ summary: { id: string; itemId: string; text: string; kind: Held["kind"] } }>("/api/summary", { project: state.snap!.project.id, session: session.id });
+      put({ sessionId: session.id, itemId: summary.itemId, start: 0, end: 0, text: summary.text, kind: summary.kind, where: placeOf(session.id), summary: summary.id });
+    } catch (error) {
+      if (state.open === session.id) part("talk")?.append(h("div", "turn-error", "요약하지 못했습니다: " + (error as Error).message));
+    } finally {
+      summarizing.delete(session.id);
+      // the head may have been drawn again meanwhile: its button is the one to set right
+      const now = pane().querySelector<HTMLButtonElement>(".sum-act");
+      if (now && state.open === session.id) {
+        now.disabled = false;
+        now.textContent = "요약 담기";
+      }
+    }
+  };
+  return button;
 }
 
 /** The button that follows the selection: shown only over text a piece can be cut from. */
@@ -556,8 +715,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   const text = h("div", "text");
   const put = (body: string) => {
     if (who === "agent") return rich(text, body);
-    text.textContent = "";
-    if (typedPart(body)) text.append(run(typedPart(body), 0));
+    plainMath(text, typedPart(body));
   };
   put(item.text);
   made.append(text);
@@ -565,7 +723,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && top(session) && !state.bundle) {
+  if (who === "user" && session && starts(session.client) && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -604,9 +762,15 @@ function work(items: Said[]): HTMLDetailsElement {
   const box = h("details", "work");
   box.dataset.items = items.map((item) => item.id).join(" ");
   const answers = items.filter((item) => item.kind === "answer").length;
-  const files = [...new Set(items.filter((item) => item.kind === "change").map((item) => (item.path ?? "").split("/").pop()!))].filter(Boolean);
+  // a file the record says was made is named apart from one that was changed (only Gemini CLI's record says so)
+  const changes = items.filter((item) => item.kind === "change");
+  const fileName = (item: Said) => (item.path ?? "").split("/").pop()!;
+  const made = [...new Set(changes.filter((item) => item.operation === "create").map(fileName))].filter(Boolean);
+  const changed = [...new Set(changes.map(fileName))].filter((name) => name && !made.includes(name));
+  const listed = (names: string[]) => names.slice(0, 3).join(", ") + (names.length > 3 ? " 외 " + (names.length - 3) : "");
   const parts: string[] = [];
-  if (files.length) parts.push("고친 파일 " + files.slice(0, 3).join(", ") + (files.length > 3 ? " 외 " + (files.length - 3) : ""));
+  if (made.length) parts.push("만든 파일 " + listed(made));
+  if (changed.length) parts.push("고친 파일 " + listed(changed));
   if (answers) parts.push("중간 말 " + answers);
   const summary = h("summary", "");
   summary.append(h("b", "", "작업 과정"), parts.join(" · "));
@@ -617,7 +781,10 @@ function work(items: Said[]): HTMLDetailsElement {
     for (const item of items) {
       const row = h("div", "work-item " + item.kind);
       row.dataset.item = item.id;
-      if (item.kind === "change") row.append(h("div", "work-path", item.path ?? ""));
+      if (item.kind === "change") {
+        const operation = item.operation === "create" ? "생성 · " : item.operation === "edit" ? "수정 · " : "";
+        row.append(h("div", "work-path", operation + (item.path ?? "")));
+      }
       const body = h("div", "");
       body.append(run(item.text, 0));
       if (item.more) body.append("\n… (" + item.more.toLocaleString() + "자 더 있음)");
@@ -638,8 +805,7 @@ function was(item: Said): HTMLElement {
   const put = (body: string) => {
     text.textContent = "";
     if (who === "agent") rich(text, body);
-    else if (typedPart(body)) text.append(run(typedPart(body), 0));
-    else text.append("(조각만 보냄)");
+    else plainMath(text, typedPart(body) || "(조각만 보냄)");
   };
   put(item.text);
   made.append(text);
@@ -707,6 +873,9 @@ function goneFold(session: Session, stretch: Left): HTMLDetailsElement {
 function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span, atTop = false) {
   body.textContent = "";
   texts.clear();
+  const lastPrompt = items.findLast((item) => item.kind === "prompt");
+  const lastAnswer = items.findLast((item) => item.kind === "answer" && item.final);
+  endAnswer = lastAnswer?.turnId === lastPrompt?.turnId ? lastAnswer : undefined;
   for (const item of items) texts.set(item.id, item);
   leftIds.clear();
   for (const one of left) for (const item of one.items) { texts.set(item.id, item); leftIds.add(item.id); }
@@ -715,7 +884,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   if (focus && items.findIndex((item) => item.id === focus) < from) from = 0;
   if (from > 0) {
     const more = h("button", "more", "앞선 대화 더 보기");
-    more.onclick = () => fill(body, session, items, true);
+    more.onclick = () => { fill(body, session, items, true); tune(); };
     body.append(more);
   }
   // A fork's talk is what was said in the fork: what it was given when it was made is the other session's.
@@ -760,6 +929,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     } else if (item.kind === "answer" && item.final) {
       flush();
       const made = bubble(item, "agent");
+      if (starts(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
       body.append(made);
       if (asked) answered = { asked, at: made };
     } else pending.push(item);
@@ -767,7 +937,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && starts(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
@@ -847,9 +1017,10 @@ function dropPicked() {
   picked = [];
 }
 
-/** Take files to go with the next message: chosen, pasted, or dropped on the pane. */
+/** Take files to go with the next message: chosen, pasted, or dropped on the pane. A session spoken to only where it
+ *  was opened has no box to write in, and takes none: files do not go with what waits. */
 function takeFiles(files: Iterable<File>) {
-  if (!pane().querySelector(".composer") || pane().classList.contains("no-send")) return;
+  if (!pane().querySelector(".composer textarea") || pane().classList.contains("no-send")) return;
   let said = "";
   for (const file of files) {
     if (picked.length >= MOST) { said = "한 번에 " + MOST + "개까지 붙일 수 있습니다"; break; }
@@ -991,7 +1162,7 @@ function attachParts(box: HTMLTextAreaElement): { clip: HTMLButtonElement; files
 /** Files of the system dropped on the pane go with the next message. (Pieces are carried another way: drag.ts.) */
 function watchDrops() {
   const box = pane();
-  const files = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files")) && Boolean(box.querySelector(".composer")) && !box.classList.contains("no-send");
+  const files = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files")) && Boolean(box.querySelector(".composer textarea")) && !box.classList.contains("no-send");
   box.addEventListener("dragover", (event) => {
     if (!files(event)) return;
     event.preventDefault();
@@ -1054,30 +1225,94 @@ function askModels(client: Client, done: () => void) {
 
 function tune() {
   if (state.fresh) return tuneNew();
-  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  const go = pane().querySelector<HTMLButtonElement>(".composer .go");
   const session = state.open ? state.sessions.get(state.open) : undefined;
-  if (!box || !go || !session) return;
+  if (!session) return;
   // A request said again goes to a fork, so it can be sent whatever the session itself is at.
   const again = redo?.session === session.id;
+  const later = pane().querySelector<HTMLButtonElement>(".composer .later");
+  if (later) later.hidden = !state.attached.size || again; // setting pieces to wait starts no turn: it can be done whatever the session is at
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  const go = pane().querySelector<HTMLButtonElement>(".composer .go");
+  if (!box || !go) return; // a session spoken to only where it was opened has no box: what is attached can only wait for it
+  const after = again && redo?.after;
   const held = forking === session.id;
   const busy = !again && live?.session === session.id;
   const elsewhere = !again && !busy && session.activity === "running";
+  const chosen = after && redo ? texts.get(redo.item) : undefined;
+  const blocked = after && !held
+    ? chosen ? forkBlocked(session, chosen) : "고른 답을 현재 대화에서 찾지 못했습니다"
+    : "";
   box.disabled = elsewhere || held;
-  box.placeholder = again ? "고친 요청을 적어 주세요" : elsewhere ? (state.attached.size ? "붙인 조각을 다음 말에 실을 수 있습니다" : "다른 곳에서 작업 중인 세션입니다. 끝나면 여기서 이어 쓸 수 있습니다") : busy ? "답하는 중입니다" : CLIENT[session.client] + " 세션에 이어서 쓰기";
+  const title = pane().querySelector<HTMLInputElement>(".composer .fork-title input");
+  if (title) title.disabled = held;
+  const cancel = pane().querySelector<HTMLButtonElement>(".composer .redo-bar button");
+  if (cancel) cancel.disabled = held;
+  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : elsewhere ? (state.attached.size ? "붙인 조각을 다음 말에 실을 수 있습니다" : "다른 곳에서 작업 중인 세션입니다. 끝나면 여기서 이어 쓸 수 있습니다") : busy ? "답하는 중입니다" : CLIENT[session.client] + " 세션에 이어서 쓰기";
   go.innerHTML = busy ? ICON.stop : ICON.send;
-  go.title = again ? "갈라서 새 세션으로 보내기" : busy ? "멈추기" : "보내기";
+  go.title = after ? "새 세션으로 포크해서 보내기" : again ? "갈라서 새 세션으로 보내기" : busy ? "멈추기" : "보내기";
   go.classList.toggle("stop", busy);
   // pieces can go by themselves; pictures and files go with words that say what is wanted of them
-  go.disabled = held || (again ? !box.value.trim() : !busy && (elsewhere || !(box.value.trim() || (state.attached.size && !picked.length))));
+  go.disabled = held || Boolean(blocked) || (again ? !box.value.trim() : !busy && (elsewhere || !(box.value.trim() || (state.attached.size && !picked.length))));
   if (!elsewhere && !busy && !again && picked.length && !box.value.trim()) box.placeholder = "붙인 것과 함께 보낼 말을 적어 주세요";
   const clip = pane().querySelector<HTMLButtonElement>(".composer .clip");
   if (clip) clip.disabled = elsewhere || busy || held;
-  const later = pane().querySelector<HTMLButtonElement>(".composer .later");
-  if (later) later.hidden = !state.attached.size || again; // setting pieces to wait starts no turn: it can be done whatever the session is at
+  for (const button of pane().querySelectorAll<HTMLButtonElement>(".fork-after, .fork-end")) {
+    const item = button.dataset.answer ? texts.get(button.dataset.answer) : endAnswer;
+    const why = forkBlocked(session, item);
+    button.setAttribute("aria-disabled", String(Boolean(why)));
+    if (why) button.setAttribute("aria-description", why);
+    else button.removeAttribute("aria-description");
+    button.title = why || (button.dataset.answer ? "이 답까지의 대화로 새 세션을 포크합니다" : "이 세션을 새 세션으로 포크합니다");
+  }
+  const why = pane().querySelector<HTMLElement>(".composer .fork-blocked");
+  if (why) why.textContent = blocked;
 }
 
 // ---------- saying a request again ----------
+
+function forkBlocked(session: Session, item: Said | undefined): string {
+  if (!top(session)) return "다른 세션에 딸린 대화는 포크할 수 없습니다";
+  if (session.activity === "running" || live?.session === session.id) return "작업 중인 세션입니다. 끝난 뒤에 포크하세요";
+  if (forking) return "세션 포크 중입니다";
+  if (!item) return "세션 끝에 턴을 끝낸 답이 있어야 포크할 수 있습니다";
+  if (leftIds.has(item.id)) return "현재 대화에 남아 있는 답에서만 포크할 수 있습니다";
+  if (!item.turnId) return "이 기록에는 포크할 턴이 표시되어 있지 않습니다";
+  return "";
+}
+
+function forkButton(session: Session, item?: Said): HTMLButtonElement {
+  const button = h("button", item ? "fork-after" : "fork-end", item ? "여기서 포크하기" : "세션 포크");
+  button.type = "button";
+  if (item) button.dataset.answer = item.id;
+  button.onclick = () => {
+    const current = state.sessions.get(session.id);
+    const answer = item ?? endAnswer;
+    if (!current || state.open !== session.id || !answer || forkBlocked(current, answer)) return;
+    beginAnswerFork(answer, !item);
+  };
+  return button;
+}
+
+function beginAnswerFork(item: Said, end: boolean) {
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (!box) return;
+  if (redo?.after && redo.session === item.sessionId) {
+    redo.item = item.id;
+    redo.after.end = end;
+  } else {
+    if (redo) endRedo();
+    redo = { session: item.sessionId, item: item.id, after: { end, title: "" }, draft: box.value, attached: [...state.attached], picked, lost: [] };
+    box.value = "";
+    picked = [];
+    state.attached.clear();
+    drawPicked();
+    drawBasket();
+  }
+  drawRedo();
+  markRedo();
+  box.dispatchEvent(new Event("input"));
+  box.focus();
+}
 
 /** The pieces that came with a request, as pieces that can be attached again: where each was cut from is known from
  *  the line it left on the map (or, for one from another project, from the list of those). */
@@ -1112,7 +1347,16 @@ function drawRedo() {
   if (!on) return;
   bar.textContent = "";
   const says = h("div", "");
-  says.append(h("b", "", "고쳐 보내기"), nothingBefore(on.item)
+  if (on.after) {
+    const title = h("label", "fork-title", "세션 이름");
+    const input = h("input", "");
+    input.placeholder = "선택 사항";
+    input.maxLength = 80;
+    input.value = on.after.title;
+    input.oninput = () => { if (on.after) on.after.title = input.value; };
+    title.append(input);
+    says.append(h("b", "", "세션 포크"), on.after.end ? "지금까지의 대화를 물려받습니다." : "고른 답까지의 대화를 물려받습니다.", title, h("span", "redo-lost fork-blocked"));
+  } else says.append(h("b", "", "고쳐 보내기"), nothingBefore(on.item)
     ? "첫 요청이어서 물려받을 대화가 없습니다. 같은 폴더와 모델의 새 세션으로 시작합니다."
     : "이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다. 이 세션은 그대로 남습니다.");
   if (on.lost.length) says.append(h("span", "redo-lost", "함께 보냈던 것 가운데 다시 꺼내지 못한 것: " + on.lost.join(", ") + ". 필요하면 다시 붙여 주세요."));
@@ -1128,7 +1372,7 @@ function markRedo() {
   if (!body) return;
   body.querySelectorAll(".redoing, .after-redo").forEach((node) => node.classList.remove("redoing", "after-redo"));
   if (!redo || redo.session !== state.open) return;
-  const target = body.querySelector<HTMLElement>(':scope > .msg.user[data-item="' + CSS.escape(redo.item) + '"]');
+  const target = body.querySelector<HTMLElement>(':scope > .msg.' + (redo.after ? 'agent' : 'user') + '[data-item="' + CSS.escape(redo.item) + '"]');
   if (!target) return;
   target.classList.add("redoing");
   for (let node = target.nextElementSibling; node; node = node.nextElementSibling) if (!node.classList.contains("turn-live")) node.classList.add("after-redo");
@@ -1185,7 +1429,8 @@ async function beginRedo(item: Said, same = false) {
   const pieces = await cameWith(whole);
   const { files, lost } = await wentWith(whole);
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  if (!box || state.open !== session.id) return; // the pane has gone elsewhere meanwhile
+  if (!box || state.open !== session.id || forking) return; // the pane has gone elsewhere meanwhile
+  if (redo?.after) endRedo();
   // what was in the box and with it is kept to be put back; another request taken up meanwhile changes only what is said again
   const before = redo?.session === session.id ? redo : null;
   if (before) dropPicked();
@@ -1207,7 +1452,7 @@ async function beginRedo(item: Said, same = false) {
 /** Give up saying a request again: the box is as it was. */
 function endRedo() {
   const was = redo;
-  if (!was) return;
+  if (!was || forking === was.session) return;
   redo = null;
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   if (box && state.open === was.session) {
@@ -1234,12 +1479,14 @@ export async function seen(id: string): Promise<boolean> {
   return false;
 }
 
-/** Send the request that is being said again: to a fork of the session, which is then the talk that is open. */
+/** Send the first request to a fork of the session and open that fork. */
 async function submitRedo(id: string) {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const body = part("talk");
   const going = redo;
   if (!box || !body || !going || going.session !== id || forking) return;
+  const session = state.sessions.get(id);
+  if (going.after && (!session || forkBlocked(session, texts.get(going.item)))) return;
   const text = box.value.trim();
   if (!text) return;
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
@@ -1249,11 +1496,13 @@ async function submitRedo(id: string) {
   const mine = h("div", "msg user");
   const shown = sentPictures(taken);
   if (shown) mine.append(shown);
-  mine.append(h("div", "text", text));
+  const words = h("div", "text");
+  plainMath(words, text);
+  mine.append(words);
   const others = taken.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
-  wait.append(h("i", "pulse"), "갈라서 새 세션으로 보내는 중");
+  wait.append(h("i", "pulse"), going.after ? "세션 포크 중…" : "갈라서 새 세션으로 보내는 중");
   sending.append(mine, wait);
   body.append(sending);
   body.scrollTop = body.scrollHeight;
@@ -1261,7 +1510,8 @@ async function submitRedo(id: string) {
   tune();
   try {
     const files = await wireFiles(taken);
-    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, item: going.item, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
+    const boundary = going.after ? { after: going.item, title: going.after.title } : { item: going.item };
+    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
     sent = { session: made.session, text, pieces: [], files: taken, taken: false };
     for (const piece of along) state.on.add(home(piece.sessionId)); // so that the line to the fork is on the map
     if (redo === going) {
@@ -1282,13 +1532,13 @@ async function submitRedo(id: string) {
     if (state.open !== id) return act.render(); // the pane has gone elsewhere meanwhile: the fork is on the map all the same
     if (found) return act.openChat(made.session);
     wait.remove();
-    sending.append(h("div", "turn-error", "세션은 갈라져 나왔지만 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
+    sending.append(h("div", "turn-error", (going.after ? "세션을 포크했지만" : "세션은 갈라져 나왔지만") + " 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
     tune();
   } catch (error) {
     forking = "";
     sending.remove();
     if (state.open === id) {
-      body.append(h("div", "turn-error", "갈라 보내지 못했습니다: " + (error as Error).message));
+      body.append(h("div", "turn-error", (going.after ? "포크하지 못했습니다: " : "갈라 보내지 못했습니다: ") + (error as Error).message));
       body.scrollTop = body.scrollHeight;
     }
     tune();
@@ -1306,8 +1556,8 @@ function drawWaitbar(session: Session) {
   bar.className = "waitbar" + (trouble ? " warn" : "");
   bar.textContent = "";
   const hook = state.snap!.hooks[session.client];
-  bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? "플러그인을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
-  bar.title = trouble || "Codex 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다";
+  bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? HOOK_KIND[session.client] + "을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
+  bar.title = trouble || (talks(session.client) ? "Codex 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다" : saidIn(session) + "에서 이 세션에 말을 치면 함께 갑니다");
   bar.onclick = () => { state.tab = "context"; void drawChat(session.id); };
 }
 
@@ -1357,7 +1607,11 @@ function askCard(turn: string, event: Extract<TurnEvent, { t: "ask" }>): HTMLEle
 function sentBubble(text: string): HTMLElement {
   const mine = h("div", "msg user");
   const typed = typedPart(text);
-  if (typed) mine.append(h("div", "text", typed));
+  if (typed) {
+    const words = h("div", "text");
+    plainMath(words, typed);
+    mine.append(words);
+  }
   mine.append(...fileCards(text), ...sentCards(text));
   return mine;
 }
@@ -1496,7 +1750,11 @@ async function submit(id: string) {
   const mine = h("div", "msg user");
   const shown = sentPictures(going);
   if (shown) mine.append(shown);
-  if (text) mine.append(h("div", "text", text));
+  if (text) {
+    const words = h("div", "text");
+    plainMath(words, text);
+    mine.append(words);
+  }
   const others = going.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
@@ -1564,11 +1822,13 @@ function composer(form: HTMLFormElement, id: string) {
     box.style.height = Math.min(140, box.scrollHeight) + "px";
     tune();
   };
-  box.onkeydown = (event) => {
+  form.onkeydown = (event) => {
     if (event.key === "Escape" && redo?.session === id) {
-      event.stopPropagation(); // Escape gives up saying the request again, and leaves the talk open
-      return endRedo();
+      event.stopPropagation(); // Escape leaves the talk open
+      endRedo();
     }
+  };
+  box.onkeydown = (event) => {
     // Enter sends, Shift+Enter breaks the line; an Enter that only settles a Hangul syllable does neither
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -1578,6 +1838,26 @@ function composer(form: HTMLFormElement, id: string) {
     event.preventDefault();
     void submit(id);
   };
+}
+
+/** Where a session that is not carried on here is spoken to. */
+const saidIn = (session: Session) => (session.client === "gemini" ? "Gemini CLI 터미널" : CLIENT[session.client]);
+
+/** The box of a session spoken to only where it was opened (Gemini CLI, the Gemini app): nothing is sent from here, but
+ *  the attached pieces can be set to wait there for its next prompt. */
+function waitsBox(form: HTMLFormElement, session: Session) {
+  const waitbar = h("button", "waitbar");
+  waitbar.type = "button";
+  waitbar.hidden = true;
+  const later = h("button", "later", "다음 말에 싣기");
+  later.type = "button";
+  later.hidden = true;
+  later.title = "붙인 조각을 걸어 둡니다. " + saidIn(session) + "에서 이 세션에 다음 말을 칠 때 함께 갑니다";
+  later.onclick = () => void setToWait(session.id);
+  const row = h("div", "composer-row");
+  row.append(h("p", "waits-note", "대화는 " + saidIn(session) + "에서 이어서 쓸 수 있습니다. 조각은 걸어 두면 거기서 칠 다음 말과 함께 갑니다."), later);
+  form.append(waitbar, h("div", "basket"), row);
+  form.onsubmit = (event) => event.preventDefault();
 }
 
 /** A turn this tool started in the session may still be under way (the page was reloaded, or the talk was closed): join it. */
@@ -1605,7 +1885,7 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   card.style.setProperty("--c", colorOf(owner(link.from.sessionId)?.id ?? link.from.sessionId));
   const other = owner(facing === "to" ? link.to.sessionId : link.from.sessionId)?.id ?? link.from.sessionId;
   const head = h("div", "ctx-meta");
-  const kind = LINK[link.kind] + (found ? " 흔적" : "");
+  const kind = LINK[link.kind] + (found ? " 흔적" : "") + (link.summary ? " · 요약" : "");
   head.append(h("span", "", facing === "both" ? kind : (facing === "from" ? "← " : "→ ") + kind));
   if (facing !== "both") head.append(h("b", "", name(other)));
   head.append(h("span", "ctx-when", day(link.to.at) + " " + clock(link.to.at)));
@@ -1621,7 +1901,7 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   };
   jump(before ? "갈라진 자리" : "나온 자리", link.from.sessionId, link.from.itemId, fromSpan(link));
   jump("받은 자리", link.to.sessionId, link.to.itemId, toSpan(link));
-  if (ofText(link) && link.from.itemId) {
+  if (ofText(link) && link.from.itemId && !link.summary) { // a summary was written for this, and is no stretch of anything said before
     const trace = h("button", "", "역추적");
     trace.title = "이 글이 처음 나온 곳까지 거슬러 가고, 그 뒤 어디로 퍼졌는지 봅니다";
     trace.onclick = () => follow_(link);
@@ -1642,7 +1922,7 @@ function waitCard(piece: Waiting, facing: "from" | "to" | "both"): HTMLElement {
   const other = facing === "to" ? piece.to.sessionId : piece.from.sessionId;
   const there = state.sessions.has(other) ? undefined : facing === "to" ? piece.to.where : piece.from.where; // the other end, when it is in another project
   const head = h("div", "ctx-meta");
-  head.append(h("span", "", facing === "both" ? "대기" : facing === "from" ? "← 대기" : "→ 대기"));
+  head.append(h("span", "", (facing === "both" ? "대기" : facing === "from" ? "← 대기" : "→ 대기") + (piece.from.summary ? " · 요약" : "")));
   if (facing !== "both") head.append(h("b", "", there ? there.title : name(other)));
   if (there) head.append(h("span", "ctx-far", "프로젝트 " + there.projectName));
   head.append(h("span", "ctx-when", day(piece.at) + " " + clock(piece.at)));
@@ -1685,7 +1965,7 @@ function drawContext(session: Session) {
     card.style.setProperty("--c", colorOf(piece.sessionId));
     const head = h("div", "ctx-meta");
     const far = afar(piece); // from a session of another project: it can be sent from here, and seen there
-    head.append(h("span", "", KIND[piece.kind] + "에서"), h("b", "", whose(piece)));
+    head.append(h("span", "", piece.summary ? "요약" : KIND[piece.kind] + "에서"), h("b", "", whose(piece)));
     if (far) head.append(h("span", "ctx-far", "프로젝트 " + (piece.where?.projectName || "다른 곳")));
     const body = h("div", "ctx-text", piece.text);
     const row = h("div", "ctx-row");
@@ -1698,8 +1978,10 @@ function drawContext(session: Session) {
       tune();
       drawContext(session);
     };
-    const see = h("button", "", "나온 자리");
-    see.onclick = () => (far ? act.openElsewhere(piece.where?.project ?? "", piece.sessionId, piece.itemId, { start: piece.start, end: piece.end }) : act.openChat(piece.sessionId, piece.itemId, { start: piece.start, end: piece.end }));
+    const see = h("button", "", piece.summary ? "요약한 자리" : "나온 자리");
+    // a summary is of the talk up to its item: the item is shown, and no stretch of it marked
+    const span = piece.summary ? undefined : { start: piece.start, end: piece.end };
+    see.onclick = () => (far ? act.openElsewhere(piece.where?.project ?? "", piece.sessionId, piece.itemId, span) : act.openChat(piece.sessionId, piece.itemId, span));
     if (far) see.title = "그 프로젝트를 지도에 함께 올리고 이 조각이 나온 자리를 엽니다";
     const drop = h("button", "", "빼기");
     drop.onclick = () => unhold(piece.id);
@@ -1708,7 +1990,7 @@ function drawContext(session: Session) {
     trace.onclick = () => act.openTrace({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end }, piece.text.slice(0, 600));
     if (!state.bundle) row.append(attach); // nothing is sent from an exported record
     if (far && !piece.where?.project) see.hidden = true; // nothing says which project it is in
-    if (far) trace.hidden = true; // followed in its own project, where its lines are
+    if (far || piece.summary) trace.hidden = true; // followed in its own project, where its lines are; a summary is no stretch of anything said
     row.append(see, trace, drop, h("span", "", piece.text.length.toLocaleString() + "자"));
     card.append(head, body, row);
     carries(card, () => together(piece));
@@ -2125,7 +2407,9 @@ async function startNew() {
   const mine = h("div", "msg user");
   const shown = sentPictures(going);
   if (shown) mine.append(shown);
-  mine.append(h("div", "text", text));
+  const words = h("div", "text");
+  plainMath(words, text);
+  mine.append(words);
   const others = going.filter((one) => !one.url).length;
   if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
   const wait = h("div", "live");
@@ -2440,10 +2724,18 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropPicked(); // what was picked was for the talk that was open
     wantModel = "";
     dropRedo();
-    const form = h("form", "composer");
-    composer(form, id);
-    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"), form);
+    endAnswer = undefined;
+    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
     watchReading(part("talk")!);
+    if (!talks(session.client)) {
+      const form = h("form", "composer waits");
+      waitsBox(form, session);
+      box.append(form);
+    } else {
+      const form = h("form", "composer");
+      composer(form, id);
+      box.append(form);
+    }
   }
   box.classList.toggle("ctx-on", state.tab === "context");
   box.classList.toggle("no-send", !top(session) || Boolean(state.bundle)); // a subagent's talk, and an exported record, are read here, not carried on
@@ -2459,7 +2751,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.innerHTML = ICON.close;
   close.title = "닫기";
   close.onclick = closeChat;
-  head.append(title, close);
+  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
+  if (starts(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
+  head.append(close);
   part("ties")!.replaceWith(ties(session));
   drawTabs(session);
   drawBasket();
@@ -2468,9 +2762,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   tune();
   if (state.tab === "context") drawContext(session);
   if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
-  if (same && have.count === count && !focus) return;
+  if (same && have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus) return;
   if (quiet && same && body.scrollHeight - body.scrollTop - body.clientHeight > 80) return; // the user is reading further up: do not move the page under them
-  have = { id, count };
+  have = { id, count, updatedAt: session.updatedAt };
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
   try {
     const { items, gone } = await call<{ items: Said[]; gone?: Left[] }>("/api/talk?session=" + encodeURIComponent(id));
@@ -2483,6 +2777,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
       if (whole) { wanted.text = whole.text; delete wanted.more; }
     }
     fill(body, session, items, false, focus, span, atTop);
+    tune();
     if (!same) void rejoin(id);
   } catch (error) {
     body.replaceChildren(h("div", "stamp", "대화를 읽지 못했습니다: " + (error as Error).message));
