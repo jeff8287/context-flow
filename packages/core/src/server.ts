@@ -22,10 +22,10 @@ import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
-import { addFolder, forgetKept, FROM_FOLDERS, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
+import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { START_AGAIN } from "./service.ts";
@@ -182,7 +182,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     const chosen = findProjects(wanted, projects);
     if (!chosen.length) return null;
     const made = await buildSnapshot(chosen.length === 1 ? chosen[0] : chosen, assigned);
-    if (from === "folders") made.snapshot.notes.push(FROM_FOLDERS);
+    const note = foldersNote(from, chosen);
+    if (note) made.snapshot.notes.push(note);
     // A turn this tool is running is known here at first hand: the session is at work, and waits to be allowed something
     // for as long as a request of its turn is unanswered.
     for (const turn of turns.values()) {
@@ -368,6 +369,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           // gone: the folders let go, each with when it was kept, for the screen to put back as they were
           const gone = forgetKept(project);
           const { projects, from } = readProjects();
+          // (where a session worked in its folder it is on the list for that still, found from the folders: taken off
+          // the list, it is set apart like any other the screen did not put there)
+          if (projects.some((one) => one.id === project.id)) hideProject(project.id, true);
           return send(200, { projects: listed(projects), from, gone });
         }
         if (url.pathname === "/api/projects/unhide") {
@@ -401,6 +405,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           for (const one of folders) keepFolder(one.root, one.at);
           lookAgain();
           const { projects, from } = readProjects();
+          // (a project put back on the list is on it: one that was set apart when it was taken off is so no more)
+          const apart = new Set(readHidden());
+          for (const project of projects) if (project.kept && apart.has(project.id)) hideProject(project.id, false);
           return send(200, { projects: listed(projects), from });
         }
         if (url.pathname === "/api/fork") {

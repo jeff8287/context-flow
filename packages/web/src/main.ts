@@ -292,6 +292,8 @@ const address = () => {
 };
 /** Whether the projects on offer are the Codex app's sidebar projects, or were found from the folders the sessions worked in. */
 let foundFrom: "sidebar" | "folders" = "sidebar";
+/** Whether a project is one of the Codex app's sidebar: not one this screen put on the list, nor one found from the folders. */
+const inSidebar = (project: Project) => foundFrom === "sidebar" && !project.kept && !project.found;
 
 /** A first session begun from the empty screen: the project of its folder is opened as soon as its record is read,
  *  and then its talk. wake: asks again at once. */
@@ -382,7 +384,7 @@ async function forget(id: string) {
   }
   drawPicker();
   // a press that was not meant can be undone for a while: from the card that says what was done
-  const line = project.kept ? "세션의 기록은 그대로입니다." : (foundFrom === "sidebar" ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로이고, 목록 아래 '뺀 프로젝트'에서 다시 넣을 수 있습니다.";
+  const line = project.kept ? "세션의 기록은 그대로입니다." : (inSidebar(project) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로이고, 목록 아래 '뺀 프로젝트'에서 다시 넣을 수 있습니다.";
   const undo = { label: "되돌리기", run: () => void unforget(id, project.kept ? gone : null, on, alone) };
   card("‘" + project.name + "’ 프로젝트를 목록에서 뺐습니다", line, project.kept && !gone.length ? {} : { action: undo });
 }
@@ -451,9 +453,12 @@ function drawPicker() {
   if (state.alone) return;
   if (!state.bundle) list.append(h("div", "proj-hint", "이름을 누르면 그 프로젝트만 봅니다. 앞의 네모는 지금 지도에 함께 올리고, 뒤의 ×는 목록에서 뺍니다." + (foundFrom === "folders" ? " Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 최근 순으로 보입니다." : "")));
   // the ones on the map first, in the order they were put there; then the rest, as the Codex sidebar has them (or,
-  // found from the folders, the one worked in last first); the ones taken off the list at its foot
-  const listed = state.bundle ? state.projects : [...on, ...state.projects.filter((one) => !chosen.includes(one.id) && !one.hidden)];
-  for (const one of listed) {
+  // found from the folders, the one worked in last first); then, under a line that says so, the ones found from the
+  // folders that the sidebar does not have, the one worked in last first; the ones taken off the list at its foot
+  const rest = state.bundle ? [] : state.projects.filter((one) => !chosen.includes(one.id) && !one.hidden);
+  const listed = state.bundle ? state.projects : [...on, ...rest.filter((one) => !one.found)];
+  const beside = rest.filter((one) => one.found);
+  const rowOf = (one: Project) => {
     const here = !state.bundle && chosen.includes(one.id);
     const row = h("div", "proj-row" + (here ? " on" : ""));
     row.dataset.find = findable(one);
@@ -474,11 +479,18 @@ function drawPicker() {
       const drop = h("button", "proj-drop");
       drop.type = "button";
       drop.innerHTML = ICON.close;
-      drop.title = one.kept ? "목록에서 빼기. 이 화면에서 더한 프로젝트이고, 세션의 기록은 그대로입니다" : "목록에서 빼기. 이 목록에서만 빠지고 " + (foundFrom === "sidebar" ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로입니다";
+      drop.title = one.kept ? "목록에서 빼기. 이 화면에서 더한 프로젝트이고, 세션의 기록은 그대로입니다" : "목록에서 빼기. 이 목록에서만 빠지고 " + (inSidebar(one) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로입니다";
       drop.setAttribute("aria-label", one.name + " 목록에서 빼기");
       drop.onclick = () => void forget(one.id);
       row.append(drop);
     }
+    return row;
+  };
+  for (const one of listed) list.append(rowOf(one));
+  if (beside.length) list.append(h("div", "proj-sep proj-beside", "사이드바에 없는 폴더 · 최근에 일한 순"));
+  for (const one of beside) {
+    const row = rowOf(one);
+    row.dataset.beside = "";
     list.append(row);
   }
   const gone = state.bundle ? [] : state.projects.filter((one) => one.hidden);
@@ -524,6 +536,9 @@ function narrow() {
   const list = el<HTMLElement>("project-list");
   for (const row of list.querySelectorAll<HTMLElement>(".proj-row[data-find]")) row.hidden = typed ? !row.dataset.find!.includes(typed) : row.dataset.gone !== undefined && !showGone;
   for (const part of list.querySelectorAll<HTMLElement>(".proj-hint, .proj-fold")) part.hidden = Boolean(typed);
+  // (the line over the ones found from the folders stays while any of them does)
+  const besideLine = list.querySelector<HTMLElement>(".proj-beside");
+  if (besideLine) besideLine.hidden = ![...list.querySelectorAll<HTMLElement>(".proj-row[data-beside]")].some((row) => !row.hidden);
   void offer();
   pick(0);
 }
