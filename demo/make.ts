@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { pieceBlock, withBlocks } from "../packages/core/src/links.ts";
 import { noLive } from "../packages/core/src/live.ts";
@@ -13,11 +14,31 @@ import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { CLAUDE, CODEX, FLOW, GEMINI, GEMINI_SESSION, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+// ---------- the Gemini app's steps, as protocol buffers ----------
+
+const bytes = (...parts: Uint8Array[]) => Buffer.concat(parts);
+function varint(value: number): Buffer {
+  const out: number[] = [];
+  for (; value >= 128; value = Math.floor(value / 128)) out.push((value % 128) + 128);
+  out.push(value);
+  return Buffer.from(out);
+}
+function field(number: number, value: number | string | Uint8Array): Buffer {
+  if (typeof value === "number") return bytes(varint(number * 8), varint(value));
+  const body = typeof value === "string" ? Buffer.from(value) : value;
+  return bytes(varint(number * 8 + 2), varint(body.length), body);
+}
+/** A step of type 14 (what was typed), 15 (what the agent said) or 132 (a tool call), done, with its id and time. */
+function appStep(type: number, id: string, at: number, body: Uint8Array): { type: number; payload: Buffer } {
+  const when = field(1, bytes(field(1, Math.floor(at / 1000)), field(2, (at % 1000) * 1e6)));
+  return { type, payload: bytes(field(1, type), field(4, 3), field(5, bytes(when, field(35, id))), body) };
+}
 
 // ---------- what the sessions said ----------
 
@@ -246,6 +267,32 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
       { id: "gemini-2", type: "gemini", timestamp: iso(geminiAt + 2 * MINUTE), model: "gemini-2.5-flash-lite", content: [{ text: "좌석 도움말을 만들었습니다. 회색 좌석은 이미 예약된 좌석이라고 적었습니다." }] },
     ],
   }));
+
+  // A conversation of the Gemini app's Code Mode: a row of its list, and its steps protobuf-encoded the way Gemini.app
+  // 1.150.3 keeps them (packages/core/src/antigravity.ts).
+  const appAt = now - 5 * DAY; // older still: the map opens as before
+  const legend = join(web.root, "src", "seat-legend.md");
+  mkdirSync(join(ANTIGRAVITY, "conversations"), { recursive: true });
+  const list = new DatabaseSync(join(ANTIGRAVITY, "conversation_summaries.db"));
+  list.exec("create table conversation_summaries (conversation_id text, title text, workspace_uris text, last_modified_time datetime, status text, not_fully_idle numeric, nesting_depth integer)");
+  list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)")
+    .run(GEMINI_APP_SESSION.id, GEMINI_APP_SESSION.title, JSON.stringify([pathToFileURL(web.root).href]), iso(appAt + 2 * MINUTE).replace("T", " ").replace("Z", "000+00:00"));
+  list.close();
+  const lines = ["# 좌석 범례", "", "- 초록: 고를 수 있는 좌석", "- 회색: 이미 예약된 좌석"];
+  // FileEdit: made (1) the file, every line of its diff inserted (1)
+  const diff = field(3, field(3, bytes(...lines.map((text) => field(3, bytes(field(1, text), field(2, 1)))))));
+  const made = bytes(field(1, 1), field(2, legend), diff);
+  const fileEdit = field(140, field(2, field(6, bytes(field(1, "type.googleapis.com/exa.cortex.core.tools.FileEdit"), field(2, made)))));
+  const app = new DatabaseSync(join(ANTIGRAVITY, "conversations", GEMINI_APP_SESSION.id + ".db"));
+  app.exec("create table steps (idx integer primary key, step_type integer, status integer, step_payload blob)");
+  const insert = app.prepare("insert into steps values (?, ?, 3, ?)");
+  [
+    appStep(14, "s1", appAt, field(19, field(2, "좌석 색마다 무슨 뜻인지 범례 문서를 만들어줘."))),
+    appStep(15, "s2", appAt + 20_000, field(20, field(7, field(2, "write_file")))),
+    appStep(132, "s3", appAt + MINUTE, fileEdit),
+    appStep(15, "s4", appAt + 2 * MINUTE, field(20, field(1, "seat-legend.md에 좌석 색의 뜻을 정리했습니다. 초록은 고를 수 있는 좌석, 회색은 이미 예약된 좌석입니다."))),
+  ].forEach((step, idx) => insert.run(idx, step.type, step.payload));
+  app.close();
 
   // The pieces that were sent with this tool. Each is cut from where it was said (found by reading the records made
   // so far, the way the tool does), written down as the tool writes it, and put between its marks in the request

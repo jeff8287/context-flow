@@ -3,6 +3,7 @@
 import { basename } from "node:path";
 import { readClaudeSessions } from "./claude.ts";
 import { applyRollout, keptTurn, readCodexProjects, readCodexThreads, readRollout } from "./codex.ts";
+import { readAntigravitySessions } from "./antigravity.ts";
 import { readGeminiSessions } from "./gemini.ts";
 import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
@@ -122,8 +123,9 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     if (transcript.forkKept) forks.set(transcript.session.id, { request: transcript.forkKept });
   }
   const gemini = readGeminiSessions(project);
-  notes.push(...gemini.notes);
-  for (const transcript of gemini.transcripts) {
+  const antigravity = readAntigravitySessions(project);
+  notes.push(...gemini.notes, ...antigravity.notes);
+  for (const transcript of [...gemini.transcripts, ...antigravity.transcripts]) {
     const session = { ...transcript.session, projectId: project.id };
     settleActivity(session, { open: transcript.open, since: 0 }, live, now);
     session.nowFile = session.activity === "running" ? fileBeingChanged(transcript.items) : null;

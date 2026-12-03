@@ -11,6 +11,7 @@ export const HOME = process.env.CONTEXT_FLOW_DEMO_HOME || join(ROOT, "demo", "ho
 export const CODEX = join(HOME, "codex");
 export const CLAUDE = join(HOME, "claude");
 export const GEMINI = join(HOME, "gemini");
+export const ANTIGRAVITY = join(HOME, "antigravity");
 export const FLOW = join(HOME, "flow");
 /** The folders the made-up sessions work in. */
 export const WORK = join(HOME, "work");
@@ -37,6 +38,8 @@ export const SESSIONS: Record<string, { id: string; client: "codex" | "claude"; 
 };
 
 export const GEMINI_SESSION = { id: id(14), title: "좌석 안내 문구 검토" };
+/** A conversation of the Gemini app's Code Mode. */
+export const GEMINI_APP_SESSION = { id: id(15), title: "좌석 범례 문서" };
 
 export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1" };
 
@@ -46,6 +49,7 @@ export function useDemoHomes(): void {
   process.env.CONTEXT_FLOW_CLAUDE_HOME = CLAUDE;
   process.env.CLAUDE_CONFIG_DIR = CLAUDE;
   process.env.CONTEXT_FLOW_GEMINI_HOME = GEMINI;
+  process.env.CONTEXT_FLOW_ANTIGRAVITY_HOME = ANTIGRAVITY;
   process.env.CONTEXT_FLOW_HOME = FLOW;
 }
 

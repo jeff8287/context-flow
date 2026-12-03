@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
+import { antigravityFolders, antigravityHome } from "./antigravity.ts";
 import { geminiFolders, geminiHome } from "./gemini.ts";
 import type { Project } from "./model.ts";
 import { dropFolders, readFolders, type KeptFolder } from "./store.ts";
@@ -111,11 +112,12 @@ let found: { at: number; of: string; list: Project[] } | null = null;
  *  Looked for again every few seconds at most: it is asked for with every reading of the records. */
 export function folderProjects(now = Date.now(), claude = claudeHome(), codex = codexHome(), kept: KeptFolder[] = []): Project[] {
   const gemini = geminiHome();
-  const of = claude + "\n" + codex + "\n" + gemini + "\n" + kept.map((one) => one.root + " " + one.at).join("\n");
+  const antigravity = antigravityHome();
+  const of = claude + "\n" + codex + "\n" + gemini + "\n" + antigravity + "\n" + kept.map((one) => one.root + " " + one.at).join("\n");
   // (where nothing was found it is looked for again at once: the first session begun is seen as soon as it is there)
   if (found && found.of === of && found.list.length && now >= found.at && now - found.at < 5000) return found.list;
   const worked = new Map<string, number>();
-  for (const folders of [claudeFolders(claude), threadFolders(codex), geminiFolders(gemini)]) {
+  for (const folders of [claudeFolders(claude), threadFolders(codex), geminiFolders(gemini), antigravityFolders(antigravity)]) {
     for (const [folder, at] of folders) {
       if (!isAbsolute(folder)) continue;
       const root = projectRoot(folder);

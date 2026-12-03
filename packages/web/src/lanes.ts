@@ -278,6 +278,7 @@ export function drawLanes() {
     lane.append("rect").attr("class", "lane-hit").attr("x", 4).attr("y", y - PITCH / 2 + 1).attr("width", width - 8).attr("height", PITCH - 2).attr("rx", 7);
     const mark = lane.append("g").attr("class", "lane-sw " + session.client);
     if (session.client === "gemini") mark.append("path").attr("d", `M17.5 ${y - 6} L23.5 ${y} L17.5 ${y + 6} L11.5 ${y} Z`);
+    else if (session.client === "antigravity") mark.append("path").attr("d", `M17.5 ${y - 6} L23.5 ${y + 5} L11.5 ${y + 5} Z`);
     else mark.append("rect").attr("x", 12).attr("y", y - 5.5).attr("width", 11).attr("height", 11).attr("rx", session.client === "codex" ? 5.5 : 3);
     mark.append("title").text(CLIENT[session.client]);
     lane.append("text").attr("class", "lane-title").attr("x", 31).attr("y", y + 4).text(fit(session.title, 12.5, left - 42)).on("click", () => act.openChat(session.id)).append("title").text(session.title);

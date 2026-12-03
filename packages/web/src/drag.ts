@@ -5,6 +5,7 @@
 // Done with pointer events, not the browser's own drag and drop: the map is a zoomed layer under other things, and
 // what lies under the pointer is asked for directly. While a piece is carried a veil lies over the page, so that
 // nothing under it answers the pointer.
+import { talks } from "../../core/src/util.ts";
 import { colorOf, el, h, owner, state, top, type Held } from "./state.ts";
 
 /** A piece as it is carried: where it was cut from and what it says. It is kept in the basket only when it lands. */
@@ -24,7 +25,7 @@ function landing(x: number, y: number, specs: Spec[], floating: boolean): { drop
   const session = (id: string | undefined, node: HTMLElement) => {
     const found = id ? state.sessions.get(id) : undefined;
     // a session takes pieces of other sessions: its own words it has already (but for those it left behind)
-    if (!found || found.client === "gemini" || !top(found) || found.activity === "archived" || specs.every((spec) => home(spec.sessionId) === found.id && !spec.left)) return null;
+    if (!found || !talks(found.client) || !top(found) || found.activity === "archived" || specs.every((spec) => home(spec.sessionId) === found.id && !spec.left)) return null;
     return { drop: { session: found.id }, node };
   };
   for (const node of document.elementsFromPoint(x, y) as HTMLElement[]) {

@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
+import { antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
@@ -25,7 +26,7 @@ import { standalonePage } from "./standalone.ts";
 import { appendTransfers, dropPending, keepFolder, type KeptFolder, queuePieces, readBasket, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, type Along, type Turn } from "./talk.ts";
-import { oneLine, within } from "./util.ts";
+import { oneLine, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -55,6 +56,8 @@ function alongOf(asked: Record<string, unknown>): { along: Along; note: string }
     note: filesNote(others.map((one) => one.path)),
   };
 }
+/** What each client is called on the screen. */
+const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱" };
 const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) && asked.files.length > 0;
 
 /** The pieces asked for, cut from the records by where they are, so that what goes is what was said there. Null when
@@ -63,7 +66,6 @@ const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) &&
  *  are written down in full with it, since neither project's records hold the other end. */
 async function cut(read: (project: string) => Promise<Built | null>, home: Built, picked: Record<string, unknown>[], to: { sessionId: string; where: Place }, now: number): Promise<Cut[] | null> {
   const said = { prompt: "요청", answer: "답변", change: "변경" } as const;
-  const client = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" } as const;
   const out: Cut[] = [];
   const others = new Map<string, Built | null>();
   for (const one of picked) {
@@ -88,7 +90,7 @@ async function cut(read: (project: string) => Promise<Built | null>, home: Built
     const text = item.text.slice(start, end);
     out.push({
       transfer: { id: mark, at: now, from: { sessionId: item.sessionId, itemId: item.id, start, end, ...(far ? { where: far } : {}) }, to: { sessionId: to.sessionId, ...(far ? { where: to.where } : {}) }, text },
-      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? client[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[item.kind], text },
+      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? CLIENT_NAME[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[item.kind], text },
     });
   }
   return out;
@@ -117,7 +119,8 @@ export function serve(port: number, webDir: string): Served {
   const knownOf = (made: Built): Set<string> => {
     let known = paths.get(made);
     if (!known) {
-      known = new Set(made.snapshot.sessions.map((session) => session.recordPath).filter((path): path is string => Boolean(path)));
+      // (a record kept in SQLite grows in its write-ahead log, until the log is put back into it)
+      known = new Set(made.snapshot.sessions.flatMap((session) => (session.recordPath ? [session.recordPath, session.recordPath + "-wal"] : [])));
       paths.set(made, known);
     }
     return known;
@@ -215,7 +218,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
-          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션은 아직 이 화면에서 이어 쓸 수 없습니다. 터미널의 Gemini CLI에서 이어 써 주세요" });
+          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 이어 쓸 수 없습니다. " + CLIENT_NAME[session.client] + "에서 이어 써 주세요" });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
           if ([...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
@@ -372,7 +375,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
+          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           const prompt = made.bodies.get(String(asked.item ?? ""));
           if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
@@ -428,7 +431,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
-          if (session.client === "gemini") return send(400, { error: "Gemini CLI 세션에는 아직 조각을 걸어 둘 수 없습니다" });
+          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션에는 아직 조각을 걸어 둘 수 없습니다" });
           const pieces = await cut(read, made!, picked, { sessionId: session.id, where: placeOf(made!, session) }, Date.now());
           if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           const rows: Pending[] = pieces.map((piece) => ({ ...piece.transfer, block: pieceBlock(piece.block) }));
@@ -476,7 +479,7 @@ export function serve(port: number, webDir: string): Served {
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
-        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome())];
+        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome())];
         return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
@@ -513,7 +516,7 @@ export function serve(port: number, webDir: string): Served {
               response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(basename(kept)), "cache-control": "no-store", "x-content-type-options": "nosniff" });
               return response.end(readFileSync(kept));
             }
-          } else if (session.client !== "gemini" && session.recordPath && item.turnId) {
+          } else if (talks(session.client) && session.recordPath && item.turnId) {
             // several requests can be of one Codex turn: the turn's pictures are theirs in the order they were said
             const nth = (one: { id: string }) => Number(one.id.slice(one.id.lastIndexOf(":") + 1));
             let before = 0;
