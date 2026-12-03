@@ -4,6 +4,7 @@
 // fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project. The
 // session that found the cause went on after the fork: a second fork, made later from its second turn, scripts the
 // reproduction it knows from there.
+// Beside the two projects, one session worked in a folder the sidebar does not have: that folder is found as a project.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -14,9 +15,10 @@ import { pieceBlock, withBlocks } from "../packages/core/src/links.ts";
 import { noLive } from "../packages/core/src/live.ts";
 import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
+import { forgetProjects, readProjects } from "../packages/core/src/projects.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, ROOT, SESSIONS, SUMMARIES, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listTime, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, SUMMARIES, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listTime, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -371,6 +373,15 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     { at: now - 2 * HOUR + 4 * MINUTE, text: "`ReserveForm`이 `409 SEAT_TAKEN`을 받으면 '방금 다른 분이 예약했습니다'를 띄우고 좌석 목록을 다시 불러오게 했습니다.", end: true },
   ]);
 
+  // A folder the sidebar does not have, a repository of its own (the demo's home lies in this tool's repository, and
+  // a folder is of the work tree it lies in): the session that worked there makes it a project found from the folders.
+  mkdirSync(join(OUTSIDE.root, ".git"), { recursive: true });
+  claudeSession({ id: OUTSIDE_SESSION.id, cwd: OUTSIDE.root, title: OUTSIDE_SESSION.title }, [
+    { at: now - 2 * DAY, user: "지난주 예약 실패 건수를 날짜별로 뽑는 스크립트를 만들어줘." },
+    { at: now - 2 * DAY + 2 * MINUTE, edit: { path: join(OUTSIDE.root, "failed_by_day.py"), lines: ["+# counts the reservations that were refused, a day at a time", "+def failed_by_day(db, since):", "+    return db.all(\"SELECT date(created_at), count(*) FROM reservation_errors WHERE created_at >= ? GROUP BY 1\", since)"] } },
+    { at: now - 2 * DAY + 3 * MINUTE, text: "`failed_by_day.py`를 만들었습니다. 지난 7일의 예약 실패를 날짜별로 셉니다.", end: true },
+  ]);
+
   // Read it all once more, the way the screen will, and see that the story is in it: a demo that silently lost a
   // line would teach the wrong thing.
   forgetPastes();
@@ -393,6 +404,10 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     const behind = (whole.gone.get(S[name].id) ?? []).map((stretch) => stretch.filter((item) => item.kind === "prompt").length).join(",");
     if (asked !== 2 || behind !== "1") throw new Error("the demo's ‘" + S[name].title + "’ should be a talk of two requests with one request left behind, and is one of " + asked + " with " + (behind || "none"));
   }
+  // the folder the sidebar does not have is on the list after the sidebar's two, found from where its session worked
+  forgetProjects();
+  const onList = readProjects(now).projects.map((one) => one.roots[0] + (one.found ? " found" : ""));
+  if (onList.join() !== [api.root, web.root, OUTSIDE.root + " found"].join()) throw new Error("the demo's projects should be the sidebar's two and the folder found beside them, and are " + JSON.stringify(onList));
   return { sessions: whole.snapshot.sessions.length, links };
 }
 
