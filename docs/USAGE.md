@@ -211,7 +211,7 @@ npm run scan -- <프로젝트 이름>
 **요약해서 넘기기.** Codex나 Claude Code 세션의 대화창 위쪽 '요약 담기'를 누르면, 그 세션의 에이전트가 지금까지의 대화를 목표, 한 일과 정한 것, 관련 파일과 함수, 남은 일과 주의할 점으로 요약해 바구니에 '요약' 조각으로 담습니다. 요약은 그 세션의 사본에서 받고, 사본은 어디에도 남지 않습니다. 원본 세션의 기록에는 요약을 부탁한 턴이 남지 않고, 그 세션에 걸어 둔 조각도 그대로 기다립니다. 요약하는 동안 에이전트는 무엇도 바꿀 수 없습니다.
 
 - Codex는 앱 서버의 저장하지 않는 갈래(`thread/fork`의 `ephemeral`)에서 읽기 전용 샌드박스와 승인 없음(`never`)으로 답합니다. 그 갈래에서는 훅, 앱, 플러그인, 설정에 적힌 MCP 서버를 끕니다.
-- Claude Code는 `--resume <id> --fork-session --no-session-persistence`로 저장하지 않는 갈래를 띄웁니다. 도구(`--tools ""`), MCP 서버(`--strict-mcp-config`), 설치하거나 계정에서 동기화된 플러그인(`enabledPlugins`), 스킬과 명령(`--disable-slash-commands`), 훅(`disableAllHooks`) 없이 plan 모드로 답하고, 무언가를 물어야 하는 동작은 바로 거절합니다(`--permission-prompts none`).
+- Claude Code는 `--resume <id> --fork-session --no-session-persistence`로 저장하지 않는 갈래를 띄웁니다. 도구(`--tools ""`), MCP 서버(`--strict-mcp-config`), 설치했거나 계정에서 동기화됐거나 Claude Code에 들어 있는 플러그인(`enabledPlugins`), 스킬과 명령(`--disable-slash-commands`), 훅(`disableAllHooks`) 없이 plan 모드로 답하고, 무언가를 물어야 하는 동작은 바로 거절합니다(`--permission-prompts none`).
 
 요약 조각은 다른 조각처럼 새 세션에 붙이거나, 다른 세션에 보내거나, 걸어 둘 수 있습니다. 받은 세션의 기록에 남으면 지도에 그 세션의 마지막 항목에서 나간 선이 생기고, 맥락 탭에는 '전달 · 요약'으로 나옵니다. 요약은 어느 글을 잘라 온 것이 아니어서 역추적 단추가 없습니다. Gemini CLI, Gemini 앱, agy CLI 세션은 요약하지 않으니, 넘길 글을 대화에서 골라 담아 주세요.
 

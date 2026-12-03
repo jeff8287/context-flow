@@ -262,12 +262,12 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 |---|---|---|
 | 갈래 | 앱 서버의 `thread/fork`에 `ephemeral: true`(디스크에 쓰지 않음), `excludeTurns` | `--resume <id> --fork-session --no-session-persistence` |
 | 바꿀 수 없게 | 갈래에 `sandbox: "read-only"`, `approvalPolicy: "never"`, 턴에 `sandboxPolicy: {type: "readOnly", networkAccess: false}` | `--tools ""`(도구 없음), `--strict-mcp-config`(MCP 서버 없음), `--permission-mode plan`, `--permission-prompts none`(물을 일은 바로 거절) |
-| 끄는 것 | `config/read`로 그 폴더의 설정을 읽고, 갈래의 `config`로 `features.hooks`, `features.apps`(ChatGPT 앱의 MCP 서버 `codex_apps`), 켜져 있는 `mcp_servers.<이름>.enabled`, 모든 `plugins.<id>.enabled`를 끔 | `--settings`로 `disableAllHooks`와, 설치 목록(`plugins/installed_plugins.json`), 사용자·폴더 설정의 `enabledPlugins`, 계정이 동기화한 플러그인(`plugins/synced/*/manifest.json`, `<이름>@synced`)에서 찾은 플러그인마다 `enabledPlugins.<id>: false`. `--disable-slash-commands`(스킬과 명령 없음) |
+| 끄는 것 | `config/read`로 그 폴더의 설정을 읽고, 갈래의 `config`로 `features.hooks`, `features.apps`(ChatGPT 앱의 MCP 서버 `codex_apps`), 켜져 있는 `mcp_servers.<이름>.enabled`, 모든 `plugins.<id>.enabled`를 끔 | `--settings`로 `disableAllHooks`와, 설치 목록(`plugins/installed_plugins.json`), 사용자·폴더 설정의 `enabledPlugins`, 계정이 동기화한 플러그인(`plugins/synced/*/manifest.json`, `<이름>@synced`), 내장 플러그인(`<이름>@builtin`)마다 `enabledPlugins.<id>: false`. `--disable-slash-commands`(스킬과 명령 없음) |
 | 모델 | 기록의 마지막 턴이 쓴 모델 | 그 세션의 모델 |
 
 훅을 끄므로 Context Flow 훅도 돌지 않고, 그 세션에 걸어 둔 조각은 다음 말을 계속 기다립니다. 요약은 `summaries/<id>.json`에 세션, 요약한 마지막 항목, 모델, 글과 함께 둡니다.
 
-Claude Code에 들어 있는 내장 플러그인(`<이름>@builtin`)은 이름을 읽어 올 곳이 없어 켜진 채 남습니다. 그 훅도 꺼지고, 도구가 없으므로 그 에이전트도 부를 수 없습니다.
+Claude Code에 들어 있는 내장 플러그인은 이름을 읽어 올 곳이 없어, 2.1.334에서 본 다섯 개(`cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`, `cc-plugin-verbs`, 모두 `@builtin`)를 `claude-client.ts`에 적어 끕니다. 뒤의 판이 다른 이름으로 더한 내장 플러그인은 켜진 채 남지만, 그 훅도 꺼지고 도구가 없으므로 그 에이전트도 부를 수 없습니다.
 
 바구니에서 요약 조각의 `summary`는 요약의 id이고, `itemId`는 요약한 마지막 항목, `start`와 `end`는 0입니다. 서버의 `cut`은 그 id로 `summaries/`의 글을 꺼내 `kind="요약"`으로 보냅니다. 훅이 실어 보낸 경우에도 전달 기록의 `from`에 `summary`가 남습니다. 훅은 `from`을 그대로 옮겨 적기 때문입니다. `transferLinks`는 그 선을 범위 없이 그 항목에서 시작하고 `summary`를 붙이며, 역추적은 요약 글 자체로 선을 따라갑니다.
 
