@@ -9,11 +9,15 @@
 // With several projects on the map, each has a part of it to itself, framed and named; what went between two
 // projects is then a line from one frame into another. Where the tiles stand is worked out in place.ts; a line that
 // would run behind a tile is led round the tiles (route.ts).
+// Close up, a tile also shows its talk going down its right side, as dots: only the turns of its session that context
+// left or came into, in their order. The lines of context then leave and enter the tile at the height of those dots
+// (turns.ts says which turn); the further in, the more dots there is room for, and the more the lines come apart.
 import * as d3 from "d3";
-import type { Session } from "../../core/src/model.ts";
+import type { Link, Session, Waiting } from "../../core/src/model.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { act, ago, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
+import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
  *  With one project on the map it is a place on the map. With several, a place within the tile's own project's part
@@ -194,6 +198,15 @@ export function fitMap() {
 /** Below FAR only names and lines are shown; from NEAR on, what was asked and what went along the lines. */
 const FAR = 0.75;
 const NEAR = 1.35;
+/** Close up, the column of turns down a tile's right side, in the map's units: the room its dots have about the
+ *  tile's middle, and at most how far apart two stand. Two dots must stand DOT_PX apart on the screen, room for a dot
+ *  and its number: the further in, the more fit (dotsAt), and the map is drawn again when that changes. EDGE: the
+ *  tile's border, inside which the column is placed. */
+const COLUMN = { room: H - 22, most: 22 };
+const DOT_PX = 14;
+const EDGE = 1.5;
+/** How many dots a tile's column holds at zoom k: none from further off than NEAR. */
+const dotsAt = (k: number) => (k < NEAR ? 0 : Math.floor((COLUMN.room * k) / DOT_PX) + 1);
 /** How wide the list in a label may be, close up: it must fit in the room between two columns. */
 const MORE = 64;
 const levelOf = (k: number) => (k < FAR ? "far" : k < NEAR ? "mid" : "near");
@@ -204,7 +217,7 @@ export function stepZoom(dir: 1 | -1) {
   const host = el<HTMLElement>("map");
   const k = d3.zoomTransform(host).k;
   const stops = [0.55, 1, 1.6];
-  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? 2 : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
+  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? 2.4 : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
   d3.select(host).transition().duration(240).call(zoom.scaleTo, next);
 }
 
@@ -219,15 +232,18 @@ export function drawMap() {
   hidePeek();
   svg.selectAll("*").remove();
   if (!zoom) {
-    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 2]).on("zoom", (event) => {
+    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 2.4]).on("zoom", (event) => {
       hidePeek();
       world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
       const level = levelOf(event.transform.k);
-      if (world.dataset.level === level) return;
+      const dots = String(dotsAt(event.transform.k));
+      if (world.dataset.level === level && world.dataset.dots === dots) return;
       const first = !world.dataset.level;
       world.dataset.level = level;
-      // labels are other sizes at another level, so where they go is worked out again
+      world.dataset.dots = dots;
+      // labels are other sizes at another level, so where they go is worked out again; so are the lines, when more
+      // or fewer dots fit in a tile's column of turns
       if (!first) { cancelAnimationFrame(again); again = requestAnimationFrame(() => { if (shown) drawMap(); }); }
     });
     // a press on a tile moves that tile, not the map (the wheel still zooms over it)
@@ -353,6 +369,8 @@ export function drawMap() {
       const through = (id: string, lift: number) => { const tile = at(id); xs.push(tile.cx + lift); ys.push(tile.cy + lift); };
       for (const flow of flows) { through(flow.from, liftOf(flow)); through(flow.to, liftOf(flow)); }
       for (const share of shares) { through(share.a, 0); through(share.b, 0); }
+      // close up: the heights lines leave and enter their tiles at, by the dots
+      for (const strand of strands) for (const y of [strand.fromY, strand.toY]) if (y !== undefined) ys.push(y);
       made = field(tiles, xs, ys, areas.map((area) => area.rect));
     }
     return made;
@@ -377,6 +395,58 @@ export function drawMap() {
   /** One over the other (their widths overlap), with this much room between them from top to bottom. */
   const stacked = (a: ReturnType<typeof at>, b: ReturnType<typeof at>) => a.x < b.r + 12 && b.x < a.r + 12;
   const gap = (a: ReturnType<typeof at>, b: ReturnType<typeof at>) => Math.max(b.y - a.b, a.y - b.b);
+
+  // Close up, each tile has a column of dots down its right side: the turns of its session that context left or came
+  // into, from the first at the top, the same distance apart (turns.ts) about the tile's middle. Where they do not all
+  // fit, neighbours are one dot; the further in, the more fit. A line of context leaves its tile at the height of the
+  // dot of the turn it left and enters the other at the height of the dot of the turn it came into: one line for each
+  // such pair of dots, the label on the first. Lines of one turn meet at one height. Pieces set to wait have no turn to
+  // come into yet: they enter at the tile's middle. Files both changed are no context that moved: their lines stay at
+  // the tiles' middles. From further off, a flow is one line between the middles of two tiles, as before.
+  const close = level === "near";
+  const turnsBy = close ? turnsBySession(state.snap!.items) : new Map<string, Turn[]>();
+  const turnsIn = (id: string) => turnsBy.get(id) ?? [];
+  const dots = new Map<string, Dot[]>();
+  if (close) for (const [id, turns] of turnsWithLines(flows, turnsBy)) dots.set(id, dotsOf(turns, COLUMN.room, DOT_PX / scale, COLUMN.most));
+  /** The dot of this turn of a session, and the height on the map a line leaves or enters the tile at by it; none when the turn has no dot. */
+  const dotAt = (id: string, turn: number): { dot: number; y: number } | undefined => {
+    const dot = (dots.get(id) ?? []).findIndex((one) => one.turns.includes(turn));
+    return dot === -1 ? undefined : { dot, y: at(id).cy + dots.get(id)![dot].at };
+  };
+  /** What is drawn as one line: all of a flow from further off; close up, what of it went from one dot to another.
+   *  fromY, toY: the heights it leaves and enters its tiles at, by its dots (none: the middle). */
+  interface Strand { flow: Flow; links: Link[]; waiting: Waiting[]; fromY?: number; toY?: number; labelled: boolean }
+  const strands: Strand[] = [];
+  /** By session and dot: the sides of the tile lines leave or enter by at that dot's height. */
+  const sides = new Map<string, Set<"left" | "right">>();
+  const mark = (id: string, dot: number, side: "left" | "right") => sides.set(id + " " + dot, (sides.get(id + " " + dot) ?? new Set<"left" | "right">()).add(side));
+  for (const flow of flows) {
+    if (!close) {
+      strands.push({ flow, links: flow.links, waiting: flow.waiting, labelled: true });
+      continue;
+    }
+    const mine = new Map<string, Strand>();
+    // (a line goes out by the side facing the other tile, and in by the side facing the one it came from)
+    const onward = at(flow.to).cx >= at(flow.from).cx;
+    const strandOf = (from: number, to: number | null) => {
+      const out = dotAt(flow.from, from);
+      const into = to === null ? undefined : dotAt(flow.to, to);
+      const key = (out?.dot ?? "middle") + ">" + (into?.dot ?? "middle");
+      let strand = mine.get(key);
+      if (!strand) {
+        strand = { flow, links: [], waiting: [], fromY: out?.y, toY: into?.y, labelled: mine.size === 0 };
+        mine.set(key, strand);
+        strands.push(strand);
+        if (out) mark(flow.from, out.dot, onward ? "right" : "left");
+        if (into) mark(flow.to, into.dot, onward ? "left" : "right");
+      }
+      return strand;
+    };
+    const turns = flowTurns(flow, turnsBy);
+    flow.links.forEach((link, n) => strandOf(turns.links[n][0], turns.links[n][1]).links.push(link));
+    flow.waiting.forEach((piece, n) => strandOf(turns.waiting[n], null).waiting.push(piece));
+  }
+
   // files two sessions both changed: a dotted line without a head, since it does not say context moved
   const ties = shares.map((share) => {
     let a = at(share.a);
@@ -431,18 +501,20 @@ export function drawMap() {
   // its label can be pressed: they open the list of what went along it.
   const fan = d3.group(flows, (flow) => flow.from + " " + flowLabel(flow));
   const said = new Set<string>();
-  for (const flow of flows) {
+  for (const strand of strands) {
+    const { flow } = strand;
     const a = at(flow.from);
     const b = at(flow.to);
     const color = colorOf(flow.from);
     const label = flowLabel(flow);
-    const waits = !flow.links.length; // nothing has gone along it yet
-    const found = !waits && flow.links.every((link) => link.grade === "paste"); // nothing recorded: only text that matches
+    const waits = !strand.links.length; // nothing has gone along it yet
+    const found = !waits && strand.links.every((link) => link.grade === "paste"); // nothing recorded: only text that matches
     const look = waits ? " wait" : found ? " found" : "";
     const tip = "‘" + name(flow.from) + "’ → ‘" + name(flow.to) + "’ · " + label + (waits ? " · 받는 세션에 다음 말을 치면 함께 갑니다" : found ? " · 기록에는 없고 글자를 견줘 찾았습니다 · 누르면 근거를 봅니다" : " · 누르면 넘어간 것을 봅니다");
     const lift = liftOf(flow);
-    const y1 = a.cy + lift;
-    const y2 = b.cy + lift;
+    // close up, at the heights of the dots of its turns (two lines between the same tiles then keep apart by those)
+    const y1 = strand.fromY ?? a.cy + lift;
+    const y2 = strand.toY ?? b.cy + lift;
     let d: string;
     let head: string;
     let mx: number;
@@ -458,7 +530,8 @@ export function drawMap() {
           .sort((p, q) => Math.abs(p - y1) + Math.abs(p - y2) - Math.abs(q - y1) - Math.abs(q - y2))[0]
       : undefined;
     const over = stacked(a, b);
-    if (over && gap(a, b) >= 40 && !blocked(a, b)) {
+    const dotted = strand.fromY !== undefined || strand.toY !== undefined; // it must meet a tile by its side, at a dot's height
+    if (over && gap(a, b) >= 40 && !blocked(a, b) && !dotted) {
       // one over the other with room between them (a tile was moved there): straight down, or up, from the one into the other
       const turn = b.y >= a.b ? 1 : -1;
       const xa = a.cx + lift;
@@ -529,7 +602,7 @@ export function drawMap() {
     // has no gap where the line needs one), or through the part of a project it has nothing to do with. It is then
     // led round the tiles, at right angles, and its label sits on it.
     if (astray(sampled(curves.length ? curves : [bend]), flow.from, flow.to)) {
-      const way = route(grid(), a, b, { lift, head: true, home: homeOf(flow.from, flow.to) });
+      const way = route(grid(), a, b, { lift, head: true, home: homeOf(flow.from, flow.to), fromY: strand.fromY, toY: strand.toY });
       if (way) {
         d = rounded(way.points);
         head = headOf(way, b);
@@ -542,14 +615,17 @@ export function drawMap() {
     if (!look) group.append("path").attr("class", "beads").attr("d", d);
     group.append("path").attr("class", "head").attr("d", head);
     group.append("path").attr("class", "press").attr("d", d).on("click", () => act.openEdge(flow.from, flow.to)).append("title").text(tip);
-    // Several sessions that came out of the same one the same way share one label, where the lines leave it.
+    if (!strand.labelled) continue; // close up, a flow drawn as several lines has its label on the first
+    // Several sessions that came out of the same one the same way share one label, where the lines leave it. (Close up,
+    // only while they all leave by one dot: lines that leave by different dots have a label each, on its own line.)
     const together = fan.get(flow.from + " " + label)!;
     const plain = together.every((one) => !one.waiting.length && one.links.every((link) => link.kind !== "transfer" && link.kind !== "paste") && at(one.to).x > a.x + 1);
-    if (together.length > 1 && plain) {
+    const heights = new Set(strands.filter((one) => together.includes(one.flow)).map((one) => one.fromY ?? a.cy));
+    if (together.length > 1 && plain && heights.size === 1) {
       if (said.has(flow.from + " " + label)) continue;
       said.add(flow.from + " " + label);
-      taken.push({ x: a.r + 36, y: a.cy, ...size(label) });
-      pill(a.r + 36, a.cy, "flow", color, label, "‘" + name(flow.from) + "’에서 " + together.length + "개 세션으로 · " + label, flow.from, together.map((one) => one.to).join(" "), "", () => act.openEdge(flow.from, null));
+      taken.push({ x: a.r + 36, y: y1, ...size(label) });
+      pill(a.r + 36, y1, "flow", color, label, "‘" + name(flow.from) + "’에서 " + together.length + "개 세션으로 · " + label, flow.from, together.map((one) => one.to).join(" "), "", () => act.openEdge(flow.from, null));
     } else {
       const went = [...flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").map((link) => link.excerpt ?? ""), ...flow.waiting.map((piece) => piece.excerpt)].filter(Boolean);
       // A label stays on its own line (off it, nobody could tell whose it is) and keeps off the other labels and off
@@ -652,6 +728,44 @@ export function drawMap() {
     client.setAttribute("aria-label", CLIENT[session.client]);
     meta.append(client);
     tile.append(meta);
+    // close up: the turns context left or came into, as dots down a short line at the right side, each with its
+    // number; a dot that stands for several neighbouring turns says how many. A short stroke at the side a line
+    // leaves or enters by marks its height there. A dot opens the talk at its turn.
+    const marked = dots.get(session.id);
+    if (marked?.length) {
+      tile.classList.add("has-turns");
+      const column = h("span", "tile-turns");
+      const turns = turnsIn(session.id);
+      const y = (dot: Dot) => H / 2 + dot.at - EDGE; // (within the border)
+      const rail = h("i", "turn-rail");
+      rail.style.top = y(marked[0]) - 7 + "px";
+      rail.style.height = y(marked[marked.length - 1]) - y(marked[0]) + 14 + "px"; // a little past the first dot and the last
+      column.append(rail);
+      marked.forEach((dot, index) => {
+        const numbers = dot.turns.map((turn) => turns[turn].n);
+        const first = turns[dot.turns[0]];
+        for (const side of sides.get(session.id + " " + index) ?? []) {
+          const stroke = h("i", "turn-side " + side);
+          stroke.style.top = y(dot) + "px";
+          column.append(stroke);
+        }
+        const mark = h("span", "turn-dot" + (numbers.length > 1 ? " many" : ""), numbers.length > 1 ? String(numbers.length) : "");
+        mark.style.top = y(dot) + "px";
+        const request = state.snap!.items.find((item) => item.id === first.id && item.kind === "prompt")?.label;
+        mark.title = numbers.length > 1
+          ? "턴 " + numbers.join(", ") + " · 더 확대하면 나뉩니다 · 누르면 대화가 그중 첫 턴으로 갑니다"
+          : (numbers[0] ? "턴 " + numbers[0] : "첫 요청 전") + (request ? " · " + short(request, 40) : "") + " · 누르면 대화가 이 턴으로 갑니다";
+        mark.setAttribute("role", "button");
+        mark.onclick = (event) => { event.stopPropagation(); hidePeek(); act.openChat(session.id, first.id); };
+        column.append(mark);
+        if (numbers.length === 1) {
+          const number = h("span", "turn-n", String(numbers[0]));
+          number.style.top = y(dot) + "px";
+          column.append(number);
+        }
+      });
+      tile.append(column);
+    }
     if (moving === session.id) tile.classList.add("moving");
     tile.onpointerdown = (event) => grab(event, session.id, spot);
     tile.onclick = () => { if (Date.now() - movedAt < 350) return; hidePeek(); act.openChat(session.id); };

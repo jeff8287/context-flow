@@ -149,6 +149,26 @@ async function shot(name: string, settle = 600) {
 async function note(what: string, expression: string) {
   console.log("    " + what + ": " + (await page.eval<string>(expression)));
 }
+/** Fits the map in the window, then zooms it in to k with the wheel about a tile, as a person does. */
+async function zoomAbout(selector: string, k: number) {
+  await press("#fit");
+  await sleep(400);
+  const fitted = await page.eval<number>("Number(getComputedStyle(document.getElementById('world')).getPropertyValue('--k'))");
+  const spot = await page.at(selector);
+  if (!spot) throw new Error("지도에 없습니다: " + selector);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: spot[0], y: spot[1], deltaX: 0, deltaY: -Math.log2(k / fitted) / 0.002 });
+  await sleep(600);
+}
+/** Puts sessions on the map that are not on it. */
+async function putOn(ids: string[]): Promise<string[]> {
+  const put: string[] = [];
+  for (const id of ids) {
+    if (await page.eval<boolean>("document.querySelector('#world .tile[data-id=\"" + id + "\"]') !== null")) continue;
+    await press("#list .row[data-id=\"" + id + "\"]");
+    put.push(id);
+  }
+  return put;
+}
 
 console.log("데모의 그림을 다시 찍습니다 (" + SIZE.width + "×" + SIZE.height + ")");
 try {
@@ -331,12 +351,14 @@ try {
   // close up, time, finding, exporting
   await press(closer);
   await page.eval("document.querySelectorAll('#toasts .toast > button').forEach((one) => one.click()); true"); // the notices of the last steps, put away
-  for (let step = 0; step < 4; step += 1) {
-    if ((await page.eval<string>("document.getElementById('world').dataset.level")) === "near") break;
-    await press("#zoom-in");
-    await sleep(400);
-  }
+  // close up, with the wheel about the session that found the cause: its two forks leave from the dots of two different
+  // turns. (It and its later fork are put on the map for this, and taken off again after.)
+  const putForCause = await putOn([SESSIONS.cause.id, SESSIONS.repro.id]);
+  await zoomAbout(tile("cause"), 2);
+  await page.wait("document.getElementById('world').dataset.level === 'near' && document.querySelectorAll(" + quoted(tile("cause") + " .turn-dot") + ").length === 2", "가까이에서 ‘" + SESSIONS.cause.title + "’에 턴 동그라미 둘이 보이지 않습니다");
+  await note("‘" + SESSIONS.cause.title + "’의 동그라미", "[...document.querySelectorAll(" + quoted(tile("cause") + " .turn-n") + ")].map((one) => one.textContent).join(', ')");
   await shot("19-zoom-near", 900);
+  for (const id of putForCause) await press("#list .row[data-id=\"" + id + "\"]");
   await press("#fit");
   await press("#lanes-toggle");
   await page.wait("!document.getElementById('drawer').hidden", "시간 흐름이 열리지 않았습니다");
@@ -479,6 +501,25 @@ try {
   if (await source("form") !== formBefore) throw new Error("Claude Code 원래 대화가 바뀌었습니다");
   await scrollTalk("start");
   await shot("43-fork-at-end");
+
+  // 17. a session that was given context in nine turns: from further off its lines meet at one place, close up its
+  // neighbouring turns are one dot that says how many, and further in each turn is a dot of its own
+  await press(closer);
+  await page.eval("document.querySelectorAll('#toasts .toast > button').forEach((one) => one.click()); true"); // the notice of the fork's answer, put away
+  await putOn([SESSIONS.guide.id, SESSIONS.map.id, GEMINI_SESSION.id, GEMINI_APP_SESSION.id, AGY_SESSION.id]);
+  const guide = tile("guide");
+  const dotsOfGuide = "[...document.querySelectorAll(" + quoted(guide + " .turn-dot") + ")].map((one) => one.classList.contains('many') ? '(' + one.textContent + ')' : one.nextElementSibling?.textContent ?? '').join(' ')";
+  await press("#fit");
+  await page.wait("document.querySelector(" + quoted(guide) + ") !== null && document.querySelectorAll(" + quoted(guide + " .turn-dot") + ").length === 0", "맞춘 지도에서 ‘" + SESSIONS.guide.title + "’에 동그라미가 없어야 합니다");
+  await shot("45-turns-far", 900);
+  await zoomAbout(guide, 1.4);
+  await page.wait("document.querySelectorAll(" + quoted(guide + " .turn-dot.many") + ").length > 0", "1.4배에서 ‘" + SESSIONS.guide.title + "’의 이웃한 턴이 한 동그라미로 합쳐지지 않았습니다");
+  await note("1.4배의 동그라미 (괄호는 합친 수)", dotsOfGuide);
+  await shot("46-turns-together", 900);
+  await zoomAbout(guide, 2.4);
+  await page.wait("document.querySelectorAll(" + quoted(guide + " .turn-dot") + ").length === 9 && document.querySelectorAll(" + quoted(guide + " .turn-dot.many") + ").length === 0", "2.4배에서 ‘" + SESSIONS.guide.title + "’의 턴 아홉이 따로 보이지 않습니다");
+  await note("2.4배의 동그라미", dotsOfGuide);
+  await shot("47-turns-apart", 900);
 
   // the project list: under the sidebar's projects, the folder the sidebar does not have, found from where a session worked
   await goto("seat-api", 6);

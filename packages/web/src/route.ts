@@ -102,12 +102,13 @@ export function field(tiles: Rect[], alsoX: number[] = [], alsoY: number[] = [],
 /** node: where on the lines the way begins (or ends). gone: how far that is past the tile's edge. edge: where the line meets the tile. */
 interface Port { side: Side; node: number; cost: number; gone: number; edge: [number, number] }
 
-/** Where a way can leave (or enter) a tile by each of its sides: the first line far enough past the edge, if nothing stands before it. */
-function ports(made: Field, tile: Rect, lift: number, least: number, favour: (side: Side) => number): Port[] {
+/** Where a way can leave (or enter) a tile by each of its sides: the first line far enough past the edge, if nothing stands before it.
+ *  y: how high it leaves (or enters) by the left and right sides, where that is not the middle and lift. */
+function ports(made: Field, tile: Rect, lift: number, least: number, favour: (side: Side) => number, y?: number): Port[] {
   const { xs, ys, tiles } = made;
   const nx = xs.length;
   const cx = half((tile.x + tile.r) / 2 + lift);
-  const cy = half((tile.y + tile.b) / 2 + lift);
+  const cy = half(y ?? (tile.y + tile.b) / 2 + lift);
   const others = tiles.filter((other) => !same(other, tile));
   const out: Port[] = [];
   for (const side of SIDES) {
@@ -148,8 +149,9 @@ function natural(a: Rect, b: Rect): [Side, Side] {
 
 /** A way from a to b round every tile, or null when there is none. lift: how far off the middle of the side the line
  *  leaves and enters (two lines between the same tiles keep apart). head: the line ends in an arrowhead, which needs room.
- *  home: the areas the two ends are in; the way keeps out of the others where it can. */
-export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; head?: boolean; home?: number[] } = {}): Way | null {
+ *  home: the areas the two ends are in; the way keeps out of the others where it can. fromY, toY: how high it leaves a
+ *  and enters b by their sides, where that is not the middle (the field must have a line there: field's alsoY). */
+export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; head?: boolean; home?: number[]; fromY?: number; toY?: number } = {}): Way | null {
   const { xs, ys, right, down, usedRight, usedDown, areaRight, areaDown, cost, came, done } = made;
   const home = options.home ?? [];
   const nx = xs.length;
@@ -157,8 +159,8 @@ export function route(made: Field, a: Rect, b: Rect, options: { lift?: number; h
   const lift = options.lift ?? 0;
   const [leave, enter] = natural(a, b);
   const favour = (best: Side) => (side: Side) => (side === best ? 0 : side === OPPOSITE[best] ? 24 : 10);
-  const starts = ports(made, a, lift, CLEAR + 1, favour(leave));
-  const goals = ports(made, b, lift, options.head ? 14 : CLEAR + 1, favour(enter));
+  const starts = ports(made, a, lift, CLEAR + 1, favour(leave), options.fromY);
+  const goals = ports(made, b, lift, options.head ? 14 : CLEAR + 1, favour(enter), options.toY);
   if (!starts.length || !goals.length) return null;
   const goalAt = new Map<number, Port[]>();
   for (const goal of goals) goalAt.set(goal.node, [...(goalAt.get(goal.node) ?? []), goal]);
