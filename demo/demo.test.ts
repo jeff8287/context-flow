@@ -552,10 +552,10 @@ test("a Codex or a Claude Code session is summed up apart, on a copy that is not
     assert.equal(codex.status, 200, JSON.stringify(codex.body));
     assert.match(codex.body.summary.text, /^1\. 목표: /);
     assert.match(codex.body.summary.text, /\(기록 남기지 않음 · 샌드박스 read-only\/readOnly · 승인 never\/never · 훅 꺼짐 · 앱 꺼짐 · MCP 서버 1개 꺼짐 · 플러그인 1개 꺼짐\)$/);
-    // Claude Code: a fork that is not saved, with no tools, no MCP servers and no hooks, in plan mode, asking nobody
+    // Claude Code: a fork that is not saved, with no tools, MCP servers, plugins, commands or hooks, in plan mode, asking nobody
     const claude = await post("/api/summary", { project, session: SESSIONS.form.id });
     assert.equal(claude.status, 200, JSON.stringify(claude.body));
-    assert.match(claude.body.summary.text, /\(기록 남기지 않음 · 도구 없음 · 모드 plan · 물음 none · MCP 없음 · 훅 꺼짐\)$/);
+    assert.match(claude.body.summary.text, /\(기록 남기지 않음 · 도구 없음 · 모드 plan · 물음 none · MCP 없음 · 플러그인 1개 꺼짐 · 명령 없음 · 훅 꺼짐\)$/);
     // neither session was touched, and no session was added
     assert.deepEqual(readFileSync(rolloutPath(SESSIONS.map.id)), records.codex);
     assert.deepEqual(readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)), records.claude);

@@ -119,6 +119,20 @@ export function claudePluginReady(home: string): boolean {
   return Object.keys(installed.plugins ?? {}).some((name) => name.startsWith("context-flow@") && enabled?.[name] !== false);
 }
 
+/** The plugins Claude Code may load for a session in cwd, by the names its enabledPlugins setting takes: those
+ *  installed, those the user's and the folder's settings name, and those the person's account syncs (name@synced).
+ *  Claude Code's own (name@builtin) are not listed anywhere that can be read, and are left out. */
+export function claudePlugins(cwd: string, home = claudeConfigHome()): string[] {
+  const installed = Object.keys(config(join(home, "plugins", "installed_plugins.json")).plugins ?? {});
+  const settings = [join(home, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")];
+  const named = settings.flatMap((path) => Object.keys(config(path).enabledPlugins ?? {}));
+  const synced = folders(join(home, "plugins", "synced")).flatMap((folder) => {
+    const plugins = config(join(home, "plugins", "synced", folder, "manifest.json")).plugins;
+    return Array.isArray(plugins) ? plugins.filter((one) => typeof one?.name === "string").map((one) => one.name + "@synced") : [];
+  });
+  return [...new Set([...installed, ...named, ...synced])];
+}
+
 const onDisk = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 let installing: Promise<void> | undefined;
 

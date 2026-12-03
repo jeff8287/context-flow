@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
-import { claudeLoginHelp, claudeMissing, findClaude } from "./claude-client.ts";
+import { claudeLoginHelp, claudeMissing, claudePlugins, findClaude } from "./claude-client.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
 import { starts, talks } from "./util.ts";
 
@@ -260,12 +260,15 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
     return { answer: () => false, stop() {} };
   }
   const flags = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
-  // asked apart: a copy of the session that is not saved, with no tool, no MCP server and no hook, in plan mode, and
-  // with whatever would ask leave refused at once
-  if (session.apart) flags.push("--resume", session.id, "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--permission-mode", "plan", "--permission-prompts", "none", "--settings", JSON.stringify({ disableAllHooks: true }));
-  // a fork is the other session carried on under an id of its own, from the answer it is to keep as its last
-  else if (session.fork) flags.push("--permission-prompt-tool", "stdio", "--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
-  else flags.push("--permission-prompt-tool", "stdio", session.fresh ? "--session-id" : "--resume", session.id);
+  // asked apart: a copy of the session that is not saved, with no tool, no MCP server, no plugin, no skill or command
+  // and no hook, in plan mode, and with whatever would ask leave refused at once
+  if (session.apart) {
+    const pluginsOff = Object.fromEntries(claudePlugins(session.cwd).map((id) => [id, false]));
+    flags.push("--resume", session.id, "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "plan", "--permission-prompts", "none", "--settings", JSON.stringify({ disableAllHooks: true, enabledPlugins: pluginsOff }));
+  } else if (session.fork) {
+    // a fork is the other session carried on under an id of its own, from the answer it is to keep as its last
+    flags.push("--permission-prompt-tool", "stdio", "--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
+  } else flags.push("--permission-prompt-tool", "stdio", session.fresh ? "--session-id" : "--resume", session.id);
   const model = along.model ?? (session.model && /^claude-/.test(session.model) ? session.model : undefined);
   if (model) flags.push("--model", model);
   for (const dir of along.dirs ?? []) flags.push("--add-dir", dir);
@@ -530,8 +533,8 @@ export const SUMMARY_PROMPT = [
  *  session. It is asked apart (Where.apart): on a copy of the session that its client does not keep, so that the
  *  session's record is not touched and nothing set to wait for it is taken, and with nothing to change anything with
  *  (Codex: a read-only sandbox, no apps, plugins, MCP servers or hooks, and no asking; Claude Code: no tools, no MCP
- *  servers, no hooks, plan mode, and whatever would ask refused). A request for approval that comes all the same is
- *  refused here. wait: how long it may take. */
+ *  servers, plugins, skills, commands or hooks, plan mode, and whatever would ask refused). A request for approval
+ *  that comes all the same is refused here. wait: how long it may take. */
 export function summarize(session: Session, wait = 180_000): Promise<string> {
   if (!starts(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model, apart: true };

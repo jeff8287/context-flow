@@ -296,7 +296,8 @@ function asClaude(args: string[]): void {
       const rows = readFileSync(record, "utf8").split("\n").filter(Boolean).map((row) => JSON.parse(row)).filter(claudeAsks);
       const first = rows[0]?.message?.content;
       const settings = JSON.parse(flag("--settings") ?? "{}");
-      const given = ["기록 남기지 않음", "도구 " + (flag("--tools") === "" ? "없음" : flag("--tools") ?? "기본"), "모드 " + flag("--permission-mode"), "물음 " + flag("--permission-prompts"), args.includes("--strict-mcp-config") ? "MCP 없음" : "MCP 있음", settings.disableAllHooks ? "훅 꺼짐" : "훅 켜짐"];
+      const given = ["기록 남기지 않음", "도구 " + (flag("--tools") === "" ? "없음" : flag("--tools") ?? "기본"), "모드 " + flag("--permission-mode"), "물음 " + flag("--permission-prompts"), args.includes("--strict-mcp-config") ? "MCP 없음" : "MCP 있음",
+        "플러그인 " + Object.values(settings.enabledPlugins ?? {}).filter((enabled) => enabled === false).length + "개 꺼짐", args.includes("--disable-slash-commands") ? "명령 없음" : "명령 있음", settings.disableAllHooks ? "훅 꺼짐" : "훅 켜짐"];
       const text = summaryOf(typeof first === "string" ? first : String(first?.find?.((block: any) => block?.type === "text")?.text ?? ""), rows.length, given);
       out({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
       out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
