@@ -35,6 +35,7 @@ export const SESSIONS: Record<string, { id: string; client: "codex" | "claude"; 
   ci: { id: id(7), client: "codex", project: "api", title: "CI 캐시 설정" },
   logs: { id: id(8), client: "codex", project: "api", title: "로깅 형식 정리" },
   repro: { id: id(9), client: "codex", project: "api", title: "예약 중복 원인 찾기 (3)" },
+  guide: { id: id(10), client: "codex", project: "web", title: "좌석 화면 도움말 모으기" },
   message: { id: id(11), client: "claude", project: "web", title: "예약 실패 안내 문구" },
   map: { id: id(12), client: "codex", project: "web", title: "좌석 배치도 컴포넌트" },
   form: { id: id(13), client: "claude", project: "web", title: "예약 폼 접근성 점검" },

@@ -330,12 +330,40 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     // between two projects: both ends are said in full, since neither project's records hold the other end
     { id: "cfdemo000002", at: now - 2 * HOUR, from: { sessionId: S.tests.id, itemId: finding.id, start: finding.start, end: finding.start + FOR_THE_SCREEN.length, where: place("tests") }, to: { sessionId: S.message.id, where: place("message") }, text: FOR_THE_SCREEN },
   ];
+  // A session of seat-web that gathered the help for the seat screen a piece at a time: nine turns, each given a piece
+  // of what one of four other sessions said. Close up, its tile has a dot for each of those turns; not quite so close,
+  // neighbouring turns are one dot. (It is a little older than ‘좌석 배치도 컴포넌트’, so that the map opens as before.)
+  const guideAt = now - 3 * DAY + 5 * MINUTE;
+  const sources = {
+    gemini: { id: GEMINI_SESSION.id, from: "‘" + GEMINI_SESSION.title + "’ (Gemini CLI)" },
+    app: { id: GEMINI_APP_SESSION.id, from: "‘" + GEMINI_APP_SESSION.title + "’ (Gemini 앱)" },
+    agy: { id: AGY_SESSION.id, from: "‘" + AGY_SESSION.title + "’ (agy CLI)" },
+    map: { id: S.map.id, from: "‘" + S.map.title + "’ (Codex)" },
+  };
+  const gathered: { source: keyof typeof sources; text: string; ask: string; said: string }[] = [
+    { source: "gemini", text: "회색 좌석은 이미 예약된 좌석", ask: "좌석 화면 도움말을 만들어줘. 첫머리에는 이 안내부터.", said: "`help/seat.md`를 만들고 첫머리에 회색 좌석 안내를 넣었습니다." },
+    { source: "app", text: "초록은 고를 수 있는 좌석", ask: "범례의 초록 좌석 설명도 넣어줘.", said: "'좌석 색' 절에 초록 좌석 설명을 넣었습니다." },
+    { source: "map", text: "예약된 좌석은 회색이고 누를 수 없습니다", ask: "배치도에서 회색 좌석은 누를 수 없다는 것도 적어줘.", said: "'좌석 고르기' 절에 적었습니다." },
+    { source: "agy", text: "좌석과 시간은 자리표시자로 두었습니다", ask: "예약한 뒤 오는 확인 메일에 무엇이 들어가는지도 적어줘.", said: "'예약한 뒤' 절에 확인 메일에 좌석과 시간이 들어간다고 적었습니다." },
+    { source: "app", text: "회색은 이미 예약된 좌석입니다", ask: "범례의 회색 설명과 도움말 첫머리가 같은 말인지 맞춰줘.", said: "두 곳을 모두 '이미 예약된 좌석'으로 맞췄습니다." },
+    { source: "gemini", text: "좌석 도움말을 만들었습니다", ask: "먼저 만든 도움말 파일과 겹치는지 봐줘.", said: "`seat-help.md`와 겹치는 문장 하나를 지우고 그 파일로 가는 링크를 달았습니다." },
+    { source: "map", text: "`SeatMap` 컴포넌트를 만들었습니다", ask: "배치도 컴포넌트 이름을 개발자 메모로 남겨줘.", said: "맨 아래 개발자 메모에 `SeatMap`을 적었습니다." },
+    { source: "agy", text: "예약 확인 메일 문구를 적었습니다", ask: "메일 문구 파일이 어디 있는지도 메모에 남겨줘.", said: "개발자 메모에 `confirm-mail.md`의 자리를 적었습니다." },
+    { source: "app", text: "seat-legend.md에 좌석 색의 뜻을 정리했습니다", ask: "범례 문서로 가는 링크를 도움말 끝에 달아줘.", said: "도움말 끝에 `seat-legend.md`로 가는 링크를 달았습니다." },
+  ];
+  const guideTurns = gathered.map((one, n) => {
+    const piece = cut(sources[one.source].id, one.text);
+    const sent: Transfer = { id: "cfdemo" + String(n + 3).padStart(6, "0"), at: guideAt + n * 2 * MINUTE, from: { sessionId: sources[one.source].id, itemId: piece.id, start: piece.start, end: piece.start + one.text.length }, to: { sessionId: S.guide.id }, text: one.text };
+    transfers.push(sent);
+    return { at: sent.at, prompt: withBlocks(one.ask, [pieceBlock({ id: sent.id, from: sources[one.source].from, kind: "답변", text: one.text })]), steps: [{ say: one.said, last: true }] };
+  });
   writeFileSync(join(FLOW, "transfers.jsonl"), transfers.map(line).join(""));
   const again = new DatabaseSync(join(CODEX, "state_5.sqlite"));
   codexThread(again, { id: S.docs.id, cwd: api.root, title: S.docs.title, at: now - 3 * HOUR }, [{
     at: now - 3 * HOUR, prompt: withBlocks("예약 API 문서에 새 오류 응답을 추가해줘.", [pieceBlock({ id: transfers[0].id, from: "‘" + S.fix.title + "’ (Codex)", kind: "답변", text: NEW_ERROR })]),
     steps: [{ change: { path: join(api.root, "docs", "api.md"), diff: "@@ -41,2 +41,3 @@ POST /reservations\n | 201 | 예약됨 |\n | 400 | 요청 형식 오류 |\n+| 409 | SEAT_TAKEN: 같은 좌석·시간대에 예약이 이미 있음. 좌석 목록을 다시 불러올 것 |" } }, { say: "`docs/api.md`의 `POST /reservations` 응답 표에 `409 SEAT_TAKEN`을 추가했습니다.", last: true }],
   }]);
+  codexThread(again, { id: S.guide.id, cwd: web.root, title: S.guide.title, at: guideAt }, guideTurns);
   again.close();
   claudeSession({ id: S.message.id, cwd: web.root, title: S.message.title }, [
     { at: now - 2 * HOUR, user: withBlocks("좌석이 이미 예약됐을 때 화면에 띄울 안내를 넣어줘.", [pieceBlock({ id: transfers[1].id, from: "‘" + S.tests.title + "’ (Claude Code, 프로젝트 " + api.name + ")", kind: "답변", text: FOR_THE_SCREEN })]) },
@@ -349,8 +377,11 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const whole = await buildSnapshot(projects, assigned, now, transfers, [], noLive);
   const links: Record<string, number> = {};
   for (const link of whole.snapshot.links) links[link.kind] = (links[link.kind] ?? 0) + 1;
-  const wanted = { fork: 2, paste: 1, transfer: 2, subagent: 1 };
+  const wanted = { fork: 2, paste: 1, transfer: 11, subagent: 1 };
   for (const [kind, count] of Object.entries(wanted)) if (links[kind] !== count) throw new Error("the demo's records should give " + count + " " + kind + " link(s), and give " + (links[kind] ?? 0) + ": " + JSON.stringify(links));
+  // each of the nine turns of the session that gathered the help came in with a piece of its own
+  const into = new Set(whole.snapshot.links.filter((link) => link.kind === "transfer" && link.to.sessionId === S.guide.id).map((link) => link.to.itemId));
+  if (into.size !== gathered.length) throw new Error("‘" + S.guide.title + "’ should be given a piece in each of its " + gathered.length + " turns, and is given pieces in " + into.size);
   // the two forks of the session that found the cause were made from two different turns of it: before its second request, and before its third
   const asked = whole.snapshot.items.filter((item) => item.sessionId === S.cause.id && item.kind === "prompt").map((item) => item.id);
   const before = ["fix", "repro"].map((name) => whole.snapshot.links.find((link) => link.kind === "fork" && link.to.sessionId === S[name].id)?.from.itemId);

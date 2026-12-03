@@ -41,7 +41,7 @@ function say(session: string, text: string): string {
 test("the demo's records tell its story: two forks from different turns of one session, a pasted finding, two pieces sent (one to another project), two files changed by two sessions", { skip }, async () => {
   useDemoHomes();
   const made = await make();
-  assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 2, paste: 1 });
+  assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 11, paste: 1 });
   const { snapshot } = await read();
   const paste = snapshot.links.find((link) => link.kind === "paste");
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
