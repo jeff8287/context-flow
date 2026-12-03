@@ -426,7 +426,7 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .composer .later:hover { border-color: var(--ink); }
 .ctx-card.wait, .ctx-card.found { border-style: dashed; border-left-style: solid; }
 #chat.no-send > .composer { display: none; }
-#chat .record-only { margin: 0; padding: 10px 14px; color: var(--muted); border-top: 1px solid var(--edge); }
+.composer .waits-note { flex: 1; margin: 0; padding: 5px 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .tab.t-trace { margin-left: auto; color: var(--ink); text-decoration: underline; font-weight: 500; }
 #chat.ctx-on > .ctx.trace { display: flex; flex-direction: column; padding-top: 12px; }
 .trace-stop { flex: none; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 12px; border: 1px solid var(--edge); border-left: 4px solid var(--c); border-radius: 10px; background: var(--surface); color: var(--ink); text-align: left; }

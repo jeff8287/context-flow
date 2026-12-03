@@ -53,10 +53,10 @@ test("the demo's records tell its story: a fork, a pasted finding, two pieces se
   const app = snapshot.sessions.find((session) => session.id === GEMINI_APP_SESSION.id);
   assert.deepEqual([app?.client, app?.projectId, app?.counts], ["antigravity", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
   assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_APP_SESSION.id && item.kind === "change")?.operation, "create");
-  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent" });
+  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready" });
 });
 
-test("a piece set to wait goes with the next thing typed in the session's own window, for a session of either client, and is then a line", { skip }, async () => {
+test("a piece set to wait goes with the next thing typed in the session's own window, for a session of any client, and is then a line", { skip }, async () => {
   useDemoHomes();
   const before = await read();
   const sentence = "화면 쪽에서 알아야 할 것";
@@ -66,18 +66,18 @@ test("a piece set to wait goes with the next thing typed in the session's own wi
   const text = answer.text.slice(start, start + 60);
   const wait = (to: string, id: string) => ({ id, at: Date.now(), from: { sessionId: answer.sessionId, itemId: answer.id, start, end: start + text.length }, to: { sessionId: to }, text,
     block: pieceBlock({ id, from: "‘" + SESSIONS.tests.title + "’ (Claude Code)", kind: "답변", text }) });
-  queuePieces([wait(SESSIONS.ci.id, "cftestcodex01"), wait(SESSIONS.batch.id, "cftestclaude1")]);
-  assert.equal((await read()).snapshot.waiting.length, 2);
+  const to = [[SESSIONS.ci.id, "cftestcodex01", "ci"], [SESSIONS.batch.id, "cftestclaude1", "batch"], [GEMINI_SESSION.id, "cftestgemini1", "gemini"], [GEMINI_APP_SESSION.id, "cftestgemapp1", "gemini-app"]];
+  queuePieces(to.map(([session, id]) => wait(session, id)));
+  assert.equal((await read()).snapshot.waiting.length, 4);
 
-  assert.match(say("ci", "이어서 해줘"), /조각 1개/);
-  assert.match(say("batch", "이어서 해줘"), /조각 1개/);
+  for (const [, , name] of to) assert.match(say(name, "이어서 해줘"), /조각 1개/);
   const { snapshot, bodies } = await read();
   assert.equal(snapshot.waiting.length, 0);
-  for (const [to, id] of [[SESSIONS.ci.id, "cftestcodex01"], [SESSIONS.batch.id, "cftestclaude1"]]) {
+  for (const [session, id] of to) {
     const link = snapshot.links.find((one) => one.id === "transfer:" + id);
     assert.equal(link?.from.sessionId, SESSIONS.tests.id);
-    assert.equal(link?.to.sessionId, to);
-    const said = [...bodies.values()].filter((item) => item.sessionId === to && item.kind === "answer").at(-1);
+    assert.equal(link?.to.sessionId, session);
+    const said = [...bodies.values()].filter((item) => item.sessionId === session && item.kind === "answer").at(-1);
     assert.match(said?.text ?? "", /함께 받은 조각 1개/);
   }
   // nothing waits for it any more: the next thing typed goes alone

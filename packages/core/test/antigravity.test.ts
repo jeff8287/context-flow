@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { antigravityFolders, readAntigravitySessions } from "../src/antigravity.ts";
+import { pieceBlock, transferLinks } from "../src/links.ts";
 import type { Project } from "../src/model.ts";
 
 // Steps written the way Gemini.app 1.150.3 writes them (field numbers read off its records).
@@ -32,6 +33,9 @@ const result = (type: string, body: Uint8Array) => field(140, field(2, field(6, 
 const edited = (id: string, at: number, status: number, path: string, kind: number, lines: [number, string][]) =>
   step(132, status, meta(id, at), result("FileEdit", bytes(field(1, kind), field(2, path), field(3, field(3, bytes(...lines.map(([sign, text]) => field(3, bytes(...(text ? [field(1, text)] : []), field(2, sign))))))))));
 const ran = (id: string, at: number) => step(132, 3, meta(id, at), result("RunCommand", field(6, "printf x > shell.txt")));
+/** A system message a PreInvocation hook put in the conversation, as the app writes it. */
+const injected = (id: string, at: number, text: string) =>
+  step(101, 3, meta(id, at), field(114, bytes(field(1, "The following system message was injected by a PreInvocation hook:\n" + text), field(3, "hook_json_PreInvocation"))));
 
 function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "cf-antigravity-"));
@@ -116,4 +120,27 @@ test("Gemini app conversations are of the project their folder is in; one kept i
   assert.deepEqual(notes, ["Gemini 앱 대화 1개는 기록이 암호화된 예전 형식이라 읽지 못했습니다.", "Gemini 앱 기록에서 모양을 알아보지 못한 단계 1개는 뺐습니다."]);
   assert.deepEqual([...antigravityFolders(home).keys()].sort(), [root, inner, join(home, "other")].sort());
   assert.equal(antigravityFolders(home).get(root), Date.UTC(2026, 11, 3, 0, 5, 0, 123));
+});
+
+test("what a PreInvocation hook put in a Gemini app conversation is read beside the prompt it went with", (t) => {
+  const { home, summary, steps, close } = fixture(t);
+  const root = join(home, "repo");
+  summary("c1", root);
+  close();
+  const block = pieceBlock({ id: "cf654", from: "‘a’ (Codex)", kind: "답변", text: "TOTAL" });
+  steps("c1", [
+    said("u1", T0, "이어서 해줘"),
+    injected("h1", T0 + 10, "(실어 보낸 맥락)\n\n" + block),
+    answer("r1", T0 + 1000, "TOTAL을 받았습니다"),
+    said("u2", T0 + 2000, "다음 요청"),
+    injected("h2", T0 + 2010, "조각이 아닌 다른 훅의 안내"),
+    answer("r2", T0 + 3000, "DONE"),
+  ]);
+  const [found] = readAntigravitySessions(project(root), home).transcripts;
+  assert.deepEqual(found.items.map((item) => [item.id, item.kind, item.added?.includes('<context-piece id="cf654"') ?? null]), [
+    ["c1:u1", "prompt", true], ["c1:r1", "answer", null], ["c1:u2", "prompt", null], ["c1:r2", "answer", null],
+  ]);
+  const links = transferLinks([{ id: "cf654", at: 1, from: { sessionId: "a", itemId: "a:1", start: 0, end: 5 }, to: { sessionId: "c1" }, text: "TOTAL", via: "hook" }],
+    [{ id: "a:1", sessionId: "a", turnId: null, kind: "answer", at: 0, text: "TOTAL" }, ...found.items]);
+  assert.deepEqual(links.map((link) => [link.id, link.to.itemId, link.to.at]), [["transfer:cf654", "c1:u1", T0]]);
 });

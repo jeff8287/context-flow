@@ -193,6 +193,31 @@ test("a piece set to wait goes with the next prompt of its session, once, and is
   delete process.env.CONTEXT_FLOW_HOME;
 });
 
+test("the hook answers Gemini CLI at BeforeAgent, and the Gemini app at the first call of its model in a turn", () => {
+  const home = join(scratchDir, "flow-home-gemini");
+  process.env.CONTEXT_FLOW_HOME = home;
+  const hook = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugin", "context-flow", "hooks", "along.sh");
+  const run = (asked: object) => spawnSync("sh", [hook], { input: JSON.stringify(asked), env: { ...process.env, CONTEXT_FLOW_HOME: home, CONTEXT_FLOW_NODE: process.execPath }, encoding: "utf8" }).stdout;
+  const row = (id: string, to: string, text: string): Pending => ({ id, at: 10, from: { sessionId: "a", itemId: "a:1", start: 0, end: text.length }, to: { sessionId: to }, text, block: pieceBlock({ id, from: "‘a’ (Codex)", kind: "답변", text }) });
+  queuePieces([row("cg1", "cli", "제미니 CLI에게"), row("ca1", "app", "제미니 앱에게")]);
+  const cli = JSON.parse(run({ session_id: "cli", hook_event_name: "BeforeAgent", prompt: "이어서", cwd: "/work/app", transcript_path: "/x/.gemini/tmp/app/chats/session-1.jsonl" }));
+  assert.equal(cli.hookSpecificOutput.hookEventName, "BeforeAgent");
+  assert.ok(cli.hookSpecificOutput.additionalContext.includes('<context-piece id="cg1"'));
+  // a later call of the app's model in the same turn takes nothing: the pieces go with the first
+  assert.equal(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 1, initialNumSteps: 4 }), "");
+  assert.deepEqual(readPending().map((one) => one.id), ["ca1"]);
+  const app = JSON.parse(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 0, initialNumSteps: 3, workspacePaths: ["/work/app"] }));
+  assert.deepEqual(Object.keys(app), ["injectSteps"]);
+  assert.ok(app.injectSteps[0].systemMessage.systemMessage.includes("\n제미니 앱에게\n</context-piece>"));
+  assert.deepEqual(readTransfers().map((one) => [one.id, one.to.sessionId, one.via]), [["cg1", "cli", "hook"], ["ca1", "app", "hook"]]);
+  // the app gives the model a system message whole up to 48 KiB: a long piece goes in part, within 15,000 characters
+  queuePieces([row("ca2", "app", "가나다라마바사아자차".repeat(2000))]);
+  const cut: string = JSON.parse(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 0 })).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(cut.length <= 15000 && cut.length > 14000 && Buffer.byteLength(cut) < 48 * 1024, String(cut.length));
+  assert.ok(cut.includes('<context-piece id="ca2"') && cut.endsWith("</context-piece>"));
+  delete process.env.CONTEXT_FLOW_HOME;
+});
+
 test("what a hook put with a prompt is read beside it in a Codex rollout, and ties the piece to that prompt", async () => {
   const path = join(scratchDir, "hooked.jsonl");
   const item = (at: string, turn: string, body: unknown) => line({ timestamp: at, type: "event_msg", payload: { type: "item_completed", turn_id: turn, completed_at_ms: Date.parse(at), item: body } });
@@ -235,6 +260,27 @@ test("the hook is ready in Codex only once it is installed and approved", () => 
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
   assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent" });
+});
+
+test("the hook is ready in Gemini CLI once its extension is installed or linked and not turned off, and in the Gemini app once its plugin is installed and on", () => {
+  const codex = join(scratchDir, "codex-home-g");
+  const claude = join(scratchDir, "claude-home-g");
+  const gemini = join(scratchDir, "gemini-cli-home");
+  const app = join(scratchDir, "gemini-app-config");
+  const states = () => { const { gemini: cli, antigravity } = hookStates(codex, claude, gemini, app); return [cli, antigravity]; };
+  assert.deepEqual(states(), ["absent", "absent"]);
+  mkdirSync(join(gemini, "extensions", "context-flow"), { recursive: true });
+  writeFileSync(join(gemini, "extensions", "context-flow", ".gemini-extension-install.json"), JSON.stringify({ source: "/repo/plugin", type: "link" }));
+  mkdirSync(join(app, "plugins", "context-flow"), { recursive: true });
+  writeFileSync(join(app, "plugins", "context-flow", "hooks.json"), "{}");
+  assert.deepEqual(states(), ["ready", "ready"]);
+  // `gemini extensions disable` and `agy plugin disable`
+  writeFileSync(join(gemini, "extensions", "extension-enablement.json"), JSON.stringify({ "context-flow": { overrides: ["/home/someone/*", "!/home/someone/*"] } }));
+  writeFileSync(join(app, "config.json"), JSON.stringify({ plugins: { "context-flow": { enabled: false } } }));
+  assert.deepEqual(states(), ["absent", "absent"]);
+  writeFileSync(join(gemini, "extensions", "extension-enablement.json"), JSON.stringify({ "context-flow": { overrides: ["/home/someone/*"] } }));
+  writeFileSync(join(app, "config.json"), JSON.stringify({ plugins: { "context-flow": { enabled: true } } }));
+  assert.deepEqual(states(), ["ready", "ready"]);
 });
 
 // ---------- pastes and following a piece ----------

@@ -36,6 +36,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Claude 데스크톱 앱만 있어도 화면에서 Claude 세션을 시작하고 이어 쓰고 고쳐 보냅니다. 새 세션 창이 쓰는 Claude Code와 로그인 상태를 보여 주고, 걸어 두기에 필요한 플러그인을 단추로 설치합니다 | 새 세션 → Claude Code | [USAGE.md](USAGE.md#macos에서-claude-데스크톱-앱만-쓰는-경우) | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 | Gemini CLI 세션의 요청, 답변, 성공한 파일 변경을 읽습니다. 생성과 수정을 구분하고 목록, 지도, 시간 흐름에 마름모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 | Gemini 데스크톱 앱의 코드 모드(Antigravity)에서 나눈 대화를 읽습니다. Gemini CLI와 따로 'Gemini 앱'으로, 목록, 지도, 시간 흐름에 세모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 13절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini CLI와 Gemini 앱 세션에도 조각을 걸어 둡니다. 그 세션에 터미널이나 앱에서 다음 말을 치면 훅이 조각을 싣고, 지도에 실선이 생깁니다. Gemini CLI는 `plugin` 폴더를 확장으로, Gemini 앱은 `plugin/context-flow`를 `agy` 플러그인으로 설치합니다 | 그 세션의 대화창 아래 '다음 말에 싣기', 지도의 타일에 조각 끌어 놓기 | [USAGE.md](USAGE.md) 4절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 
 ## 기록을 읽는 법이 바뀐 것
 
@@ -60,6 +61,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 - **요청 수가 줄어 보일 수 있습니다.** 되감은 Claude Code 세션은 버려진 턴이 대화에서 빠지고 접힌 줄로 옮겨 갑니다.
 - **접힌 말은 대화가 아닙니다.** 에이전트가 더는 기억하지 못하는 말이라서 고쳐 보낼 수 없고, 요청 수와 붙여넣기 찾기에 들어가지 않고, 내보낸 파일에 글이 들어가지 않습니다. 조각은 담아서 보낼 수 있습니다.
 - **Codex 데스크톱 앱이 열어 둔 스레드**에는 여전히 이 화면에서 바로 보낼 수 없습니다(걸어 두기를 씁니다). 그런 스레드에서 세션을 갈라 내는 것, 곧 고쳐 보내기는 됩니다.
+- 플러그인이 0.1.2가 됐습니다. Codex와 Claude Code에서 하는 일은 그대로라 다시 설치하지 않아도 됩니다. Gemini CLI와 Gemini 앱에는 새로 설치합니다([USAGE.md](USAGE.md) 4절).
 - 서비스가 떠 있는 채로 `npm run service -- install`을 다시 돌리면 실패하던 것을 고쳤습니다([#7](https://github.com/jeff8287/context-flow/pull/7)).
 
 ## 개발

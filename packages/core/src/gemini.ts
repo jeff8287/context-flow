@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { HOME } from "./home.ts";
-import { withoutPieces } from "./links.ts";
+import { PIECE_MARK, withoutPieces } from "./links.ts";
 import type { Item, Project, Session } from "./model.ts";
 import { ms, oneLine, within } from "./util.ts";
 
@@ -132,6 +132,20 @@ function contentText(value: unknown): string {
   }).filter(Boolean).join("\n").trim();
 }
 
+// What a BeforeAgent hook put with a prompt is a text part of the prompt's own: <hook_context>…</hook_context>, with
+// the hook's < and > written as &lt; and &gt; (Gemini CLI 0.72). The prompt as typed is in displayContent.
+const HOOK_OPEN = "<hook_context>";
+const HOOK_CLOSE = "</hook_context>";
+const hooked = (part: unknown) => string(object(part)?.text).startsWith(HOOK_OPEN);
+
+/** The pieces a hook put with a prompt, as the hook wrote them. */
+function hookContext(parts: unknown[]): string {
+  return parts.filter(hooked).map((part) => {
+    const wrapped = string(object(part)?.text);
+    return wrapped.slice(HOOK_OPEN.length, wrapped.endsWith(HOOK_CLOSE) ? -HOOK_CLOSE.length : undefined).replaceAll("&lt;", "<").replaceAll("&gt;", ">");
+  }).filter((text) => text.includes(PIECE_MARK)).join("\n\n");
+}
+
 type Change = Pick<Item, "path" | "text" | "operation">;
 
 function fileChange(call: Record<string, unknown>, cwd: string): Change | undefined {
@@ -170,10 +184,14 @@ function parse(doc: Record<string, unknown>, cwd: string, path: string, mtime: n
       items.push({ id: id + ":" + key + ":" + part, sessionId: id, turnId, kind, at: time, text, ...more });
     };
     if (message.type === "user") {
+      const parts = Array.isArray(message.content) ? message.content : [message.content];
+      const sent = contentText(parts.filter((part) => !hooked(part)));
+      if (sent.startsWith("<session_context>")) continue; // what Gemini CLI 0.72 tells the model first, before anything is said
       turnId = key;
       open = true;
-      const text = contentText(message.displayContent) || contentText(message.content);
-      if (text) push("prompt", "prompt", text);
+      const text = contentText(message.displayContent) || sent;
+      const added = hookContext(parts);
+      if (text) push("prompt", "prompt", text, at, added ? { added } : {});
     } else if (message.type === "gemini") {
       model = string(message.model) || model;
       const calls = list(message.toolCalls);
