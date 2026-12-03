@@ -35,6 +35,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
 | Claude 데스크톱 앱만 있어도 화면에서 Claude 세션을 시작하고 이어 쓰고 고쳐 보냅니다. 새 세션 창이 쓰는 Claude Code와 로그인 상태를 보여 주고, 걸어 두기에 필요한 플러그인을 단추로 설치합니다 | 새 세션 → Claude Code | [USAGE.md](USAGE.md#macos에서-claude-데스크톱-앱만-쓰는-경우) | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 | Gemini CLI 세션의 요청, 답변, 성공한 파일 변경을 읽습니다. 생성과 수정을 구분하고 목록, 지도, 시간 흐름에 마름모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini 데스크톱 앱의 코드 모드(Antigravity)에서 나눈 대화를 읽습니다. Gemini CLI와 따로 'Gemini 앱'으로, 목록, 지도, 시간 흐름에 세모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 13절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 
 ## 기록을 읽는 법이 바뀐 것
 

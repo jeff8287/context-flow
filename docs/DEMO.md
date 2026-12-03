@@ -4,7 +4,7 @@
 
 ## 준비
 
-Node.js 23.6 이상이 필요합니다(`node --version`). Codex, Claude Code, Gemini CLI는 설치할 필요가 없습니다.
+Node.js 23.6 이상이 필요합니다(`node --version`). Codex, Claude Code, Gemini CLI, Gemini 앱은 설치할 필요가 없습니다.
 
 ```sh
 npm install
@@ -36,6 +36,7 @@ npm run demo
 | seat-web | 예약 실패 안내 문구 | Claude Code | API 프로젝트에서 조각을 받아 안내 문구를 넣었다 |
 | seat-web | 예약 폼 접근성 점검 | Claude Code | 위 세션과 같은 파일을 고쳤다. 중간에 대화를 한 번 되감았다 |
 | seat-web | 좌석 안내 문구 검토 | Gemini CLI | 나흘 전에 예약 화면의 도움말 파일을 만들었다 |
+| seat-web | 좌석 범례 문서 | Gemini 앱 | 닷새 전에 좌석 색의 뜻을 적은 문서를 만들었다 |
 | seat-web | 좌석 배치도 컴포넌트 | Codex | 사흘 전의 무관한 일. 둘째 요청을 앱에서 고쳐 다시 보냈다 |
 
 ## 1. 지도를 읽는다
@@ -285,6 +286,12 @@ seat-api가 지도에 올라오고 길이 '예약 중복 원인 찾기'까지 �
 
 ![Gemini CLI 세션의 마름모 표시와 파일 생성 기록](img/37-gemini-history.png)
 
+## 13. Gemini 앱 기록을 본다
+
+같은 `seat-web`에서 **좌석 범례 문서**를 지도에 올립니다. Gemini 데스크톱 앱의 코드 모드에서 나눈 대화이고, 목록, 타일, 시간 흐름에 세모로 나옵니다. 대화를 열면 **작업 과정** 줄에 `만든 파일 seat-legend.md`가 나오고, 입력칸 자리에는 Gemini 앱에서 이어 쓰라는 안내가 있습니다.
+
+![Gemini 앱 세션의 세모 표시와 파일 생성 기록](img/38-gemini-app.png)
+
 ## 끝내기
 
 `npm run demo`를 돌린 터미널에서 Ctrl+C를 누릅니다. 데모가 만든 것은 모두 `demo/home`에 있고, 지워도 됩니다. 데모를 끈 뒤 그 탭을 새로 고치면 '서버가 꺼져 있습니다' 화면이 나옵니다. 데모를 다시 띄우면 그 탭이 저절로 돌아옵니다.
@@ -295,7 +302,7 @@ seat-api가 지도에 올라오고 길이 '예약 중복 원인 찾기'까지 �
 |---|---|---|
 | 기록을 읽고 선을 긋는 코드, 서버, 화면 | 실제 코드 그대로 | 같음 |
 | 조각을 싣는 훅 | 저장소의 실제 훅 스크립트 | 같은 스크립트를 클라이언트가 부름 |
-| 기록의 형식 | Codex·Claude Code는 실제 형식, Gemini CLI는 0.32.1의 JSON 형식 | 같음. Gemini CLI 0.72.0의 JSONL은 단위 시험에서 읽음 |
+| 기록의 형식 | Codex·Claude Code는 실제 형식, Gemini CLI는 0.32.1의 JSON 형식, Gemini 앱은 1.150.3의 SQLite·protobuf 형식 | 같음. Gemini CLI 0.72.0의 JSONL은 단위 시험에서 읽음 |
 | 세션의 내용 | 지어낸 이야기 | 내 세션 |
 | 클라이언트 | `demo/agent.ts`가 같은 프로토콜로 대답 | Codex, Claude Code |
 | 답하는 것 | 받은 것을 되짚는 대역. 모델 없음 | 그 세션의 모델 |

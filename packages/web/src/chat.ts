@@ -12,6 +12,7 @@ import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session,
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
+import { talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
@@ -511,7 +512,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && session.client !== "gemini" && top(session) && !state.bundle) {
+  if (who === "user" && session && talks(session.client) && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -722,7 +723,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && session.client !== "gemini" && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && talks(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
@@ -2391,8 +2392,8 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     wantModel = "";
     dropRedo();
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
-    if (session.client === "gemini") {
-      if (!state.bundle) box.append(h("p", "record-only", "대화는 Gemini CLI 터미널에서 이어서 쓸 수 있습니다."));
+    if (!talks(session.client)) {
+      if (!state.bundle) box.append(h("p", "record-only", "대화는 " + (session.client === "gemini" ? "Gemini CLI 터미널" : CLIENT[session.client]) + "에서 이어서 쓸 수 있습니다."));
     } else {
       const form = h("form", "composer");
       composer(form, id);
@@ -2422,7 +2423,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   tune();
   if (state.tab === "context") drawContext(session);
   if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
-  if (same && have.count === count && (session.client !== "gemini" || have.updatedAt === session.updatedAt) && !focus) return;
+  if (same && have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus) return;
   if (quiet && same && body.scrollHeight - body.scrollTop - body.clientHeight > 80) return; // the user is reading further up: do not move the page under them
   have = { id, count, updatedAt: session.updatedAt };
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));

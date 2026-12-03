@@ -1,0 +1,217 @@
+// Reads what the Gemini desktop app's Code Mode (Antigravity) keeps of its conversations. Read-only.
+//   ~/.gemini/antigravity/conversation_summaries.db   one row a conversation: its title, folders, status and times
+//   ~/.gemini/antigravity/conversations/<id>.db       one row a step, its contents protobuf-encoded
+// There is no published schema for the steps. The field numbers below were read off the records of Gemini.app
+// 1.150.3 (see docs/USAGE.md); a step whose shape is not this one is passed over and counted in a note. Older
+// conversations are kept as encrypted <id>.pb files, and are only counted.
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { geminiHome } from "./gemini.ts";
+import { withoutPieces } from "./links.ts";
+import type { Item, Project, Session } from "./model.ts";
+import { ms, oneLine, within } from "./util.ts";
+
+export function antigravityHome(): string {
+  return process.env.CONTEXT_FLOW_ANTIGRAVITY_HOME || join(geminiHome(), "antigravity");
+}
+
+// ---------- protobuf, as far as the records need ----------
+
+type Field = { number: number; value: number | Uint8Array };
+
+function fieldsOf(bytes: Uint8Array): Field[] {
+  const fields: Field[] = [];
+  let at = 0;
+  const varint = () => {
+    let value = 0;
+    let shift = 0;
+    for (;;) {
+      if (at >= bytes.length) throw new Error("truncated");
+      const byte = bytes[at++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+      shift += 7;
+    }
+  };
+  while (at < bytes.length) {
+    const key = varint();
+    const number = Math.floor(key / 8);
+    const wire = key % 8;
+    if (wire === 0) fields.push({ number, value: varint() });
+    else if (wire === 2) {
+      const length = varint();
+      if (at + length > bytes.length) throw new Error("truncated");
+      fields.push({ number, value: bytes.subarray(at, at + length) });
+      at += length;
+    } else if (wire === 1) at += 8;
+    else if (wire === 5) at += 4;
+    else throw new Error("unknown wire type " + wire);
+  }
+  return fields;
+}
+
+/** The first field at the end of a path of field numbers, or undefined. */
+function pick(bytes: Uint8Array | undefined, ...path: number[]): number | Uint8Array | undefined {
+  let here: number | Uint8Array | undefined = bytes;
+  for (const number of path) {
+    if (!(here instanceof Uint8Array)) return undefined;
+    here = fieldsOf(here).find((field) => field.number === number)?.value;
+  }
+  return here;
+}
+
+/** Every field of one number at the end of a path. */
+function every(bytes: Uint8Array | undefined, path: number[], number: number): (number | Uint8Array)[] {
+  const parent = path.length ? pick(bytes, ...path) : bytes;
+  return parent instanceof Uint8Array ? fieldsOf(parent).filter((field) => field.number === number).map((field) => field.value) : [];
+}
+
+const decoder = new TextDecoder();
+const text = (value: number | Uint8Array | undefined) => (value instanceof Uint8Array ? decoder.decode(value) : "");
+const whole = (value: number | Uint8Array | undefined) => (typeof value === "number" ? value : undefined);
+
+// ---------- what the steps are ----------
+
+/** CortexStepType and CortexStepStatus values seen in the records. A user input says what was typed in 19.2; a planner
+ *  response says its words in 20.1 and the tool calls it makes in 20.7; a tool call's result is in 140.2.6. */
+const STEP = { userInput: 14, plannerResponse: 15, toolCall: 132 } as const;
+const STATUS = { done: 3 } as const;
+/** FileEdit: kind 1 made the file, 3 changed it; each line of its diff says 1 inserted, 2 deleted, 3 unchanged. */
+const FILE_EDIT = "type.googleapis.com/exa.cortex.core.tools.FileEdit";
+const LINE_SIGN: Record<number, string> = { 1: "+", 2: "-", 3: " " };
+
+/** When a step was made: its metadata's first timestamp (seconds and nanoseconds). */
+function stepTime(payload: Uint8Array): number {
+  const seconds = whole(pick(payload, 5, 1, 1)) ?? 0;
+  const nanos = whole(pick(payload, 5, 1, 2)) ?? 0;
+  return seconds * 1000 + Math.floor(nanos / 1e6);
+}
+
+/** A file a tool call changed, from its FileEdit result: the path, a diff of the change, and whether it made the file. */
+function fileEdit(payload: Uint8Array): Pick<Item, "path" | "text" | "operation"> | undefined {
+  const result = every(payload, [140, 2], 6).find((one) => text(pick(one as Uint8Array, 1)) === FILE_EDIT);
+  const edit = result instanceof Uint8Array ? pick(result, 2) : undefined;
+  if (!(edit instanceof Uint8Array)) return undefined;
+  const path = text(pick(edit, 2));
+  if (!path) return undefined;
+  const kind = whole(pick(edit, 1));
+  const lines = every(edit, [3], 3).flatMap((hunk) => every(hunk as Uint8Array, [], 3));
+  const diff = lines.map((line) => (LINE_SIGN[whole(pick(line as Uint8Array, 2)) ?? 0] ?? " ") + text(pick(line as Uint8Array, 1))).join("\n");
+  return { path, text: diff, ...(kind === 1 ? { operation: "create" as const } : kind === 3 ? { operation: "edit" as const } : {}) };
+}
+
+// ---------- the conversations ----------
+
+interface Summary { id: string; title: string; folders: string[]; updatedAt: number; running: boolean }
+
+function summaries(home: string): Summary[] {
+  const path = join(home, "conversation_summaries.db");
+  if (!existsSync(path)) return [];
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const rows = db.prepare("select conversation_id, title, workspace_uris, last_modified_time, status, not_fully_idle from conversation_summaries where nesting_depth = 0").all() as Record<string, unknown>[];
+    return rows.map((row) => {
+      let folders: string[] = [];
+      try {
+        folders = (JSON.parse(String(row.workspace_uris ?? "[]")) as unknown[]).filter((one): one is string => typeof one === "string" && one.startsWith("file://")).map((one) => decodeURIComponent(new URL(one).pathname));
+      } catch { /* no folders */ }
+      const status = String(row.status ?? "");
+      return { id: String(row.conversation_id), title: String(row.title ?? ""), folders, updatedAt: ms(String(row.last_modified_time ?? "").replace(" ", "T")), running: status === "CASCADE_RUN_STATUS_RUNNING" || status === "CASCADE_RUN_STATUS_BUSY" || Number(row.not_fully_idle) === 1 };
+    });
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
+export interface AntigravityTranscript { session: Session; items: Item[]; open: boolean }
+
+/** One conversation's steps. Its item ids are the steps' own ids: a step undone in the app is taken out of the record and
+ *  its place is used again, so a place does not name a step for good. */
+function readConversation(home: string, summary: Summary, cwd: string): { transcript?: AntigravityTranscript; skipped: number } {
+  const path = join(home, "conversations", summary.id + ".db");
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const rows = db.prepare("select idx, step_type, status, step_payload from steps order by idx").all() as { idx: number; step_type: number; status: number; step_payload: Uint8Array | null }[];
+    const items: Item[] = [];
+    let turnId: string | null = null;
+    let open = false;
+    let skipped = 0;
+    let first = 0;
+    for (const row of rows) {
+      if (!row.step_payload) continue;
+      try {
+        const payload = row.step_payload;
+        const stepId = text(pick(payload, 5, 35)) || summary.id + "-" + row.idx;
+        const at = stepTime(payload) || summary.updatedAt;
+        first ||= at;
+        const push = (kind: Item["kind"], body: string, more: Partial<Item> = {}) => items.push({ id: summary.id + ":" + stepId, sessionId: summary.id, turnId, kind, at, text: body, ...more });
+        if (row.step_type === STEP.userInput) {
+          turnId = stepId;
+          open = true;
+          const said = text(pick(payload, 19, 2)) || text(pick(payload, 19, 3, 1));
+          if (said) push("prompt", said);
+        } else if (row.step_type === STEP.plannerResponse) {
+          // a response that calls no tool ends its turn
+          const said = text(pick(payload, 20, 1)).trim();
+          const calls = every(payload, [20], 7).length;
+          if (said) push("answer", said, calls ? {} : { final: true });
+          if (!calls) open = false;
+        } else if (row.step_type === STEP.toolCall && row.status === STATUS.done) {
+          const change = fileEdit(payload);
+          if (change) push("change", change.text, change);
+        }
+      } catch {
+        skipped += 1;
+      }
+    }
+    if (!items.length) return { skipped };
+    const prompt = items.find((item) => item.kind === "prompt")?.text ?? "";
+    const count = (kind: Item["kind"]) => items.filter((item) => item.kind === kind).length;
+    const session: Session = {
+      id: summary.id, client: "antigravity", projectId: null, cwd,
+      title: oneLine(summary.title || withoutPieces(prompt) || "(지시 없음)", 80),
+      model: null, startedAt: first || summary.updatedAt, updatedAt: Math.max(summary.updatedAt, items.at(-1)!.at),
+      origin: "user", parentId: null, activity: "idle", nowFile: null, recordPath: path,
+      counts: { prompts: count("prompt"), answers: count("answer"), changes: count("change") },
+    };
+    return { transcript: { session, items, open: open || summary.running }, skipped };
+  } catch {
+    return { skipped: 0 };
+  } finally {
+    db?.close();
+  }
+}
+
+/** The conversations whose folder lies in the project, with what was said in them and what they changed. */
+export function readAntigravitySessions(project: Project, home = antigravityHome()): { transcripts: AntigravityTranscript[]; notes: string[] } {
+  const transcripts: AntigravityTranscript[] = [];
+  let unread = 0;
+  let skipped = 0;
+  for (const summary of summaries(home)) {
+    const cwd = summary.folders.find((folder) => within(folder, project));
+    if (!cwd) continue;
+    if (!existsSync(join(home, "conversations", summary.id + ".db"))) {
+      unread += 1;
+      continue;
+    }
+    const read = readConversation(home, summary, cwd);
+    skipped += read.skipped;
+    if (read.transcript) transcripts.push(read.transcript);
+  }
+  const notes: string[] = [];
+  if (unread) notes.push("Gemini 앱 대화 " + unread + "개는 기록이 암호화된 예전 형식이라 읽지 못했습니다.");
+  if (skipped) notes.push("Gemini 앱 기록에서 모양을 알아보지 못한 단계 " + skipped + "개는 뺐습니다.");
+  return { transcripts, notes };
+}
+
+/** Every folder a conversation worked in, and when it was worked in last: for projects found from folders. */
+export function antigravityFolders(home = antigravityHome()): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const summary of summaries(home)) for (const folder of summary.folders) found.set(folder, Math.max(found.get(folder) ?? 0, summary.updatedAt));
+  return found;
+}

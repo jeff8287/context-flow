@@ -10,7 +10,7 @@ import type { Client, HookState } from "./model.ts";
 export const PLUGIN = "context-flow";
 
 export function hookStates(codex = codexHome(), claude = claudeConfigHome()): Record<Client, HookState> {
-  const state: Record<Client, HookState> = { codex: "absent", claude: "absent", gemini: "absent" };
+  const state: Record<Client, HookState> = { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent" };
   try {
     const cache = join(codex, "plugins", "cache");
     if (readdirSync(cache).some((market) => existsSync(join(cache, market, PLUGIN)))) {

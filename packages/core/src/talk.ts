@@ -11,11 +11,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, findClaude } from "./claude-client.ts";
-import type { Client, Session, TurnEvent } from "./model.ts";
+import type { Client, Session, TalkingClient, TurnEvent } from "./model.ts";
+import { talks } from "./util.ts";
 
 /** A session to be begun: by which client, in which folder, and like which session of that client (its model and
  *  what it may do without asking); with none to go by, the client's own defaults. */
-export interface Fresh { client: Exclude<Client, "gemini">; cwd: string; like: Session | null }
+export interface Fresh { client: TalkingClient; cwd: string; like: Session | null }
 
 /** What goes with a request besides its words. images: pictures, as files on this machine. dirs: folders the agent
  *  is let read without asking (the other files that were sent along lie there). model: the model to answer with,
@@ -61,7 +62,7 @@ function codexBin(): string {
 
 /** Whether a client can be started here: its program is where it is said to be, or in a folder on the PATH. */
 export function canStart(client: Client): boolean {
-  if (client === "gemini") return false;
+  if (!talks(client)) return false;
   if (client === "claude") return Boolean(findClaude());
   const program = codexBin();
   if (program.includes("/")) return existsSync(program);
@@ -317,7 +318,7 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
 
 /** Start one turn in a session. The turn runs on whether or not anything listens. */
 export function startTurn(session: Session, prompt: string, along: Along = {}): Turn {
-  if (session.client === "gemini") throw new Error("Gemini CLI에서 직접 이어서 말해 주세요");
+  if (!talks(session.client)) throw new Error("이 세션은 세션을 연 곳에서 이어서 말해 주세요");
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model };
   return begin(session.id, prompt, (emit) => (session.client === "codex" ? runCodex(where, prompt, along, emit, () => {}) : runClaude(where, prompt, along, emit)));
 }
@@ -351,7 +352,7 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
  *  Codex thread that is itself a fork it may name the thread that one came from. Null when nothing is kept: the new
  *  session is then simply one that runs like the other. */
 export function startFork(session: Session, point: { from: string; at: string } | null, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
-  if (session.client === "gemini") throw new Error("Gemini CLI 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
+  if (!talks(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
   if (point === null) return startNew({ client: session.client, cwd: session.cwd, like: session }, prompt, along);
   const where = { fresh: true, cwd: session.cwd, recordPath: session.recordPath, model: session.model, fork: point };
   if (session.client === "claude") {
@@ -413,7 +414,7 @@ let codexModels: { at: number; list: ModelChoice[] } | null = null;
  *  answer for longer than that (it is slow the first time it is started), and what it says then is kept for the next
  *  asking. */
 export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
-  if (client === "gemini") return [];
+  if (!talks(client)) return [];
   if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
   if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
   return new Promise<ModelChoice[]>((resolve) => {
