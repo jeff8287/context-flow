@@ -624,6 +624,22 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 #world[data-level="near"] .pill:has(.pill-more) { flex-direction: column; align-items: flex-start; height: auto; padding: calc(4px / var(--k)) calc(8px / var(--k)); border-radius: calc(9px / var(--k)); }
 #world[data-level="near"] .pill-more { display: flex; flex-direction: column; color: var(--muted); font-size: calc(9.5px / var(--k)); font-weight: 500; line-height: 1.4; }
 #world[data-level="near"] .pill-more span { max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+/* close up: the turns context left or came into, as dots on a short line along the tile's foot (map.ts places them).
+   The line of each leaves or enters the tile's foot right under its dot. The request then takes one line. */
+.tile-turns { display: none; }
+#world[data-level="near"] .tile.has-turns { padding-bottom: 19px; }
+#world[data-level="near"] .tile.has-turns .tile-ask { -webkit-line-clamp: 1; }
+#world[data-level="near"] .tile-turns { display: block; position: absolute; inset: 0; pointer-events: none; color: var(--c); }
+#world[data-level="near"] .tile.running .tile-turns { color: #fff; }
+.turn-rail { position: absolute; height: calc(1.5px / var(--k)); border-radius: 1px; background: currentColor; opacity: .4; transform: translateY(-50%); }
+.turn-stub { position: absolute; width: calc(2px / var(--k)); background: currentColor; opacity: .55; transform: translateX(-50%); }
+.turn-dot { position: absolute; transform: translate(-50%, -50%); display: grid; place-items: center; box-sizing: content-box; width: calc(7px / var(--k)); height: calc(7px / var(--k)); border: calc(1.5px / var(--k)) solid var(--surface); border-radius: 50%; background: currentColor; pointer-events: auto; cursor: pointer; }
+.tile.waiting .turn-dot { border-color: color-mix(in srgb, var(--c) 7%, var(--surface)); }
+.tile.running .turn-dot { border-color: var(--c); }
+.turn-dot:hover { transform: translate(-50%, -50%) scale(1.3); }
+.turn-dot.many { width: auto; min-width: calc(8px / var(--k)); height: calc(12px / var(--k)); padding: 0 calc(3px / var(--k)); border-radius: calc(7px / var(--k)); background: var(--c); color: var(--surface); font-size: calc(9px / var(--k)); font-weight: 700; line-height: 1; }
+.tile.running .turn-dot.many { color: var(--c); background: #fff; }
+.turn-n { position: absolute; transform: translate(calc(4.5px / var(--k)), calc(-100% - 2.5px / var(--k))); font-size: calc(9.5px / var(--k)); font-weight: 650; line-height: 1; opacity: .9; }
 
 /* Telling the person: the bell's choices, and the cards that say a session stopped or waits for them. */
 #notify-menu { position: absolute; z-index: 8; top: 46px; left: 10px; right: 10px; display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--edge-strong); border-radius: 11px; background: var(--surface); box-shadow: var(--lift); }

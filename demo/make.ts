@@ -1,7 +1,9 @@
 // Makes the demo's records: two small projects with sessions of both clients, written in the clients' own formats so
 // that the tool reads them exactly as it reads real ones. The story: a seat-booking service has a double-booking bug.
 // One session finds the cause, a fork of it fixes it, another writes tests from the cause (pasted in by hand), the
-// fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project.
+// fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project. The
+// session that found the cause went on after the fork: a second fork, made later from its second turn, scripts the
+// reproduction it knows from there.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -41,9 +43,13 @@ interface Turn { at: number; prompt: string; steps: Step[] }
 /** A Codex thread: its row in the list of threads and its rollout file.
  *  again: a request of it was said again in the app, in other words. As Codex does it, the record is then begun in a
  *  new file, whose first line says how far into the file before it the talk still holds (keep: so many turns); what
- *  was said after that place stays in the old file and is of the talk no more. */
-function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title: string; at: number; archived?: boolean; forkedFrom?: string }, turns: Turn[], again?: { own: string; keep: number; turns: Turn[] }): void {
-  const head = (more: object = {}) => line({ timestamp: iso(thread.at), type: "session_meta", payload: { id: thread.id, cwd: thread.cwd, ...(thread.forkedFrom ? { forked_from_id: thread.forkedFrom } : {}), ...more } })
+ *  was said after that place stays in the old file and is of the talk no more.
+ *  forkedFrom: the thread it was forked from; with keeps, how much of that thread's file the fork holds (as Codex
+ *  writes it: the place in the parent's file where the fork's history ends). Gives back where each turn of its first
+ *  file ends, in bytes: what a fork of it keeps. */
+function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title: string; at: number; archived?: boolean; forkedFrom?: string; keeps?: number }, turns: Turn[], again?: { own: string; keep: number; turns: Turn[] }): number[] {
+  const base = thread.forkedFrom && thread.keeps !== undefined ? { history_mode: "paginated", history_base: { thread_id: thread.forkedFrom, end_byte_offset: thread.keeps } } : {};
+  const head = (more: object = base) => line({ timestamp: iso(thread.at), type: "session_meta", payload: { id: thread.id, cwd: thread.cwd, ...(thread.forkedFrom ? { forked_from_id: thread.forkedFrom } : {}), ...more } })
     + line({ timestamp: iso(thread.at), type: "turn_context", payload: { cwd: thread.cwd, model: MODEL.codex, approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } } });
   let last = thread.at;
   const said = (list: Turn[], name: (n: number) => string) => list.map((turn, n) => {
@@ -73,6 +79,7 @@ function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title:
   }
   db.prepare("insert into threads (id, rollout_path, cwd, title, name, model, created_at_ms, updated_at_ms, thread_source, source, archived, first_user_message, attached_thread_parent_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(thread.id, path, thread.cwd, thread.title, thread.title, MODEL.codex, thread.at, last, null, "cli", thread.archived ? 1 : 0, turns[0]?.prompt ?? "", null);
+  return first.map((_, n) => Buffer.byteLength(head() + first.slice(0, n + 1).join("")));
 }
 
 /** after: the request was made with the talk taken back to there (to after the row with that number; -1: to before
@@ -159,17 +166,34 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const S = SESSIONS;
   const reserve = join(api.root, "app", "reserve.py");
 
-  // seat-api, Codex: the cause is found; a fork of that session fixes it
-  codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
+  // seat-api, Codex: the cause is found; a fork of that session fixes it. The session goes on: it is asked how to
+  // reproduce the bug, and then to weigh the two ways of fixing it.
+  const causeEnds = codexThread(db, { id: S.cause.id, cwd: api.root, title: S.cause.title, at: now - 20 * HOUR }, [{
     at: now - 20 * HOUR, prompt: "같은 좌석이 두 번 예약되는 일이 가끔 있어. 원인부터 찾아줘. 아직 고치지는 마.",
     steps: [{ say: "`app/reserve.py`와 예약 테이블 정의를 읽어 보겠습니다." }, { say: CAUSE, last: true }],
+  }, {
+    at: now - 18 * HOUR - 30 * MINUTE, prompt: "재현하는 방법을 단계로 정리해줘.",
+    steps: [{ say: "1. 좌석 하나를 비워 둡니다.\n2. 같은 좌석·시간대로 `POST /reservations`를 두 번, 50ms 안에 보냅니다.\n3. `reservations`에 그 좌석의 행이 둘 생겼는지 봅니다.\n\n열 번 중 서너 번 중복됩니다.", last: true }],
+  }, {
+    at: now - 18 * HOUR, prompt: "행을 잠그는 방법과 유일 제약을 거는 방법을 비교해줘.",
+    steps: [{ say: "`SELECT … FOR UPDATE`는 지금 코드의 흐름을 그대로 두지만 예약마다 잠금을 잡아 느려지고, 잠금을 빠뜨린 다른 경로는 막지 못합니다. 유일 제약은 데이터베이스가 어느 경로든 막아 주지만, 이미 들어 있는 중복을 먼저 정리해야 마이그레이션이 됩니다. 유일 제약을 권합니다.", last: true }],
   }]);
-  codexThread(db, { id: S.fix.id, cwd: api.root, title: S.fix.title, at: now - 19 * HOUR, forkedFrom: S.cause.id }, [{
+  // the fork holds the cause's first turn, and nothing after it
+  codexThread(db, { id: S.fix.id, cwd: api.root, title: S.fix.title, at: now - 19 * HOUR, forkedFrom: S.cause.id, keeps: causeEnds[0] }, [{
     at: now - 19 * HOUR, prompt: "유일 제약으로 막는 쪽으로 고쳐줘. 마이그레이션도 같이 만들어줘.",
     steps: [
       { change: { path: reserve, diff: "@@ -12,9 +12,10 @@ def reserve(seat_id, slot, user_id):\n-    seat = db.get_seat(seat_id, slot)\n-    if seat.status != 'free':\n-        return Taken()\n-    db.insert_reservation(seat_id, slot, user_id)\n+    try:\n+        db.insert_reservation(seat_id, slot, user_id)\n+    except UniqueViolation:\n+        return Taken(code='SEAT_TAKEN')\n     return Reserved()" } },
       { change: { path: join(api.root, "migrations", "0007_unique_seat_slot.sql"), diff: "@@ -0,0 +1,2 @@\n+ALTER TABLE reservations\n+  ADD CONSTRAINT uq_seat_slot UNIQUE (seat_id, slot);" } },
       { say: FIXED, last: true },
+    ],
+  }]);
+  // A second fork, made after the comparison from the turn before it: it holds the cause and how to reproduce it, and
+  // not the comparison. One parent, two forks, from two different turns.
+  codexThread(db, { id: S.repro.id, cwd: api.root, title: S.repro.title, at: now - 17 * HOUR, forkedFrom: S.cause.id, keeps: causeEnds[1] }, [{
+    at: now - 17 * HOUR, prompt: "이 재현 단계를 스크립트로 만들어서 CI에서 돌게 해줘.",
+    steps: [
+      { change: { path: join(api.root, "scripts", "repro_double_booking.py"), diff: "@@ -0,0 +1,4 @@\n+# sends two reservations for one seat within 50ms, ten times, and counts the doubles\n+def main(base_url, tries=10):\n+    doubles = sum(race(base_url, seat=7, slot='10:00') for _ in range(tries))\n+    return doubles" } },
+      { say: "재현 단계를 `scripts/repro_double_booking.py`로 옮겼습니다. 열 번 보내 중복이 몇 번 나는지 세고, 한 번이라도 나면 실패합니다.", last: true },
     ],
   }]);
   codexThread(db, { id: S.ci.id, cwd: api.root, title: S.ci.title, at: now - 3 * DAY }, [{
@@ -325,8 +349,12 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const whole = await buildSnapshot(projects, assigned, now, transfers, [], noLive);
   const links: Record<string, number> = {};
   for (const link of whole.snapshot.links) links[link.kind] = (links[link.kind] ?? 0) + 1;
-  const wanted = { fork: 1, paste: 1, transfer: 2, subagent: 1 };
+  const wanted = { fork: 2, paste: 1, transfer: 2, subagent: 1 };
   for (const [kind, count] of Object.entries(wanted)) if (links[kind] !== count) throw new Error("the demo's records should give " + count + " " + kind + " link(s), and give " + (links[kind] ?? 0) + ": " + JSON.stringify(links));
+  // the two forks of the session that found the cause were made from two different turns of it: before its second request, and before its third
+  const asked = whole.snapshot.items.filter((item) => item.sessionId === S.cause.id && item.kind === "prompt").map((item) => item.id);
+  const before = ["fix", "repro"].map((name) => whole.snapshot.links.find((link) => link.kind === "fork" && link.to.sessionId === S[name].id)?.from.itemId);
+  if (before[0] !== asked[1] || before[1] !== asked[2]) throw new Error("the demo's two forks should be made before the second and the third request of ‘" + S.cause.title + "’, and are made before " + JSON.stringify(before.map((id) => asked.indexOf(id ?? ""))));
   if (whole.snapshot.overlaps.length !== 2) throw new Error("the demo's records should give two files that two sessions changed, and give " + whole.snapshot.overlaps.length);
   // two talks went one way and then another: each is the two requests it stands on, with one left behind beside it
   for (const name of ["map", "form"]) {

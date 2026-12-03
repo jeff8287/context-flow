@@ -331,12 +331,24 @@ try {
   // close up, time, finding, exporting
   await press(closer);
   await page.eval("document.querySelectorAll('#toasts .toast > button').forEach((one) => one.click()); true"); // the notices of the last steps, put away
-  for (let step = 0; step < 4; step += 1) {
-    if ((await page.eval<string>("document.getElementById('world').dataset.level")) === "near") break;
-    await press("#zoom-in");
-    await sleep(400);
+  // close up, with the wheel about the session that found the cause: its two forks leave from the dots of two different
+  // turns. (It and its later fork are put on the map for this, and taken off again after.)
+  const putOn: string[] = [];
+  for (const name of ["cause", "repro"]) {
+    if (await page.eval<boolean>("document.querySelector(" + quoted(tile(name)) + ") !== null")) continue;
+    await press("#list .row[data-id=\"" + SESSIONS[name].id + "\"]");
+    putOn.push(name);
   }
+  await press("#fit");
+  await sleep(400);
+  const fitted = await page.eval<number>("Number(getComputedStyle(document.getElementById('world')).getPropertyValue('--k'))");
+  const cause = await page.at(tile("cause"));
+  if (!cause) throw new Error("지도에 ‘" + SESSIONS.cause.title + "’이 없습니다");
+  await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: cause[0], y: cause[1], deltaX: 0, deltaY: -Math.log2(1.4 / fitted) / 0.002 });
+  await page.wait("document.getElementById('world').dataset.level === 'near' && document.querySelectorAll(" + quoted(tile("cause") + " .turn-dot") + ").length === 2", "가까이에서 ‘" + SESSIONS.cause.title + "’에 턴 동그라미 둘이 보이지 않습니다");
+  await note("‘" + SESSIONS.cause.title + "’의 동그라미", "[...document.querySelectorAll(" + quoted(tile("cause") + " .turn-n") + ")].map((one) => one.textContent).join(', ')");
   await shot("19-zoom-near", 900);
+  for (const name of putOn) await press("#list .row[data-id=\"" + SESSIONS[name].id + "\"]");
   await press("#fit");
   await press("#lanes-toggle");
   await page.wait("!document.getElementById('drawer').hidden", "시간 흐름이 열리지 않았습니다");

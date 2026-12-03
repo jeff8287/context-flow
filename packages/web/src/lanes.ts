@@ -11,6 +11,7 @@ import type { ItemHead, Link, Session } from "../../core/src/model.ts";
 import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
 import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
+import { endPlace, turnsBySession } from "./turns.ts";
 
 const PITCH = 32;
 /** Marks or stretches of work nearer than this on the screen are drawn as one. */
@@ -258,14 +259,16 @@ export function drawLanes() {
   if (busy && seen(now, 0)) plot.append("path").attr("class", "lane-now").attr("d", "M" + x(now) + " 22 V" + bottom).append("title").text("지금 " + clock(now));
   if (cursor !== null && whole && cursor >= whole.from && cursor <= whole.to && seen(cursor, 0)) plot.append("path").attr("class", "lane-cursor").attr("d", "M" + x(cursor) + " 22 V" + bottom);
 
-  // where context went to or came from another session, by session: the places a lane zoomed out keeps
+  // where context went to or came from another session, by session: the places a lane zoomed out keeps. Each is at the
+  // turn the map's dot for it is at (turns.ts): a fork made later from an earlier answer stands at the end of that answer's turn.
+  const turns = turnsBySession(snap.items);
   const moves = new Map<string, { at: number; item?: string; link: Link; other: string; out: boolean }[]>();
   for (const link of snap.links) {
     const from = owner(link.from.sessionId);
     const to = owner(link.to.sessionId);
     if (!from || !to || from.id === to.id) continue;
-    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { at: link.from.at, item: link.from.itemId, link, other: to.id, out: true }]);
-    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { at: link.to.at, item: link.to.itemId, link, other: from.id, out: false }]);
+    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { ...endPlace(link, "from", turns.get(from.id) ?? []), link, other: to.id, out: true }]);
+    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { ...endPlace(link, "to", turns.get(to.id) ?? []), link, other: from.id, out: false }]);
   }
   const levels = new Map<string, Level>();
 
