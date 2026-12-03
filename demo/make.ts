@@ -3,8 +3,10 @@
 // One session finds the cause, a fork of it fixes it, another writes tests from the cause (pasted in by hand), the
 // fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { pieceBlock, withBlocks } from "../packages/core/src/links.ts";
 import { noLive } from "../packages/core/src/live.ts";
@@ -12,7 +14,7 @@ import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { CLAUDE, CODEX, FLOW, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, ROOT, SESSIONS, SUMMARIES, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listTime, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -142,11 +144,16 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   mkdirSync(FLOW, { recursive: true });
   // the sidebar's projects, as the Codex desktop app keeps them
   writeFileSync(join(CODEX, ".codex-global-state.json"), JSON.stringify({ "local-projects": Object.fromEntries([api, web].map((one) => [one.id, { name: one.name, rootPaths: [one.root] }])), "thread-project-assignments": {} }));
-  // both clients have the plugin whose hook carries waiting pieces, and Codex has approved it
+  // every client has the plugin (Gemini CLI: the extension) whose hook carries waiting pieces, and Codex has approved it
   mkdirSync(join(CODEX, "plugins", "cache", "demo", "context-flow"), { recursive: true });
   writeFileSync(join(CODEX, "config.toml"), '[hooks.state."context-flow@demo:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted = true\n');
   mkdirSync(join(CLAUDE, "plugins"), { recursive: true });
   writeFileSync(join(CLAUDE, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "context-flow@demo": [{ scope: "user" }] } }));
+  mkdirSync(join(GEMINI, "extensions", "context-flow"), { recursive: true });
+  writeFileSync(join(GEMINI, "extensions", "context-flow", ".gemini-extension-install.json"), JSON.stringify({ source: join(ROOT, "plugin"), type: "link" }));
+  // the Gemini app keeps its plugins beside its records, as `agy plugin install` puts them in ~/.gemini/config
+  mkdirSync(join(dirname(ANTIGRAVITY), "config", "plugins", "context-flow"), { recursive: true });
+  copyFileSync(join(ROOT, "plugin", "context-flow", "hooks.json"), join(dirname(ANTIGRAVITY), "config", "plugins", "context-flow", "hooks.json"));
   const db = new DatabaseSync(join(CODEX, "state_5.sqlite"));
   db.exec(THREADS);
   const S = SESSIONS;
@@ -226,6 +233,60 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     steps: [{ change: { path: seatMap, diff: "@@ -1,3 +1,3 @@\n-export function SeatMap({ seats }: Props) {\n-  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} />)}</svg>;\n+export function SeatMap({ seats, onPick }: Props) {\n+  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} onClick={() => onPick(seat.id)} />)}</svg>;\n }" } }, { say: "좌석을 누르면 `onPick`으로 그 좌석을 알리기만 하게 했습니다. 예약은 폼의 '예약' 단추를 눌러야 됩니다.", last: true }],
   }] });
   db.close();
+
+  // A native Gemini CLI record in the project slugs used by Gemini CLI 0.32.1.
+  const geminiDir = dirname(dirname(geminiRecord()));
+  const geminiAt = now - 4 * DAY; // older than the other sessions of seat-web, so the map opens as before
+  const geminiFile = join(web.root, "src", "seat-help.md");
+  mkdirSync(join(geminiDir, "chats"), { recursive: true });
+  writeFileSync(join(geminiDir, ".project_root"), web.root);
+  writeFileSync(join(GEMINI, "projects.json"), JSON.stringify({ projects: { [web.root]: web.name } }));
+  writeFileSync(geminiRecord(), JSON.stringify({
+    sessionId: GEMINI_SESSION.id, projectHash: createHash("sha256").update(web.root).digest("hex"), kind: "main", summary: GEMINI_SESSION.title,
+    startTime: iso(geminiAt), lastUpdated: iso(geminiAt + 2 * MINUTE),
+    messages: [
+      { id: "user-1", type: "user", timestamp: iso(geminiAt), content: [{ text: "예약 화면에서 회색 좌석은 고를 수 없다는 안내를 적어줘." }] },
+      { id: "gemini-1", type: "gemini", timestamp: iso(geminiAt + MINUTE), content: "", model: "gemini-2.5-flash-lite",
+        toolCalls: [{ id: "write-1", name: "write_file", status: "success", timestamp: iso(geminiAt + MINUTE), args: { file_path: geminiFile },
+          resultDisplay: { filePath: geminiFile, isNewFile: true, fileDiff: "@@ -0,0 +1 @@\n+회색 좌석은 이미 예약되어 선택할 수 없습니다." } }] },
+      { id: "gemini-2", type: "gemini", timestamp: iso(geminiAt + 2 * MINUTE), model: "gemini-2.5-flash-lite", content: [{ text: "좌석 도움말을 만들었습니다. 회색 좌석은 이미 예약된 좌석이라고 적었습니다." }] },
+    ],
+  }));
+
+  // A conversation of the Gemini app's Code Mode: a row of its list, and its steps protobuf-encoded the way Gemini.app
+  // 1.150.3 keeps them (packages/core/src/antigravity.ts).
+  const appAt = now - 5 * DAY; // older still: the map opens as before
+  const legend = join(web.root, "src", "seat-legend.md");
+  /** A list of conversations, of the app or of the agy CLI, a row each, all working in seat-web. */
+  const listed = (home: string, rows: { id: string; title: string; at: number }[]) => {
+    mkdirSync(join(home, "conversations"), { recursive: true });
+    const list = new DatabaseSync(join(home, "conversation_summaries.db"));
+    list.exec(SUMMARIES);
+    const insert = list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)");
+    for (const row of rows) insert.run(row.id, row.title, JSON.stringify([pathToFileURL(web.root).href]), listTime(row.at));
+    list.close();
+  };
+  const app = { id: GEMINI_APP_SESSION.id, title: GEMINI_APP_SESSION.title, at: appAt + 2 * MINUTE };
+  listed(ANTIGRAVITY, [app]);
+  addSteps(appRecord(), app.id, [
+    appStep(14, "s1", appAt, field(19, field(2, "좌석 색마다 무슨 뜻인지 범례 문서를 만들어줘."))),
+    appStep(15, "s2", appAt + 20_000, field(20, field(7, field(2, "write_file")))),
+    appStep(132, "s3", appAt + MINUTE, fileEditResult(legend, 1, ["# 좌석 범례", "", "- 초록: 고를 수 있는 좌석", "- 회색: 이미 예약된 좌석"].map((text) => [1, text]))),
+    appStep(15, "s4", appAt + 2 * MINUTE, field(20, field(1, "seat-legend.md에 좌석 색의 뜻을 정리했습니다. 초록은 고를 수 있는 좌석, 회색은 이미 예약된 좌석입니다."))),
+  ], undefined, app.at);
+
+  // A conversation of the agy CLI, kept the same way in a folder of its own, with the model each turn ran on. The CLI's
+  // list names the app's conversation too, whose steps are not there, as the real one's does.
+  const agyAt = now - 6 * DAY; // older still
+  const mail = join(web.root, "src", "confirm-mail.md");
+  const agy = { id: AGY_SESSION.id, title: AGY_SESSION.title, at: agyAt + 2 * MINUTE };
+  listed(AGY, [agy, app]);
+  addSteps(agyRecord(), agy.id, [
+    appStep(14, "a1", agyAt, field(19, field(2, "예약이 끝나면 보낼 확인 메일 문구를 적어줘."))),
+    appStep(15, "a2", agyAt + 20_000, field(20, field(7, field(2, "write_file")))),
+    appStep(132, "a3", agyAt + MINUTE, fileEditResult(mail, 1, [[1, "# 예약 확인"], [1, ""], [1, "{좌석} 좌석이 {시간}에 예약되었습니다."]])),
+    appStep(15, "a4", agyAt + 2 * MINUTE, field(20, field(1, "confirm-mail.md에 예약 확인 메일 문구를 적었습니다. 좌석과 시간은 자리표시자로 두었습니다."))),
+  ], MODEL.agy, agy.at);
 
   // The pieces that were sent with this tool. Each is cut from where it was said (found by reading the records made
   // so far, the way the tool does), written down as the tool writes it, and put between its marks in the request

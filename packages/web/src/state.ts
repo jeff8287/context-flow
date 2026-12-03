@@ -1,9 +1,11 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 
 export const KIND = { prompt: "지시", answer: "답변", change: "변경" } as const;
-export const CLIENT = { codex: "Codex", claude: "Claude Code" } as const;
+export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" } as const;
+/** What each client calls what carries this tool's hook. */
+export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
 /** A session's state in a word: what it is at or, while it is at work, what it waits on the person for. */
 export const stateWord = (session: Session) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : STATUS[session.activity]);
@@ -53,7 +55,7 @@ export const state = {
   /** Every project there is to choose from, whether or not it is on the map. */
   projects: [] as Project[],
   /** Which clients the server can start: one that is not on this computer is not offered for a new session. */
-  clients: { codex: true, claude: true } as Record<Client, boolean>,
+  clients: { codex: true, claude: true } as Record<StartingClient, boolean>,
   sessions: new Map<string, Session>(),
   graph: { flows: [], shares: [], kids: new Map(), near: new Map() } as Graph,
   /** The sessions switched on in the sidebar: the ones the map shows. */
@@ -81,7 +83,7 @@ export const state = {
   /** A session about to be begun from here: the pane shows where its first request is written. */
   /** The new session being begun. away: its folder is being chosen from the disk ('다른 폴더…'), and may lie outside the
    *  projects on the map. model: the model a first session is begun with (none chosen: its client's own). */
-  fresh: null as { client: Client; cwd?: string; like?: string; away?: boolean; model?: string } | null,
+  fresh: null as { client: StartingClient; cwd?: string; like?: string; away?: boolean; model?: string } | null,
   /** Until when a tile under the pointer keeps its card to itself: a piece has just been let go there. */
   calm: 0,
   /** The server tells this screen when the records change: it need not ask as often to find out. */
@@ -159,9 +161,10 @@ export function flowLabel(flow: Flow): string {
 
 /** Why a piece set to wait for a session will not go, or did not go, in a line. Empty when nothing stands in its way. */
 export function hookTrouble(client: Client, hook: HookState, missed: boolean): string {
-  if (hook === "absent") return CLIENT[client] + "에 context-flow 플러그인이 없어 조각이 실리지 않습니다. 설치해 주세요.";
-  if (hook === "untrusted") return "Codex에서 context-flow 훅을 아직 승인하지 않아 조각이 실리지 않습니다. 터미널에서 codex를 열어 훅을 승인해 주세요.";
-  if (missed) return "걸어 둔 뒤에 이 세션에 말을 했는데 조각이 실리지 않았습니다. 훅을 승인하기 전부터 열려 있던 세션이면 " + CLIENT[client] + "를 다시 켜 주세요.";
+  if (hook === "absent") return CLIENT[client] + "에 context-flow " + HOOK_KIND[client] + "이 없어 조각이 실리지 않습니다. 설치해 주세요.";
+  if (hook === "untrusted") return "Codex가 context-flow 훅을 승인된 것으로 보지 않아 조각이 실리지 않습니다. 승인한 뒤 플러그인이 바뀌어도 그렇습니다. 터미널에서 codex를 열고 /hooks로 훅을 승인해 주세요.";
+  const before = client === "codex" ? "훅을 승인하기" : HOOK_KIND[client] + "을 설치하기";
+  if (missed) return "걸어 둔 뒤에 이 세션에 말을 했는데 조각이 실리지 않았습니다. " + before + " 전부터 열려 있던 세션이면 " + CLIENT[client] + (client === "antigravity" ? "을" : "를") + " 다시 켜 주세요.";
   return "";
 }
 

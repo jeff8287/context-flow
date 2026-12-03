@@ -20,6 +20,8 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 다른 창에서 나눈 대화가 1~2초 안에 화면에 따라옵니다. 세션이 끝나거나 나를 기다리기 시작하면 카드와 탭 제목, 시스템 알림으로 알려 줍니다 | 왼쪽 위 종 단추 | [USAGE.md](USAGE.md) 2절 '알림과 빠른 반영' | [#8](https://github.com/jeff8287/context-flow/pull/8), [#10](https://github.com/jeff8287/context-flow/pull/10) |
 | 말에 그림과 파일을 붙이고, 그 말만 다른 모델로 보냅니다 | 입력칸의 클립 단추와 '모델' | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 11절 | [#11](https://github.com/jeff8287/context-flow/pull/11) |
 | 보낸 요청을 고쳐 다시 보냅니다. 원래 세션은 그대로 두고 그 요청 앞에서 새 세션이 갈라져 나옵니다. 마지막 답은 '다시 받기'로 한 번 더 받습니다 | 요청 말풍선에 마우스를 올리면 뜨는 '고쳐 보내기' | [DEMO.md](DEMO.md) 9절 | [#12](https://github.com/jeff8287/context-flow/pull/12) |
+| 고른 답이나 세션 끝까지의 대화로 새 세션을 포크합니다. 첫 말에 조각을 붙이고 이름도 정할 수 있습니다 | 답 말풍선의 '여기서 포크하기', 대화창 맨 위 '세션 포크' | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 16절 | [#79](https://github.com/jeff8287/context-flow/issues/79) |
+| 대화의 LaTeX 수식(`$…$`, `$$…$$`, `\(…\)`, `\[…\]`)을 수식으로 그리고, 답이 가리키는 프로젝트 폴더 안의 그림을 대화 안에서 보여 줍니다. 금액과 셸 변수의 `$`는 글로 둡니다 | 대화창 | [USAGE.md](USAGE.md) 2절 '화면' | [#89](https://github.com/jeff8287/context-flow/pull/89) |
 | 같은 자리에서 갈라진 갈래를 ‹ 1/3 ›으로 넘겨 봅니다 | 고쳐 보낸 요청 아래 | [DEMO.md](DEMO.md) 9절 | [#17](https://github.com/jeff8287/context-flow/pull/17) |
 | 지난 대화에 붙어 갔던 그림이 보이고, 고쳐 보낼 때 그림과 파일이 입력칸에 다시 붙습니다 | 대화의 요청 말풍선 | [USAGE.md](USAGE.md) 3절 | [#16](https://github.com/jeff8287/context-flow/pull/16) |
 | 화면을 Dock의 앱으로 설치합니다. 서버가 꺼져 있으면 그렇다고 알려 주고, 다시 뜨면 저절로 돌아옵니다 | 왼쪽 위 설치 단추 | [USAGE.md](USAGE.md) 5절 'Dock의 앱으로 쓰기' | [#13](https://github.com/jeff8287/context-flow/pull/13) |
@@ -36,6 +38,11 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 시간 흐름이 열려 있으면 대화창 위에 서랍의 다른 세션들이 접힌 목록으로 놓여, 하얀 선의 시각에 하던 일을 한 줄씩 보여 줍니다. 한 줄을 누르면 그 세션이 같은 시각에서 열립니다 | 대화창 위의 '시간 흐름의 다른 세션' | [USAGE.md](USAGE.md) 2절 '시간 흐름' | [#94](https://github.com/jeff8287/context-flow/issues/94) |
 | 요청을 고치거나 대화를 되감기 전에 오간 말을, 대화가 갈린 자리에서 펼쳐 봅니다. 거기서도 조각을 담아 다른 세션이나 그 세션 자신에게 보냅니다 | 대화의 점선 줄 '고치기 전의 대화', '되감기 전의 대화' | [DEMO.md](DEMO.md) 10절 | [#26](https://github.com/jeff8287/context-flow/pull/26), [#32](https://github.com/jeff8287/context-flow/pull/32) |
 | Claude 데스크톱 앱만 있어도 화면에서 Claude 세션을 시작하고 이어 쓰고 고쳐 보냅니다. 새 세션 창이 쓰는 Claude Code와 로그인 상태를 보여 주고, 걸어 두기에 필요한 플러그인을 단추로 설치합니다 | 새 세션 → Claude Code | [USAGE.md](USAGE.md#macos에서-claude-데스크톱-앱만-쓰는-경우) | [#80](https://github.com/jeff8287/context-flow/issues/80) |
+| Gemini CLI 세션의 요청, 답변, 성공한 파일 변경을 읽습니다. 생성과 수정을 구분하고 목록, 지도, 시간 흐름에 마름모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini 데스크톱 앱의 코드 모드(Antigravity)에서 나눈 대화를 읽습니다. Gemini CLI와 따로 'Gemini 앱'으로, 목록, 지도, 시간 흐름에 세모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 13절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini CLI와 Gemini 앱 세션에도 조각을 걸어 둡니다. 그 세션에 터미널이나 앱에서 다음 말을 치면 훅이 조각을 싣고, 지도에 실선이 생깁니다. Gemini CLI는 `plugin` 폴더를 확장으로, Gemini 앱은 `plugin/context-flow`를 `agy` 플러그인으로 설치합니다 | 그 세션의 대화창 아래 '다음 말에 싣기', 지도의 타일에 조각 끌어 놓기 | [USAGE.md](USAGE.md) 4절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini 앱에 든 agy CLI로 나눈 대화를 'agy CLI'로 따로 읽고, 이 화면에서 이어 씁니다. 그 대화가 쓰던 모델로 답하고, 입력칸 아래에서 다른 모델을 고를 수 있고, 파일을 고치거나 명령을 실행하기 전의 허락을 카드로 받습니다. 고쳐 보내기와 새 세션은 Codex와 Claude Code만 됩니다 | 세션 목록, 지도, 시간 흐름, 대화창 | [USAGE.md](USAGE.md) 1절과 3절, [DEMO.md](DEMO.md) 14절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Codex나 Claude Code 세션의 대화창 위 '요약 담기'로, 그 세션의 에이전트가 쓴 지금까지의 요약을 바구니에 담아 다른 세션이나 새 세션에 넘깁니다. 요약은 클라이언트가 저장하지 않는 갈래에서 받고, 그 갈래는 읽기 전용(Codex는 읽기 전용 샌드박스와 승인 없음, Claude Code는 도구 없이 plan 모드)이며 훅, MCP 서버, 플러그인을 쓰지 않습니다. 받은 세션의 기록에 남으면 그 세션에서 나간 선이 생기고 맥락 탭에 '전달 · 요약'으로 나옵니다. Gemini 세션은 요약하지 않습니다 | 대화창 위, 바구니, 맥락 탭, 지도 | [USAGE.md](USAGE.md) 3절과 6절, [DEMO.md](DEMO.md) 15절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 
 ## 기록을 읽는 법이 바뀐 것
 
@@ -60,6 +67,8 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 - **요청 수가 줄어 보일 수 있습니다.** 되감은 Claude Code 세션은 버려진 턴이 대화에서 빠지고 접힌 줄로 옮겨 갑니다.
 - **접힌 말은 대화가 아닙니다.** 에이전트가 더는 기억하지 못하는 말이라서 고쳐 보낼 수 없고, 요청 수와 붙여넣기 찾기에 들어가지 않고, 내보낸 파일에 글이 들어가지 않습니다. 조각은 담아서 보낼 수 있습니다.
 - **Codex 데스크톱 앱이 열어 둔 스레드**에는 여전히 이 화면에서 바로 보낼 수 없습니다(걸어 두기를 씁니다). 그런 스레드에서 세션을 갈라 내는 것, 곧 고쳐 보내기는 됩니다.
+- 플러그인이 0.1.2가 됐습니다. Codex와 Claude Code에서 하는 일은 그대로라 다시 설치하지 않아도 됩니다. Gemini CLI와 Gemini 앱에는 새로 설치합니다([USAGE.md](USAGE.md) 4절).
+- **Codex에서는 훅을 다시 승인해야 할 수 있습니다.** Codex는 승인한 뒤 바뀐 플러그인 훅(0.1.2로 오른 것 포함)을 부르지 않는데, 화면은 승인 기록만 보고 준비됐다고 보였습니다. 이제 서버가 Codex에 훅 상태(`hooks/list`)를 물어 '훅을 승인해야 실립니다'로 알립니다. 터미널의 `/hooks`로 다시 승인합니다([#92](https://github.com/jeff8287/context-flow/pull/92)).
 - 서비스가 떠 있는 채로 `npm run service -- install`을 다시 돌리면 실패하던 것을 고쳤습니다([#7](https://github.com/jeff8287/context-flow/pull/7)).
 
 ## 개발

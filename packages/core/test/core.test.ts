@@ -8,10 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, makeBundle, maskBundle, readBundle } from "../src/bundle.ts";
-import { folderName, readClaudeSessions, stoodBefore } from "../src/claude.ts";
+import { folderName, readClaudeSessions, stoodAfter, stoodBefore } from "../src/claude.ts";
 import { claudeBlock, claudeStatus, findClaude } from "../src/claude-client.ts";
 import { freshPlan } from "../src/fresh.ts";
-import { applyRollout, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
+import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
@@ -31,6 +31,7 @@ import { typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
+process.env.CONTEXT_FLOW_GEMINI_HOME = join(scratchDir, "gemini-home");
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const session = (id: string, more: Partial<Session> = {}): Session => ({
   id, client: "codex", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
@@ -192,6 +193,31 @@ test("a piece set to wait goes with the next prompt of its session, once, and is
   delete process.env.CONTEXT_FLOW_HOME;
 });
 
+test("the hook answers Gemini CLI at BeforeAgent, and the Gemini app at the first call of its model in a turn", () => {
+  const home = join(scratchDir, "flow-home-gemini");
+  process.env.CONTEXT_FLOW_HOME = home;
+  const hook = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugin", "context-flow", "hooks", "along.sh");
+  const run = (asked: object) => spawnSync("sh", [hook], { input: JSON.stringify(asked), env: { ...process.env, CONTEXT_FLOW_HOME: home, CONTEXT_FLOW_NODE: process.execPath }, encoding: "utf8" }).stdout;
+  const row = (id: string, to: string, text: string): Pending => ({ id, at: 10, from: { sessionId: "a", itemId: "a:1", start: 0, end: text.length }, to: { sessionId: to }, text, block: pieceBlock({ id, from: "‘a’ (Codex)", kind: "답변", text }) });
+  queuePieces([row("cg1", "cli", "제미니 CLI에게"), row("ca1", "app", "제미니 앱에게")]);
+  const cli = JSON.parse(run({ session_id: "cli", hook_event_name: "BeforeAgent", prompt: "이어서", cwd: "/work/app", transcript_path: "/x/.gemini/tmp/app/chats/session-1.jsonl" }));
+  assert.equal(cli.hookSpecificOutput.hookEventName, "BeforeAgent");
+  assert.ok(cli.hookSpecificOutput.additionalContext.includes('<context-piece id="cg1"'));
+  // a later call of the app's model in the same turn takes nothing: the pieces go with the first
+  assert.equal(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 1, initialNumSteps: 4 }), "");
+  assert.deepEqual(readPending().map((one) => one.id), ["ca1"]);
+  const app = JSON.parse(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 0, initialNumSteps: 3, workspacePaths: ["/work/app"] }));
+  assert.deepEqual(Object.keys(app), ["injectSteps"]);
+  assert.ok(app.injectSteps[0].systemMessage.systemMessage.includes("\n제미니 앱에게\n</context-piece>"));
+  assert.deepEqual(readTransfers().map((one) => [one.id, one.to.sessionId, one.via]), [["cg1", "cli", "hook"], ["ca1", "app", "hook"]]);
+  // the app gives the model a system message whole up to 48 KiB: a long piece goes in part, within 15,000 characters
+  queuePieces([row("ca2", "app", "가나다라마바사아자차".repeat(2000))]);
+  const cut: string = JSON.parse(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 0 })).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(cut.length <= 15000 && cut.length > 14000 && Buffer.byteLength(cut) < 48 * 1024, String(cut.length));
+  assert.ok(cut.includes('<context-piece id="ca2"') && cut.endsWith("</context-piece>"));
+  delete process.env.CONTEXT_FLOW_HOME;
+});
+
 test("what a hook put with a prompt is read beside it in a Codex rollout, and ties the piece to that prompt", async () => {
   const path = join(scratchDir, "hooked.jsonl");
   const item = (at: string, turn: string, body: unknown) => line({ timestamp: at, type: "event_msg", payload: { type: "item_completed", turn_id: turn, completed_at_ms: Date.parse(at), item: body } });
@@ -223,17 +249,41 @@ test("a waiting piece is marked missed when its session was spoken to afterwards
   assert.deepEqual(found.map((one) => [one.id, one.missed, one.chars]), [["w1", true, 2], ["w2", false, 2]]);
 });
 
-test("the hook is ready in Codex only once it is installed and approved", () => {
+test("the hook is ready in Codex only once it is installed and approved, and not once Codex holds it changed since", () => {
   const codex = join(scratchDir, "codex-home");
   const claude = join(scratchDir, "claude-home");
-  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" });
   mkdirSync(join(codex, "plugins", "cache", "some-market", "context-flow", "0.1.0"), { recursive: true });
   writeFileSync(join(codex, "config.toml"), '[hooks.state."other@market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   assert.equal(hookStates(codex, claude).codex, "untrusted");
   writeFileSync(join(codex, "config.toml"), '[plugins."context-flow@some-market"]\nenabled = true\n\n[hooks.state."context-flow@some-market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
-  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" });
+  // what Codex itself says of the hook (the server asks it) stands over the approval kept in config.toml
+  const held = (trust: string | null) => hookStates(codex, claude, undefined, undefined, () => trust).codex;
+  assert.deepEqual([held("trusted"), held("managed"), held("modified"), held("untrusted"), held(null)], ["ready", "ready", "untrusted", "untrusted", "absent"]);
+});
+
+test("the hook is ready in Gemini CLI once its extension is installed or linked and not turned off, and in the Gemini app and its agy CLI once its plugin is installed and on", () => {
+  const codex = join(scratchDir, "codex-home-g");
+  const claude = join(scratchDir, "claude-home-g");
+  const gemini = join(scratchDir, "gemini-cli-home");
+  const app = join(scratchDir, "gemini-app-config");
+  const states = () => { const { gemini: cli, antigravity, agy } = hookStates(codex, claude, gemini, app); return [cli, antigravity, agy]; };
+  assert.deepEqual(states(), ["absent", "absent", "absent"]);
+  mkdirSync(join(gemini, "extensions", "context-flow"), { recursive: true });
+  writeFileSync(join(gemini, "extensions", "context-flow", ".gemini-extension-install.json"), JSON.stringify({ source: "/repo/plugin", type: "link" }));
+  mkdirSync(join(app, "plugins", "context-flow"), { recursive: true });
+  writeFileSync(join(app, "plugins", "context-flow", "hooks.json"), "{}");
+  assert.deepEqual(states(), ["ready", "ready", "ready"]);
+  // `gemini extensions disable` and `agy plugin disable`
+  writeFileSync(join(gemini, "extensions", "extension-enablement.json"), JSON.stringify({ "context-flow": { overrides: ["/home/someone/*", "!/home/someone/*"] } }));
+  writeFileSync(join(app, "config.json"), JSON.stringify({ plugins: { "context-flow": { enabled: false } } }));
+  assert.deepEqual(states(), ["absent", "absent", "absent"]);
+  writeFileSync(join(gemini, "extensions", "extension-enablement.json"), JSON.stringify({ "context-flow": { overrides: ["/home/someone/*"] } }));
+  writeFileSync(join(app, "config.json"), JSON.stringify({ plugins: { "context-flow": { enabled: true } } }));
+  assert.deepEqual(states(), ["ready", "ready", "ready"]);
 });
 
 // ---------- pastes and following a piece ----------
@@ -325,6 +375,29 @@ test("a piece is followed back to where its text first appeared and onward to wh
   assert.deepEqual(tracePiece({ sessionId: "z", itemId: "z:0", start: 0, end: 6 }, links, bodies, sessions), []);
 });
 
+test("a summary a session's agent wrote goes from the item it is of, as no stretch of it, and is followed by its own words", () => {
+  forgetPastes();
+  const sessions = [session("a", { startedAt: 1 }), session("c", { startedAt: 3 })];
+  const summed = "1. 목표: 첫 줄의 값을 바꿔 결과를 맞춥니다.\n2. 한 일과 정한 것: 바꿀 곳은 한 군데뿐이고, 다른 파일은 그대로 둡니다.";
+  const transfer: Transfer = { id: "cf43", at: 60, from: { sessionId: "a", itemId: "a:1", start: 0, end: 0, summary: "sm1" }, to: { sessionId: "c" }, text: summed };
+  const items = [
+    say("a", 0, "prompt", 10, "합계가 어디 있어?"),
+    say("a", 1, "answer", 20, SAID),
+    say("c", 0, "prompt", 61, withPieces("이걸 보고 이어서 해", [{ id: "cf43", from: "‘a’ (Codex)", kind: "요약", text: summed }])),
+  ];
+  const bodies = new Map(items.map((item) => [item.id, item]));
+  const links = transferLinks([transfer], items);
+  assert.deepEqual([links[0].summary, links[0].from], [true, { sessionId: "a", itemId: "a:1", at: 20 }]);
+  // back from where it arrived: to the session it sums up, by its own words
+  const back = tracePiece({ sessionId: "c", itemId: "c:0", start: 0, end: items[2].text.length }, links, bodies, sessions);
+  assert.deepEqual(back.map((step) => [step.dir, step.link.id]), [["back", "transfer:cf43"]]);
+  // the answer it was written after did not go with it: none of its words are in the summary
+  assert.deepEqual(tracePiece({ sessionId: "a", itemId: "a:1", start: 0, end: SAID.length }, links, bodies, sessions), []);
+  // to a session of another project it is said to be a summary, and of no stretch
+  const far = farLinks([{ ...transfer, to: { sessionId: "q", where: { project: "p2", projectName: "다른", title: "q", client: "codex" } } }], sessions, items);
+  assert.deepEqual([far[0].summary, far[0].start, far[0].end], [true, undefined, undefined]);
+});
+
 // ---------- exporting for an experiment ----------
 
 /** A made-up project: a said something, b pasted it and has a subagent, f forked off a, c stands apart; a, b and c changed one file. */
@@ -350,7 +423,7 @@ function madeUp(): { snapshot: Snapshot; bodies: Map<string, Item> } {
     items: items.map(({ text, ...rest }) => ({ ...rest, size: text.length, label: text.slice(0, 20) })),
     links: [...recordedLinks(sessions).links, ...pasteLinks(items, sessions)],
     waiting: [{ id: "w", at: 70, from: { sessionId: "a", itemId: "a:1", start: 0, end: 2 }, to: { sessionId: "b" }, chars: 2, excerpt: "합계", missed: false }],
-    hooks: { codex: "ready", claude: "ready" },
+    hooks: { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" },
     overlaps: overlaps(items, project),
     notes: ["점선 화살표(붙여넣기)는 글자를 견줘 찾은 것입니다.", "이 컴퓨터에만 해당하는 알림"],
   };
@@ -367,7 +440,7 @@ test("a bundle holds the chosen sessions with what hangs off them and what ties 
   assert.deepEqual(bundle.items.map((item) => item.id), ["a:0", "a:1", "a:2", "b:0", "b:1", "sub:0", "sub:1"]);
   assert.deepEqual(bundle.snapshot.items.map((item) => item.id), bundle.items.map((item) => item.id));
   assert.deepEqual(bundle.snapshot.overlaps.map((overlap) => [overlap.path, overlap.touches.map((touch) => touch.sessionId)]), [["x.py", ["a", "b"]]]);
-  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent" }]); // nothing waits, nothing is sent
+  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" }]); // nothing waits, nothing is sent
   assert.deepEqual(bundle.view, { on: ["a", "b"], theme: "dark" });
   assert.equal(bundle.snapshot.notes.length, 2);
   assert.match(bundle.snapshot.notes[0], /^01-02 03:04에 내보낸 기록입니다\. 세션 2개\(딸린 대화 1개 포함\)가 들어 있고/);
@@ -1201,6 +1274,9 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(await stoodBefore(path, "u4"), { at: "a1" });
   assert.deepEqual(await stoodBefore(path, "u1"), { at: null });
   assert.deepEqual(await stoodBefore(path, "u3"), { not: "back" });
+  assert.deepEqual(await stoodAfter(path, "u1", "u4"), { at: "a1" });
+  assert.deepEqual(await stoodAfter(path, "u4"), { at: "a4" });
+  assert.deepEqual(await stoodAfter(path, "u3", "u4"), { not: "back" });
 
   // "Summarize from here" at the fourth request: a mark that names no record before it, the summary, and on. The
   // summary is not something the user asked. What it was made of was said, and stays; what the mark says was left
@@ -1212,6 +1288,8 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(await stoodBefore(path, "u4"), { not: "summed" }); // it cannot be gone back to before a summary
   assert.deepEqual(await stoodBefore(path, "u1"), { at: null }); // the stretch left as it was said begins with it
   assert.deepEqual(await stoodBefore(path, "u2"), { not: "back" });
+  assert.deepEqual(await stoodAfter(path, "u4", "u5"), { not: "summed" });
+  assert.deepEqual(await stoodAfter(path, "u1", "u4"), { at: "a1" }); // the summary preserved this turn
 
   // "Summarize up to here" at the fifth request: the fifth turn is left as it was said and is taken to come after
   // the summary. A sixth request follows; then the talk is taken back, and a seventh names the summary.
@@ -1222,6 +1300,8 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(talk.gone?.map((stretch) => stretch.map((item) => item.text).join(" / ")), ["둘: 배 / 배 / 셋: 감 / 감", "여섯: 잣 / 잣"]);
   assert.deepEqual(goneOf(talk.items, "back", talk.gone).map((one) => one.before), ["back:6", "back:12"]);
   assert.deepEqual(await stoodBefore(path, "u7"), { at: "a5" }); // the stretch the summary left comes before it
+  assert.deepEqual(await stoodAfter(path, "u5", "u7"), { at: "a5" });
+  assert.deepEqual(await stoodAfter(path, "u7"), { at: "a7" });
   assert.deepEqual(await stoodBefore(path, "u5"), { at: "c2" }); // and the summary before that stretch
   assert.deepEqual(await stoodBefore(path, "u6"), { not: "back" });
   assert.deepEqual(await stoodBefore(path, "u4"), { not: "summed" });
@@ -1475,6 +1555,8 @@ test("a Codex thread whose request was said again in the app is read back throug
   assert.deepEqual((await readRollout(T, one, files))!.items.map((item) => item.id.slice(T.length + 1) + " " + item.text), ["0 첫 요청", "1 첫 답", "2 고치기 전의 요청", "3 버려질 답"]);
   // the thread began when its first word was said, not when its newest file was begun
   const made = session(T, { startedAt: Date.parse(at(30)), updatedAt: Date.parse(at(30)) });
+  assert.deepEqual(forkAfter(made, read.items, read.items[1], read.items[2]), { from: T, at: "t1" });
+  assert.deepEqual(forkAfter(made, read.items, read.items[3]), { from: T, at: "t3" });
   applyRollout(made, read, Date.parse(at(40)));
   assert.deepEqual([made.startedAt, made.counts.prompts, made.origin], [Date.parse(at(1)), 2, "user"]);
   // said again once more: the new file names the second by that file's own id, and the second names the first

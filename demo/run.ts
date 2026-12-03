@@ -27,7 +27,7 @@ serve(port, dist);
 const url = "http://127.0.0.1:" + port + "/?project=";
 console.log([
   "",
-  "맥락 흐름 데모: 가짜 기록으로 돕니다 (세션 " + made.sessions + "개, 내 Codex·Claude Code 기록은 읽지 않습니다)",
+  "맥락 흐름 데모: 가짜 기록으로 돕니다 (세션 " + made.sessions + "개, 내 Codex·Claude Code·Gemini 기록은 읽지 않습니다)",
   "  한 프로젝트    " + url + PROJECTS.api.name,
   "  두 프로젝트    " + url + PROJECTS.api.name + "," + PROJECTS.web.name,
   "  따라 하기      docs/DEMO.md",

@@ -1,4 +1,15 @@
 // Small helpers with nothing of Node in them: the screen uses them too.
+import type { Client, StartingClient, TalkingClient } from "./model.ts";
+
+/** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own. */
+export function talks(client: Client): client is TalkingClient {
+  return client === "codex" || client === "claude" || client === "agy";
+}
+
+/** Whether this tool can also begin a session of the client, and fork one of its sessions. */
+export function starts(client: Client): client is StartingClient {
+  return client === "codex" || client === "claude";
+}
 
 /** One line of at most `room` characters. */
 export function oneLine(text: string, room: number): string {

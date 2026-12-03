@@ -1,5 +1,6 @@
 #!/bin/sh
-# Context Flow. The client (Codex, Claude Code) calls this each time something is said to a session.
+# Context Flow. The client (Codex, Claude Code, Gemini CLI) calls this each time something is said to a session, and the
+# Gemini app before each call of its model.
 # Nearly always no piece is waiting for any session, and then this ends here, before node is started.
 home="${CONTEXT_FLOW_HOME:-$HOME/.context-flow}"
 [ -d "$home/pending" ] || exit 0

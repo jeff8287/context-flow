@@ -168,7 +168,7 @@ function peek(session: Session, tile: HTMLElement) {
     }
     const kids = state.graph.kids.get(session.id)?.length ?? 0;
     const of = many() ? projectOf(session.id) : undefined;
-    card.append(h("div", "peek-foot", [of ? "프로젝트 " + projName(of) : "", session.client === "codex" ? "Codex" : "Claude Code", session.model, "요청 " + session.counts.prompts, "변경 " + session.counts.changes, kids ? "서브에이전트·곁가지 " + kids : ""].filter(Boolean).join(" · ")));
+    card.append(h("div", "peek-foot", [of ? "프로젝트 " + projName(of) : "", CLIENT[session.client], session.model, "요청 " + session.counts.prompts, "변경 " + session.counts.changes, kids ? "서브에이전트·곁가지 " + kids : ""].filter(Boolean).join(" · ")));
     card.hidden = false;
     // beside the tile where there is room, else under it; never off the map
     const wide = card.offsetWidth;
@@ -645,7 +645,7 @@ export function drawMap() {
     }
     if (marks.childElementCount) meta.append(marks);
     meta.append(h("span", "tile-counts", "요청 " + session.counts.prompts + (session.counts.changes ? " · 변경 " + session.counts.changes : "")));
-    // which client: a shape, as at the head of a talk (a circle for Codex, a square for Claude Code)
+    // which client: the same shape as in the talk header
     const client = h("i", "tile-client client-mark " + session.client);
     client.title = CLIENT[session.client];
     client.setAttribute("role", "img");

@@ -1,7 +1,7 @@
 // The screen, laid out like a chat app: sessions in a sidebar, switched on and off there; the ones that are on drawn
 // on a map with what ties them; a session's talk opened from the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, ItemKind, Piece, Project, Session, Snapshot, TraceStep } from "../../core/src/model.ts";
+import type { Client, ItemKind, Piece, Project, Session, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
@@ -167,7 +167,7 @@ function drawLegend() {
       : "") +
     '<span><svg width="24" height="10"><path d="M1 5 H23" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round"/></svg>같은 파일을 고침</span>' +
     // the shape at the end of a session's line says its client: the ones on the map
-    (["codex", "claude"] as const).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("");
+    (Object.keys(CLIENT) as Client[]).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("");
 }
 
 /** What is to be exported, and whether it can be: the sessions now on the map, of a project read from the clients' own records. */
@@ -329,7 +329,7 @@ function showNone(looked: Looked[] | null) {
     where.append(row);
   }
   const elsewhere = h("p");
-  elsewhere.append("기록이 다른 곳에 있으면 서버를 띄울 때 ", code("CONTEXT_FLOW_CODEX_HOME"), "이나 ", code("CONTEXT_FLOW_CLAUDE_HOME"), "으로 알려 줍니다. 먼저 둘러보려면 저장소 폴더에서 ", code("npm run demo"), "를 돌립니다.");
+  elsewhere.append("기록이 다른 곳에 있으면 서버를 띄울 때 ", code("CONTEXT_FLOW_CODEX_HOME"), ", ", code("CONTEXT_FLOW_CLAUDE_HOME"), ", ", code("CONTEXT_FLOW_GEMINI_HOME"), "으로 알려 줍니다. 먼저 둘러보려면 저장소 폴더에서 ", code("npm run demo"), "를 돌립니다.");
   const start = h("button", "none-start", "폴더를 골라 첫 세션 시작");
   start.type = "button";
   start.onclick = openNew;
@@ -556,7 +556,7 @@ function openNew() {
   if (state.bundle) return; // nothing is begun from an exported record
   // the client chosen last time; before any was chosen, the client of the session of this map that was at work last
   const last = [...state.sessions.values()].filter((session) => session.origin !== "subagent" && session.origin !== "side").sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  let client: "codex" | "claude" = last?.client ?? "codex";
+  let client: "codex" | "claude" = last?.client === "claude" ? "claude" : "codex";
   try {
     const chose = localStorage.getItem("cf-new-client");
     if (chose === "claude" || chose === "codex") client = chose;
@@ -978,7 +978,7 @@ function wireApp(close: () => void) {
   // It says whether there was anything to open: with no session read anywhere yet, the screen says where it looked
   // and is asked again a little later, so that the first session there comes up by itself.
   const open = async () => {
-    const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<Client, boolean>; looked?: Looked[] }>("/api/projects");
+    const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
     if (clients) state.clients = clients;
     foundFrom = from ?? "sidebar";
