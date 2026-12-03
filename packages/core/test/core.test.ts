@@ -249,7 +249,7 @@ test("a waiting piece is marked missed when its session was spoken to afterwards
   assert.deepEqual(found.map((one) => [one.id, one.missed, one.chars]), [["w1", true, 2], ["w2", false, 2]]);
 });
 
-test("the hook is ready in Codex only once it is installed and approved", () => {
+test("the hook is ready in Codex only once it is installed and approved, and not once Codex holds it changed since", () => {
   const codex = join(scratchDir, "codex-home");
   const claude = join(scratchDir, "claude-home");
   assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" });
@@ -260,6 +260,9 @@ test("the hook is ready in Codex only once it is installed and approved", () => 
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
   assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" });
+  // what Codex itself says of the hook (the server asks it) stands over the approval kept in config.toml
+  const held = (trust: string | null) => hookStates(codex, claude, undefined, undefined, () => trust).codex;
+  assert.deepEqual([held("trusted"), held("managed"), held("modified"), held("untrusted"), held(null)], ["ready", "ready", "untrusted", "untrusted", "absent"]);
 });
 
 test("the hook is ready in Gemini CLI once its extension is installed or linked and not turned off, and in the Gemini app and its agy CLI once its plugin is installed and on", () => {
@@ -370,6 +373,29 @@ test("a piece is followed back to where its text first appeared and onward to wh
   const last = tracePiece({ sessionId: "c", itemId: "c:0", start: 0, end: items[4].text.length }, links, bodies, sessions);
   assert.deepEqual(last.map((step) => [step.dir, step.depth, step.link.id]), [["back", 1, "transfer:cf42"], ["back", 2, "paste:a:1>b:0"]]);
   assert.deepEqual(tracePiece({ sessionId: "z", itemId: "z:0", start: 0, end: 6 }, links, bodies, sessions), []);
+});
+
+test("a summary a session's agent wrote goes from the item it is of, as no stretch of it, and is followed by its own words", () => {
+  forgetPastes();
+  const sessions = [session("a", { startedAt: 1 }), session("c", { startedAt: 3 })];
+  const summed = "1. 목표: 첫 줄의 값을 바꿔 결과를 맞춥니다.\n2. 한 일과 정한 것: 바꿀 곳은 한 군데뿐이고, 다른 파일은 그대로 둡니다.";
+  const transfer: Transfer = { id: "cf43", at: 60, from: { sessionId: "a", itemId: "a:1", start: 0, end: 0, summary: "sm1" }, to: { sessionId: "c" }, text: summed };
+  const items = [
+    say("a", 0, "prompt", 10, "합계가 어디 있어?"),
+    say("a", 1, "answer", 20, SAID),
+    say("c", 0, "prompt", 61, withPieces("이걸 보고 이어서 해", [{ id: "cf43", from: "‘a’ (Codex)", kind: "요약", text: summed }])),
+  ];
+  const bodies = new Map(items.map((item) => [item.id, item]));
+  const links = transferLinks([transfer], items);
+  assert.deepEqual([links[0].summary, links[0].from], [true, { sessionId: "a", itemId: "a:1", at: 20 }]);
+  // back from where it arrived: to the session it sums up, by its own words
+  const back = tracePiece({ sessionId: "c", itemId: "c:0", start: 0, end: items[2].text.length }, links, bodies, sessions);
+  assert.deepEqual(back.map((step) => [step.dir, step.link.id]), [["back", "transfer:cf43"]]);
+  // the answer it was written after did not go with it: none of its words are in the summary
+  assert.deepEqual(tracePiece({ sessionId: "a", itemId: "a:1", start: 0, end: SAID.length }, links, bodies, sessions), []);
+  // to a session of another project it is said to be a summary, and of no stretch
+  const far = farLinks([{ ...transfer, to: { sessionId: "q", where: { project: "p2", projectName: "다른", title: "q", client: "codex" } } }], sessions, items);
+  assert.deepEqual([far[0].summary, far[0].start, far[0].end], [true, undefined, undefined]);
 });
 
 // ---------- exporting for an experiment ----------

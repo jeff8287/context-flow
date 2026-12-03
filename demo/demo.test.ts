@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -523,6 +523,67 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     for (const folders of [[], [{ root: "/", at: 1 }], [{ root: join(made, "nowhere"), at: 1 }]]) assert.equal((await post("/api/projects/keep", { folders })).status, 400);
   } finally {
     rmSync(join(FLOW, "folders.json"), { force: true });
+    await served.close();
+  }
+});
+
+test("a Codex or a Claude Code session is summed up apart, on a copy that is not kept and has nothing to act with; the summary goes like a piece, and its line says it was one; a Gemini session is not summed up", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  const ended = async (session: string) => {
+    for (let tries = 0; tries < 40; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (!(await (await fetch(at + "/api/turn/active?session=" + session)).json()).turn) return read();
+    }
+    throw new Error("the turn did not end");
+  };
+  const project = PROJECTS.web.id;
+  try {
+    const before = await read();
+    const records = { codex: readFileSync(rolloutPath(SESSIONS.map.id)), claude: readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)) };
+    // Codex: an ephemeral fork in a read-only sandbox that asks nobody, with no hooks, apps, MCP servers or plugins
+    const codex = await post("/api/summary", { project, session: SESSIONS.map.id });
+    assert.equal(codex.status, 200, JSON.stringify(codex.body));
+    assert.match(codex.body.summary.text, /^1\. 목표: /);
+    assert.match(codex.body.summary.text, /\(기록 남기지 않음 · 샌드박스 read-only\/readOnly · 승인 never\/never · 훅 꺼짐 · 앱 꺼짐 · MCP 서버 1개 꺼짐 · 플러그인 1개 꺼짐\)$/);
+    // Claude Code: a fork that is not saved, with no tools, MCP servers, plugins, commands or hooks, in plan mode, asking nobody
+    const claude = await post("/api/summary", { project, session: SESSIONS.form.id });
+    assert.equal(claude.status, 200, JSON.stringify(claude.body));
+    assert.match(claude.body.summary.text, /\(기록 남기지 않음 · 도구 없음 · 모드 plan · 물음 none · MCP 없음 · 플러그인 6개 꺼짐 · 명령 없음 · 훅 꺼짐\)$/);
+    // neither session was touched, and no session was added
+    assert.deepEqual(readFileSync(rolloutPath(SESSIONS.map.id)), records.codex);
+    assert.deepEqual(readFileSync(transcriptPath(PROJECTS.web.root, SESSIONS.form.id)), records.claude);
+    let { snapshot, bodies } = await read();
+    assert.deepEqual(snapshot.sessions.map((one) => one.id).sort(), before.snapshot.sessions.map((one) => one.id).sort());
+    // it is of the talk up to its last item
+    const last = (session: string) => [...bodies.values()].filter((one) => one.sessionId === session).sort((one, other) => one.at - other.at).at(-1)!.id;
+    assert.equal(codex.body.summary.itemId, last(SESSIONS.map.id));
+    const piece = (made: Record<string, any>) => ({ sessionId: made.summary.sessionId, itemId: made.summary.itemId, start: 0, end: 0, summary: made.summary.id });
+    // a summary that is not kept here goes nowhere
+    assert.equal((await post("/api/send", { project, session: SESSIONS.message.id, text: "이어서 해줘", pieces: [{ ...piece(codex.body), summary: "smnotkept" }] })).status, 400);
+    // sent with a message, it goes as a piece of the kind 요약 and is a line from the item it is of
+    const sent = await post("/api/send", { project, session: SESSIONS.message.id, text: "이 요약을 보고 이어서 해줘", pieces: [piece(codex.body)] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    ({ snapshot, bodies } = await ended(SESSIONS.message.id));
+    const asked = [...bodies.values()].filter((one) => one.sessionId === SESSIONS.message.id && one.kind === "prompt").at(-1)!;
+    assert.match(asked.text, /kind="요약">\n1\. 목표: /);
+    const line = snapshot.links.find((link) => link.kind === "transfer" && link.from.sessionId === SESSIONS.map.id && link.to.sessionId === SESSIONS.message.id);
+    assert.deepEqual([line?.summary, line?.from.itemId, line?.from.start, line?.excerpt?.startsWith("1. 목표: ")], [true, codex.body.summary.itemId, undefined, true]);
+    // set to wait for a Gemini app session, it goes through the hook with what is typed there, and is a line of a summary too
+    const queued = await post("/api/queue", { project, session: GEMINI_APP_SESSION.id, pieces: [piece(claude.body)] });
+    assert.equal(queued.status, 200, JSON.stringify(queued.body));
+    assert.match(say("gemini-app", "요약을 보고 이어서 해줘"), /조각 1개/);
+    ({ snapshot } = await read());
+    assert.equal(snapshot.links.find((link) => link.kind === "transfer" && link.from.sessionId === SESSIONS.form.id && link.to.sessionId === GEMINI_APP_SESSION.id)?.summary, true);
+    // a Gemini CLI, Gemini app or agy CLI session is not summed up here
+    for (const session of [GEMINI_SESSION.id, GEMINI_APP_SESSION.id, AGY_SESSION.id]) assert.equal((await post("/api/summary", { project, session })).status, 400);
+  } finally {
     await served.close();
   }
 });

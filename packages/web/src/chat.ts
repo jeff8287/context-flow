@@ -248,9 +248,9 @@ function drawBasket() {
     const on = state.attached.has(piece.id);
     const chip = h("span", "piece" + (on ? " on" : ""));
     chip.style.setProperty("--c", colorOf(piece.sessionId));
-    const body = h("button", "piece-body", flat(piece.text, 20));
+    const body = h("button", "piece-body", (piece.summary ? "요약 · " : "") + flat(piece.text, 20));
     body.type = "button";
-    body.title = "‘" + whose(piece) + "’의 " + KIND[piece.kind] + "에서" + (piece.left ? " (고치거나 되감기 전의 말)" : "") + (afar(piece) && piece.where?.projectName ? " (프로젝트 " + piece.where.projectName + ")" : "") + "\n" + piece.text.slice(0, 400) + "\n\n" + (on ? "누르면 이 말에서 뗍니다 · 끌면 붙인 조각이 모두 함께 갑니다" : "누르면 이 말에 붙여 보냅니다 · 끌어서 다른 세션에 놓을 수 있습니다");
+    body.title = "‘" + whose(piece) + "’" + (piece.summary ? " 대화의 요약" : "의 " + KIND[piece.kind] + "에서") + (piece.left ? " (고치거나 되감기 전의 말)" : "") + (afar(piece) && piece.where?.projectName ? " (프로젝트 " + piece.where.projectName + ")" : "") + "\n" + piece.text.slice(0, 400) + "\n\n" + (on ? "누르면 이 말에서 뗍니다 · 끌면 붙인 조각이 모두 함께 갑니다" : "누르면 이 말에 붙여 보냅니다 · 끌어서 다른 세션에 놓을 수 있습니다");
     carries(body, () => together(piece));
     body.onclick = () => {
       if (on) state.attached.delete(piece.id);
@@ -277,7 +277,7 @@ function unhold(id: string) {
 }
 
 /** A kept piece as the server is told of it: where it is, and in which project when that is not the one on the screen. */
-const wire = (piece: Held) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
+const wire = (piece: Held) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(piece.summary ? { summary: piece.summary } : {}), ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
 
 /** What is carried when a kept piece is dragged: a piece that is attached takes the other attached pieces along. */
 const together = (piece: Spec & { id: string }): Spec[] => (state.attached.has(piece.id) && state.attached.size > 1 ? state.basket.filter((one) => state.attached.has(one.id)) : [piece]);
@@ -291,7 +291,7 @@ function specOf(itemId: string, start: number, end: number): Spec | null {
 
 /** Put a piece in the basket, once; the id it is kept under. */
 function keep(spec: Spec): string {
-  let held = state.basket.find((one) => one.itemId === spec.itemId && one.start === spec.start && one.end === spec.end);
+  let held = state.basket.find((one) => one.itemId === spec.itemId && one.start === spec.start && one.end === spec.end && one.summary === spec.summary);
   if (!held) {
     held = { ...spec, id: Math.random().toString(36).slice(2, 10), at: Date.now() };
     state.basket.push(held);
@@ -324,7 +324,11 @@ onLanding((drop, specs) => {
 /** Keep a stretch of an item's text in the basket. */
 function hold(itemId: string, start: number, end: number) {
   const spec = specOf(itemId, start, end);
-  if (!spec) return;
+  if (spec) put(spec);
+}
+
+/** Keep a piece in the basket, and show where it went. */
+function put(spec: Spec) {
   keep(spec);
   keepBasket();
   drawBasket();
@@ -334,6 +338,39 @@ function hold(itemId: string, start: number, end: number) {
   tab?.classList.remove("bump");
   void tab?.offsetWidth; // so that the mark plays again
   tab?.classList.add("bump");
+}
+
+/** The sessions whose agent is writing a summary now, asked from this page. */
+const summarizing = new Set<string>();
+
+/** The button that has a Codex or Claude Code session's agent write a summary of its talk so far, kept in the basket as
+ *  a piece to be handed on. The server asks it on a copy of the session that is not kept, with nothing to change
+ *  anything with. */
+function summaryButton(session: Session): HTMLElement {
+  const button = h("button", "chip-btn sum-act", summarizing.has(session.id) ? "요약하는 중…" : "요약 담기");
+  button.type = "button";
+  button.disabled = summarizing.has(session.id);
+  button.title = "이 세션의 사본에서 에이전트에게 지금까지의 요약을 받아 바구니에 담습니다. 사본은 남지 않고, 에이전트는 파일을 고치거나 명령으로 무엇을 바꿀 수 없습니다";
+  button.onclick = async () => {
+    summarizing.add(session.id);
+    button.disabled = true;
+    button.textContent = "요약하는 중…";
+    try {
+      const { summary } = await post<{ summary: { id: string; itemId: string; text: string; kind: Held["kind"] } }>("/api/summary", { project: state.snap!.project.id, session: session.id });
+      put({ sessionId: session.id, itemId: summary.itemId, start: 0, end: 0, text: summary.text, kind: summary.kind, where: placeOf(session.id), summary: summary.id });
+    } catch (error) {
+      if (state.open === session.id) part("talk")?.append(h("div", "turn-error", "요약하지 못했습니다: " + (error as Error).message));
+    } finally {
+      summarizing.delete(session.id);
+      // the head may have been drawn again meanwhile: its button is the one to set right
+      const now = pane().querySelector<HTMLButtonElement>(".sum-act");
+      if (now && state.open === session.id) {
+        now.disabled = false;
+        now.textContent = "요약 담기";
+      }
+    }
+  };
+  return button;
 }
 
 /** The button that follows the selection: shown only over text a piece can be cut from. */
@@ -1578,7 +1615,7 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   card.style.setProperty("--c", colorOf(owner(link.from.sessionId)?.id ?? link.from.sessionId));
   const other = owner(facing === "to" ? link.to.sessionId : link.from.sessionId)?.id ?? link.from.sessionId;
   const head = h("div", "ctx-meta");
-  const kind = LINK[link.kind] + (found ? " 흔적" : "");
+  const kind = LINK[link.kind] + (found ? " 흔적" : "") + (link.summary ? " · 요약" : "");
   head.append(h("span", "", facing === "both" ? kind : (facing === "from" ? "← " : "→ ") + kind));
   if (facing !== "both") head.append(h("b", "", name(other)));
   head.append(h("span", "ctx-when", day(link.to.at) + " " + clock(link.to.at)));
@@ -1594,7 +1631,7 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   };
   jump(before ? "갈라진 자리" : "나온 자리", link.from.sessionId, link.from.itemId, fromSpan(link));
   jump("받은 자리", link.to.sessionId, link.to.itemId, toSpan(link));
-  if (ofText(link) && link.from.itemId) {
+  if (ofText(link) && link.from.itemId && !link.summary) { // a summary was written for this, and is no stretch of anything said before
     const trace = h("button", "", "역추적");
     trace.title = "이 글이 처음 나온 곳까지 거슬러 가고, 그 뒤 어디로 퍼졌는지 봅니다";
     trace.onclick = () => follow_(link);
@@ -1615,7 +1652,7 @@ function waitCard(piece: Waiting, facing: "from" | "to" | "both"): HTMLElement {
   const other = facing === "to" ? piece.to.sessionId : piece.from.sessionId;
   const there = state.sessions.has(other) ? undefined : facing === "to" ? piece.to.where : piece.from.where; // the other end, when it is in another project
   const head = h("div", "ctx-meta");
-  head.append(h("span", "", facing === "both" ? "대기" : facing === "from" ? "← 대기" : "→ 대기"));
+  head.append(h("span", "", (facing === "both" ? "대기" : facing === "from" ? "← 대기" : "→ 대기") + (piece.from.summary ? " · 요약" : "")));
   if (facing !== "both") head.append(h("b", "", there ? there.title : name(other)));
   if (there) head.append(h("span", "ctx-far", "프로젝트 " + there.projectName));
   head.append(h("span", "ctx-when", day(piece.at) + " " + clock(piece.at)));
@@ -1658,7 +1695,7 @@ function drawContext(session: Session) {
     card.style.setProperty("--c", colorOf(piece.sessionId));
     const head = h("div", "ctx-meta");
     const far = afar(piece); // from a session of another project: it can be sent from here, and seen there
-    head.append(h("span", "", KIND[piece.kind] + "에서"), h("b", "", whose(piece)));
+    head.append(h("span", "", piece.summary ? "요약" : KIND[piece.kind] + "에서"), h("b", "", whose(piece)));
     if (far) head.append(h("span", "ctx-far", "프로젝트 " + (piece.where?.projectName || "다른 곳")));
     const body = h("div", "ctx-text", piece.text);
     const row = h("div", "ctx-row");
@@ -1671,8 +1708,10 @@ function drawContext(session: Session) {
       tune();
       drawContext(session);
     };
-    const see = h("button", "", "나온 자리");
-    see.onclick = () => (far ? act.openElsewhere(piece.where?.project ?? "", piece.sessionId, piece.itemId, { start: piece.start, end: piece.end }) : act.openChat(piece.sessionId, piece.itemId, { start: piece.start, end: piece.end }));
+    const see = h("button", "", piece.summary ? "요약한 자리" : "나온 자리");
+    // a summary is of the talk up to its item: the item is shown, and no stretch of it marked
+    const span = piece.summary ? undefined : { start: piece.start, end: piece.end };
+    see.onclick = () => (far ? act.openElsewhere(piece.where?.project ?? "", piece.sessionId, piece.itemId, span) : act.openChat(piece.sessionId, piece.itemId, span));
     if (far) see.title = "그 프로젝트를 지도에 함께 올리고 이 조각이 나온 자리를 엽니다";
     const drop = h("button", "", "빼기");
     drop.onclick = () => unhold(piece.id);
@@ -1681,7 +1720,7 @@ function drawContext(session: Session) {
     trace.onclick = () => act.openTrace({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end }, piece.text.slice(0, 600));
     if (!state.bundle) row.append(attach); // nothing is sent from an exported record
     if (far && !piece.where?.project) see.hidden = true; // nothing says which project it is in
-    if (far) trace.hidden = true; // followed in its own project, where its lines are
+    if (far || piece.summary) trace.hidden = true; // followed in its own project, where its lines are; a summary is no stretch of anything said
     row.append(see, trace, drop, h("span", "", piece.text.length.toLocaleString() + "자"));
     card.append(head, body, row);
     carries(card, () => together(piece));
@@ -2438,7 +2477,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.innerHTML = ICON.close;
   close.title = "닫기";
   close.onclick = closeChat;
-  head.append(title, close);
+  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []), close);
   part("ties")!.replaceWith(ties(session));
   drawTabs(session);
   drawBasket();

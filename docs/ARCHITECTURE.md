@@ -34,10 +34,10 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `trace.ts` | 조각 하나를 앞뒤로 따라갑니다 |
 | `live.ts` | 클라이언트의 살아 있는 프로세스를 보고 '작업 중'과 '기다림'을 정합니다 |
 | `watch.ts` | 두 클라이언트의 기록 폴더와 도구의 저장소를 지켜보고, 열어 둔 채 쓰이는 기록은 크기로 봅니다. 어느 변화가 어느 화면에 상관있는지 가립니다 |
-| `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다 |
+| `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다. Codex는 서버가 앱 서버의 `hooks/list`로 묻고(승인한 뒤 바뀐 훅은 `modified`), 답하기 전과 일회성 명령에서는 `config.toml`의 승인 기록을 봅니다 |
 | `pictures.ts` | 요청에 붙어 간 그림을 클라이언트의 기록에서 꺼냅니다. 그림이 든 줄이 어디 있는지만 한 번 찾아 두고, 달라고 할 때 그 줄만 읽습니다 |
-| `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 남은 것 치우기 |
-| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션과 갈라 내기는 Codex와 Claude Code만 됩니다. 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다 |
+| `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 받은 요약, 남은 것 치우기 |
+| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션과 갈라 내기는 Codex와 Claude Code만 됩니다. 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다. Codex와 Claude Code 세션은 저장하지 않는 갈래에서 요약을 받습니다(`summarize`) |
 | `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다 |
 | `folders.ts` | 첫 세션이나 프로젝트 밖의 세션을 시작할 폴더 고르기. 폴더 안의 폴더 이름, git 저장소인지, 그 폴더에서 시작하면 어느 폴더가 프로젝트가 되는지, 홈 근처의 git 저장소. 파일의 내용은 읽지 않습니다 |
 | `read.ts` | 항목 묶음에 묻는 것(대화, 찾기). 서버와 내보낸 묶음이 같은 함수로 답합니다 |
@@ -233,6 +233,7 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 | `/api/projects/keep` | 지운 줄을 받은 그대로(`folders`: 폴더와 적은 때) 다시 적습니다. 목록의 자리는 적은 때로 정해지므로 원래 자리로 돌아갑니다. 빈 목록, 맨 위 폴더, 없는 폴더는 400입니다 |
 | `/api/fork` | 세션의 요청 하나(`item`)를 고친 글(`text`)로 다시 보냅니다. 세션을 그 요청 앞에서 갈라 내고, 갈라진 세션에 보냅니다. 조각, `files`, `model`은 `/api/send`와 같습니다. 돌려주는 `from`은 갈라 낸 세션이고, 물려받을 것이 없었으면 null입니다 |
 | `/api/queue`, `/api/queue/cancel` | 조각을 걸어 두고, 거둡니다. 턴을 시작하지 않습니다 |
+| `/api/summary` | Codex나 Claude Code 세션의 요약을 받아 `summaries/`에 두고, 요약(`id`, 요약한 마지막 항목 `itemId`, 글)을 돌려줍니다. 다른 클라이언트의 세션은 400, 같은 세션을 요약하는 중이면 409, 요약하지 못하면 502입니다 |
 | `/api/basket` | 바구니를 저장합니다 |
 | `/api/turn/answer` | 승인 요청에 허용 또는 거절로 답합니다 |
 | `/api/turn/stop` | 턴을 멈춥니다 |
@@ -252,6 +253,25 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 | 다른 모델 | `thread/resume`과 `turn/start`의 `model` | `--model` | `session/set_model` |
 | 갈라 내기 | `thread/fork`에 `lastTurnId`(남길 마지막 턴) | `--resume <원래 세션> --fork-session --session-id <새 id> --resume-session-at <남길 마지막 답의 레코드 uuid>` | 없음 |
 | 턴의 끝 | `turn/completed` | `result` | `session/prompt`의 답. 그 뒤 CLI가 닫히며 대화 목록에 쉬는 중이라고 적을 때까지 기다림 |
+
+### 세션을 요약해서 넘기기 (`/api/summary`)
+
+요약은 원본 세션의 갈래에서 받습니다. 그 갈래는 클라이언트가 저장하지 않으므로, 원본 기록에 요약 턴이 남지 않고 지도에 새 세션도 생기지 않습니다. 갈래에서 에이전트가 무엇도 바꿀 수 없게 하는 것은 각 클라이언트의 설정입니다. `summarize`는 그래도 오는 승인 요청을 거절합니다.
+
+| | Codex | Claude Code |
+|---|---|---|
+| 갈래 | 앱 서버의 `thread/fork`에 `ephemeral: true`(디스크에 쓰지 않음), `excludeTurns` | `--resume <id> --fork-session --no-session-persistence` |
+| 바꿀 수 없게 | 갈래에 `sandbox: "read-only"`, `approvalPolicy: "never"`, 턴에 `sandboxPolicy: {type: "readOnly", networkAccess: false}` | `--tools ""`(도구 없음), `--strict-mcp-config`(MCP 서버 없음), `--permission-mode plan`, `--permission-prompts none`(물을 일은 바로 거절) |
+| 끄는 것 | `config/read`로 그 폴더의 설정을 읽고, 갈래의 `config`로 `features.hooks`, `features.apps`(ChatGPT 앱의 MCP 서버 `codex_apps`), 켜져 있는 `mcp_servers.<이름>.enabled`, 모든 `plugins.<id>.enabled`를 끔 | `--settings`로 `disableAllHooks`와, 설치 목록(`plugins/installed_plugins.json`), 사용자·폴더 설정의 `enabledPlugins`, 계정이 동기화한 플러그인(`plugins/synced/*/manifest.json`, `<이름>@synced`), 내장 플러그인(`<이름>@builtin`)마다 `enabledPlugins.<id>: false`. `--disable-slash-commands`(스킬과 명령 없음) |
+| 모델 | 기록의 마지막 턴이 쓴 모델 | 그 세션의 모델 |
+
+훅을 끄므로 Context Flow 훅도 돌지 않고, 그 세션에 걸어 둔 조각은 다음 말을 계속 기다립니다. 요약은 `summaries/<id>.json`에 세션, 요약한 마지막 항목, 모델, 글과 함께 둡니다.
+
+Claude Code에 들어 있는 내장 플러그인은 이름을 읽어 올 곳이 없어, 2.1.334에서 본 다섯 개(`cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`, `cc-plugin-verbs`, 모두 `@builtin`)를 `claude-client.ts`에 적어 끕니다. 뒤의 판이 다른 이름으로 더한 내장 플러그인은 켜진 채 남지만, 그 훅도 꺼지고 도구가 없으므로 그 에이전트도 부를 수 없습니다.
+
+바구니에서 요약 조각의 `summary`는 요약의 id이고, `itemId`는 요약한 마지막 항목, `start`와 `end`는 0입니다. 서버의 `cut`은 그 id로 `summaries/`의 글을 꺼내 `kind="요약"`으로 보냅니다. 훅이 실어 보낸 경우에도 전달 기록의 `from`에 `summary`가 남습니다. 훅은 `from`을 그대로 옮겨 적기 때문입니다. `transferLinks`는 그 선을 범위 없이 그 항목에서 시작하고 `summary`를 붙이며, 역추적은 요약 글 자체로 선을 따라갑니다.
+
+Gemini CLI, Gemini 앱, agy CLI 세션은 요약하지 않습니다. agy는 읽기 전용을 설정으로 걸 방법을 찾지 못했습니다. `plan` 모드는 프롬프트 지시이고, 따로 띄운 agy에서는 `permissions.deny`가 먹지 않았습니다. Gemini CLI는 실제 모델로 확인하지 못했고, Gemini 앱은 화면에서 턴을 돌리지 않습니다. 이 세션들이 요약 조각을 받는 것은 플러그인의 훅으로 됩니다.
 
 ### 요청을 고쳐 보내기 (`/api/fork`)
 

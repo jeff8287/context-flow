@@ -1,6 +1,7 @@
 // The local API and the screen's files. Listens on 127.0.0.1 only. It reads the clients' records, and it can carry
 // on a session's talk, or begin a session, through the session's own client (talk.ts). What it writes itself is the pieces: the ones it
-// sent from one session to another, and the ones set to wait for a session's next prompt (store.ts).
+// sent from one session to another, and the ones set to wait for a session's next prompt; and the summaries a session's
+// agent wrote to be handed on as pieces (store.ts).
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
@@ -13,6 +14,7 @@ import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkPoint, ownRecords } from "./codex.ts";
+import { askCodexOfHooks } from "./hooks.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { freshPlan } from "./fresh.ts";
@@ -23,9 +25,9 @@ import { findIn, goneOf, talkOf } from "./read.ts";
 import { forgetKept, FROM_FOLDERS, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, keepFolder, type KeptFolder, queuePieces, readBasket, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { appendTransfers, dropPending, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
-import { canStart, listModels, startFork, startNew, startTurn, type Along, type Turn } from "./talk.ts";
+import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { oneLine, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
@@ -63,9 +65,10 @@ const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) &&
 /** The pieces asked for, cut from the records by where they are, so that what goes is what was said there. Null when
  *  one is not found. to: the receiving session (its id is "" when it is yet to be given one) and what it is.
  *  A piece may come from another project and says so: it is cut from that project's records, and both of its ends
- *  are written down in full with it, since neither project's records hold the other end. */
+ *  are written down in full with it, since neither project's records hold the other end.
+ *  A summary its session's agent wrote (summary: its id) is the one kept here, of the talk up to the item it names. */
 async function cut(read: (project: string) => Promise<Built | null>, home: Built, picked: Record<string, unknown>[], to: { sessionId: string; where: Place }, now: number): Promise<Cut[] | null> {
-  const said = { prompt: "요청", answer: "답변", change: "변경" } as const;
+  const said = { prompt: "요청", answer: "답변", change: "변경", summary: "요약" } as const;
   const out: Cut[] = [];
   const others = new Map<string, Built | null>();
   for (const one of picked) {
@@ -82,15 +85,19 @@ async function cut(read: (project: string) => Promise<Built | null>, home: Built
     }
     const start = Number(one?.start);
     const end = Number(one?.end);
-    if (!made || !item || item.sessionId !== one?.sessionId || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > item.text.length || start >= end) return null;
+    const summary = one?.summary === undefined ? null : readSummary(String(one.summary));
+    if (one?.summary !== undefined && (!summary || summary.sessionId !== one?.sessionId || summary.itemId !== id)) return null;
+    if (!made || !item || item.sessionId !== one?.sessionId) return null;
+    if (!summary && (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > item.text.length || start >= end)) return null;
     const source = made.snapshot.sessions.find((other) => other.id === item.sessionId);
     const from = source ? placeOf(made, source) : null;
     const far = from && from.project !== to.where.project ? from : null; // the two ends are sessions of different projects
     const mark = "cf" + randomUUID().replace(/-/g, "").slice(0, 12);
-    const text = item.text.slice(start, end);
+    const text = summary ? summary.text : item.text.slice(start, end);
+    const piece = summary ? { sessionId: item.sessionId, itemId: item.id, start: 0, end: 0, summary: summary.id } : { sessionId: item.sessionId, itemId: item.id, start, end };
     out.push({
-      transfer: { id: mark, at: now, from: { sessionId: item.sessionId, itemId: item.id, start, end, ...(far ? { where: far } : {}) }, to: { sessionId: to.sessionId, ...(far ? { where: to.where } : {}) }, text },
-      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? CLIENT_NAME[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[item.kind], text },
+      transfer: { id: mark, at: now, from: { ...piece, ...(far ? { where: far } : {}) }, to: { sessionId: to.sessionId, ...(far ? { where: to.where } : {}) }, text },
+      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? CLIENT_NAME[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[summary ? "summary" : item.kind], text },
     });
   }
   return out;
@@ -111,6 +118,7 @@ export interface Served { ready: Promise<number>; close(): Promise<void> }
 export function serve(port: number, webDir: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
+  const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let bound = port;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
@@ -139,6 +147,8 @@ export function serve(port: number, webDir: string): Served {
       if (screen.interest.matters(change, made ? knownOf(made) : null)) nudge(screen);
     }
   };
+  // what Codex says of this tool's hook comes a moment after a map is read: the screens read it again when it differs
+  askCodexOfHooks(() => { for (const screen of screens) nudge(screen); });
   const watcher = watchRecords(heard);
   // A record that its client keeps open and adds to is not told of by the watch (watch.ts says why): the records the
   // screens know are looked at once a second for whether they have grown. Nobody listening, nothing is looked at.
@@ -438,6 +448,31 @@ export function serve(port: number, webDir: string): Served {
           return send(200, { queued: rows.map((row) => row.id), hook: made!.snapshot.hooks[session.client] });
         }
         if (url.pathname === "/api/queue/cancel") return send(200, { ok: dropPending(String(asked.session ?? ""), String(asked.id ?? "")) });
+        if (url.pathname === "/api/summary") {
+          // Have a session's agent write a summary of its talk so far, to be kept in the basket and handed on like a
+          // piece. Only a Codex or Claude Code session is asked, apart from itself (talk.ts summarize). The summary is
+          // of the talk up to its last item as the records are read now.
+          const made = await read(String(asked.project ?? ""));
+          const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
+          if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
+          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
+          const blocked = session.client === "claude" ? await claudeBlock() : undefined;
+          if (blocked) return send(blocked.status, { error: blocked.error });
+          const last = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => one.at - other.at).at(-1);
+          if (!last) return send(400, { error: "요약할 대화가 없습니다" });
+          if (summarizing.has(session.id)) return send(409, { error: "이 세션은 요약하는 중입니다" });
+          summarizing.add(session.id);
+          try {
+            const text = await summarize(session);
+            const summary = { id: "sm" + randomUUID().replace(/-/g, "").slice(0, 12), sessionId: session.id, itemId: last.id, at: Date.now(), model: session.model, text };
+            keepSummary(summary);
+            return send(200, { summary: { ...summary, kind: last.kind } });
+          } catch (error) {
+            return send(502, { error: String(error instanceof Error ? error.message : error) });
+          } finally {
+            summarizing.delete(session.id);
+          }
+        }
         if (url.pathname === "/api/basket") {
           // The pieces kept on the screen, kept here: one basket whatever project or browser the screen is opened in.
           const pieces = (Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : []).filter((one) => one && typeof one.id === "string" && typeof one.sessionId === "string" && typeof one.itemId === "string"

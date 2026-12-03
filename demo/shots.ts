@@ -412,6 +412,17 @@ try {
   await press("#chat .allow");
   await page.wait(talkSays("NOTES.md에 한 줄을 적었습니다"), "허용한 뒤 agy CLI의 답이 끝나지 않았습니다", 20_000);
 
+  // A Codex session's agent sums up its talk, asked on a copy of the thread that is not kept, into the basket as a
+  // piece to hand the work on with.
+  const mapId = '[data-id="' + SESSIONS.map.id + '"]';
+  await press("#world .tile" + mapId);
+  await page.wait(showing(SESSIONS.map.title) + " && document.querySelector('#chat .sum-act') !== null", "Codex 세션에 요약 담기 단추가 없습니다");
+  await press("#chat .sum-act");
+  await page.wait("[...document.querySelectorAll('#chat .basket .piece-body')].some((one) => one.textContent.startsWith('요약 · '))", "Codex 세션의 요약이 바구니에 담기지 않았습니다", 20_000);
+  await press("#chat .tab.t-context");
+  await page.wait("[...document.querySelectorAll('#chat .ctx-card .ctx-meta span')].some((one) => one.textContent === '요약')", "맥락 탭에 요약 카드가 없습니다");
+  await shot("41-summary", 900);
+
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");
 } catch (error) {

@@ -291,6 +291,8 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 #chat { display: flex; flex-direction: column; width: 420px; min-height: 0; background: var(--surface); border-left: 1px solid var(--edge); }
 .chat-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 10px 11px 16px; border-bottom: 1px solid var(--edge); }
 .chat-head .sw { margin-top: 3px; }
+.chat-head .sum-act { flex: none; }
+.chat-head .sum-act:disabled { opacity: .6; cursor: default; }
 .chat-title { flex: 1; min-width: 0; }
 .chat-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: 15px; font-weight: 700; line-height: 1.32; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .chat-title p { margin: 2px 0 0; color: var(--faint); font-size: 12px; }
