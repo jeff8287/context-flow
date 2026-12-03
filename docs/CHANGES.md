@@ -37,6 +37,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Gemini CLI 세션의 요청, 답변, 성공한 파일 변경을 읽습니다. 생성과 수정을 구분하고 목록, 지도, 시간 흐름에 마름모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 | Gemini 데스크톱 앱의 코드 모드(Antigravity)에서 나눈 대화를 읽습니다. Gemini CLI와 따로 'Gemini 앱'으로, 목록, 지도, 시간 흐름에 세모로 표시합니다 | 세션 목록, 지도, 시간 흐름 | [USAGE.md](USAGE.md) 1절, [DEMO.md](DEMO.md) 13절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 | Gemini CLI와 Gemini 앱 세션에도 조각을 걸어 둡니다. 그 세션에 터미널이나 앱에서 다음 말을 치면 훅이 조각을 싣고, 지도에 실선이 생깁니다. Gemini CLI는 `plugin` 폴더를 확장으로, Gemini 앱은 `plugin/context-flow`를 `agy` 플러그인으로 설치합니다 | 그 세션의 대화창 아래 '다음 말에 싣기', 지도의 타일에 조각 끌어 놓기 | [USAGE.md](USAGE.md) 4절, [DEMO.md](DEMO.md) 12절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
+| Gemini 앱에 든 agy CLI로 나눈 대화를 'agy CLI'로 따로 읽고, 이 화면에서 이어 씁니다. 그 대화가 쓰던 모델로 답하고, 입력칸 아래에서 다른 모델을 고를 수 있고, 파일을 고치거나 명령을 실행하기 전의 허락을 카드로 받습니다. 고쳐 보내기와 새 세션은 Codex와 Claude Code만 됩니다 | 세션 목록, 지도, 시간 흐름, 대화창 | [USAGE.md](USAGE.md) 1절과 3절, [DEMO.md](DEMO.md) 14절 | [#81](https://github.com/jeff8287/context-flow/issues/81) |
 
 ## 기록을 읽는 법이 바뀐 것
 

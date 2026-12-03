@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
-import { antigravityHome } from "./antigravity.ts";
+import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
@@ -26,7 +26,7 @@ import { standalonePage } from "./standalone.ts";
 import { appendTransfers, dropPending, keepFolder, type KeptFolder, queuePieces, readBasket, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, type Along, type Turn } from "./talk.ts";
-import { oneLine, talks, within } from "./util.ts";
+import { oneLine, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -57,7 +57,7 @@ function alongOf(asked: Record<string, unknown>): { along: Along; note: string }
   };
 }
 /** What each client is called on the screen. */
-const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱" };
+const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" };
 const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) && asked.files.length > 0;
 
 /** The pieces asked for, cut from the records by where they are, so that what goes is what was said there. Null when
@@ -375,7 +375,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
+          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 갈라 낼 수 없습니다" });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           const prompt = made.bodies.get(String(asked.item ?? ""));
           if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
@@ -469,8 +469,8 @@ export function serve(port: number, webDir: string): Served {
       }
       if (url.pathname === "/api/models") {
         // What a client offers to answer with, for the box in which the model of a session's next message is chosen.
-        const client = url.searchParams.get("client");
-        return send(200, { models: client === "codex" || client === "claude" ? await listModels(client) : [] });
+        const client = url.searchParams.get("client") ?? "";
+        return send(200, { models: Object.hasOwn(CLIENT_NAME, client) ? await listModels(client as Client) : [] });
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.
@@ -478,7 +478,7 @@ export function serve(port: number, webDir: string): Served {
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
-        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome())];
+        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
         return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
