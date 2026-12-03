@@ -8,12 +8,15 @@
 // dragged onto the empty map it begins a session (drag.ts). The pane also shows where a new session is begun.
 // A request can be said again, in other words or the same: the session it was said in is not changed, and what is
 // sent goes to a fork of that session as it stood before the request.
+// While the time drawer is open, the other sessions on it are listed folded over the talk, each with what it was
+// doing at the moment of the drawer's white line; one pressed is opened at that moment, and the one open folds away.
 import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
-import { rowAt, topOf } from "./playhead.ts";
+import { GAP } from "./axis.ts";
+import { doingAt, rowAt, topOf } from "./playhead.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
 type Said = Item & { more?: number };
@@ -85,6 +88,66 @@ function watchReading(body: HTMLElement) {
     steered = NaN;
     report(body);
   }, { passive: true });
+}
+
+/** The moment of the white line of the time drawer, for the sessions listed folded over the talk. */
+let moment: number | null = null;
+/** The list of those sessions is folded up to its heading. */
+let othersShut = false;
+
+/** What a session was doing at the moment of the white line, in a line; nothing: it was idle then. */
+function doing(id: string): string {
+  if (moment === null || !state.snap) return "";
+  const done = doingAt(state.snap.items.filter((item) => item.sessionId === id), moment, GAP);
+  return done ? KIND[done.kind] + " · " + done.label : "";
+}
+
+/** The other sessions on the time drawer, folded over the talk: each a line, pressed to open it at the moment of the
+ *  white line. Only while the drawer is open, and only over a talk. */
+export function drawOthers() {
+  const box = part("others");
+  if (!box) return;
+  const open = state.open;
+  const mine = open ? owner(open)?.id ?? open : null;
+  const list = state.lanes && open
+    ? [...state.on].filter((id) => id !== open && id !== mine).map((id) => state.sessions.get(id)).filter((session): session is Session => Boolean(session)).sort((a, b) => a.startedAt - b.startedAt)
+    : [];
+  box.hidden = !list.length;
+  box.textContent = "";
+  if (!list.length) return;
+  const head = h("button", "others-head");
+  head.title = othersShut ? "시간 흐름에 켠 다른 세션을 펼칩니다" : "목록을 접습니다";
+  head.append(h("span", "", "시간 흐름의 다른 세션 " + list.length), h("i", "", othersShut ? "펼치기" : "접기"));
+  head.onclick = () => { othersShut = !othersShut; drawOthers(); };
+  box.append(head);
+  if (othersShut) return;
+  const rows = h("div", "others-list");
+  for (const session of list) {
+    const row = h("button", "other");
+    row.dataset.id = session.id; // lit with its lane and tile
+    row.style.setProperty("--c", colorOf(session.id));
+    row.append(h("span", "sw " + session.client), h("b", "", session.title), h("span", "said", doing(session.id)));
+    row.title = session.title + " · 누르면 하얀 선의 시각에서 엽니다";
+    row.onclick = () => {
+      const said = (state.snap?.items ?? []).filter((item) => item.sessionId === session.id && (item.kind === "prompt" || (item.kind === "answer" && item.final)));
+      const to = moment === null ? null : rowAt(said, moment);
+      if (to) act.openChat(session.id, to.id, undefined, true);
+      else act.openChat(session.id);
+    };
+    row.onpointerenter = () => act.hover(session.id);
+    row.onpointerleave = () => act.hover(null);
+    rows.append(row);
+  }
+  box.append(rows);
+}
+
+/** The white line stands at another moment: the folded sessions say what they were doing then. */
+export function othersAt(at: number) {
+  moment = at;
+  for (const row of part("others")?.querySelectorAll<HTMLElement>(".other") ?? []) {
+    const said = row.querySelector(".said");
+    if (said) said.textContent = doing(row.dataset.id ?? "");
+  }
 }
 
 /** The white line was dragged to a moment: the talk goes to the last thing said by then, at the top of its page. */
@@ -2442,7 +2505,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropRedo();
     const form = h("form", "composer");
     composer(form, id);
-    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"), form);
+    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "ctx"), form);
     watchReading(part("talk")!);
   }
   box.classList.toggle("ctx-on", state.tab === "context");
@@ -2461,6 +2524,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.onclick = closeChat;
   head.append(title, close);
   part("ties")!.replaceWith(ties(session));
+  drawOthers();
   drawTabs(session);
   drawBasket();
   drawWaitbar(session);

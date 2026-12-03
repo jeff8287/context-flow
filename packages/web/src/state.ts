@@ -98,6 +98,8 @@ export const act = {
   reading: (_at: number) => {},
   /** The white line of the time drawer was dragged to a moment: the talk goes to what was said by then. */
   scrub: (_at: number) => {},
+  /** The white line of the time drawer stands at another moment, however it got there. */
+  moment: (_at: number) => {},
   /** Read the project's records again, keeping what is on and what is open. */
   refresh: async () => {},
   /** A first session was begun in a folder from the empty screen: open the map of its project, and its talk, once its record is read. */

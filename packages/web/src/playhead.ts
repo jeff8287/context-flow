@@ -31,3 +31,11 @@ export function turn(x: number, left: number, room: number): number {
   if (x > left + room) return x - (left + room * 0.25);
   return 0;
 }
+
+/** What a session was doing at a moment: the last thing it did by then, unless that was longer ago than gap (it was
+ *  idle then). None: it was doing nothing. For the sessions listed folded over the talk. */
+export function doingAt<T extends { at: number }>(things: T[], at: number, gap: number): T | null {
+  let found: T | null = null;
+  for (const thing of things) if (thing.at <= at && (!found || thing.at >= found.at)) found = thing;
+  return found && at - found.at <= gap ? found : null;
+}

@@ -1,7 +1,7 @@
 // The white line of the time drawer and the talk of the pane, kept at one moment.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rowAt, topOf, turn } from "../src/playhead.ts";
+import { doingAt, rowAt, topOf, turn } from "../src/playhead.ts";
 
 test("the talk is at what stands at the top of its page: the innermost of what reaches over it, or the first under it", () => {
   const rows = [
@@ -31,4 +31,13 @@ test("the line gone out of the drawer turns it a page along time, and stands a q
   assert.equal(turn(100, 100, 800), 0);
   assert.equal(turn(950, 100, 800), 950 - 300); // gone out at the right: then at 300, a quarter in from the left
   assert.equal(turn(40, 100, 800), 40 - 700); // gone out at the left: then at 700, a quarter in from the right
+});
+
+test("what another session was doing at the moment of the line: the last thing it did by then, unless it had gone idle", () => {
+  const things = [{ id: "a", at: 100 }, { id: "c", at: 300 }, { id: "b", at: 200 }]; // not in order
+  assert.equal(doingAt(things, 250, 60)?.id, "b");
+  assert.equal(doingAt(things, 200, 60)?.id, "b");
+  assert.equal(doingAt(things, 290, 60), null); // ninety after its last: idle
+  assert.equal(doingAt(things, 50, 60), null); // before it began
+  assert.equal(doingAt([], 50, 60), null);
 });

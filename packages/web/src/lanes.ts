@@ -59,6 +59,12 @@ function show(next: View | null) {
   redraw();
 }
 
+/** The white line stands at another moment: the pane is told, for the sessions it lists folded. */
+function setCursor(at: number) {
+  cursor = at;
+  act.moment(at);
+}
+
 /** Move the white line where it now is, without drawing the drawer again; drawn again if it is not there to move. */
 function placeCursor() {
   const head = el<SVGSVGElement>("lanes").querySelector<SVGGElement>(".lane-playhead");
@@ -69,7 +75,7 @@ function placeCursor() {
 /** The talk was moved: the white line goes to the moment of what is at the top of its page, and the drawer turns a
  *  page along time when the line goes out of sight. */
 export function readAt(at: number) {
-  cursor = at;
+  setCursor(at);
   if (!state.lanes || !axis) return;
   const dx = view ? turn(axis.x(at), axis.left, axis.room) : 0;
   if (dx) show(axis.pan(dx));
@@ -141,9 +147,10 @@ function wire(drawer: HTMLElement, svg: SVGSVGElement) {
   });
   svg.addEventListener("pointermove", (event) => {
     if (scrubbing && axis) {
-      cursor = axis.at(Math.min(Math.max(place(event), axis.left), axis.left + axis.room));
+      const at = axis.at(Math.min(Math.max(place(event), axis.left), axis.left + axis.room));
+      setCursor(at);
       placeCursor();
-      act.scrub(cursor);
+      act.scrub(at);
       return;
     }
     if (from === null || !axis) return;
@@ -370,7 +377,7 @@ export function drawLanes() {
         } else {
           const place = group[0];
           const other = state.sessions.get(place.other)?.title ?? "다른 세션";
-          mark.on("click", () => { cursor = place.at; act.openChat(session.id, place.item, undefined, true); })
+          mark.on("click", () => { setCursor(place.at); act.openChat(session.id, place.item, undefined, true); })
             .append("title").text(LINK[place.link.kind] + " · " + clock(place.at) + " · " + (place.out ? "→ " : "← ") + other);
         }
       }
@@ -417,7 +424,7 @@ export function drawLanes() {
             .append("title").text(KIND[kind] + " " + group.length + "개 · " + clock(a) + "–" + clock(b) + " · 누르면 이 구간을 확대합니다");
         } else {
           const item = group[0];
-          mark.on("click", () => { cursor = item.at; act.openChat(session.id, item.id, undefined, true); })
+          mark.on("click", () => { setCursor(item.at); act.openChat(session.id, item.id, undefined, true); })
             .append("title").text(KIND[kind] + " · " + clock(item.at) + " · " + item.label);
         }
       }
@@ -441,7 +448,7 @@ export function drawLanes() {
     group.append("path").attr("class", "head").attr("d", "M" + at + " " + (to - down * 6) + " l-4.5 " + -down * 7 + " h9 z");
     // pressed, the pane shows what went along it, as a line of the map does
     presses.append("path").attr("class", "lane-press").attr("d", d + " V" + (to - down * 6))
-      .on("click", () => { cursor = link.to.at; act.openEdge(parent.id, child.id); })
+      .on("click", () => { setCursor(link.to.at); act.openEdge(parent.id, child.id); })
       .append("title").text(LINK[link.kind] + " · " + clock(link.to.at) + " · ‘" + parent.title + "’ → ‘" + child.title + "’ · 누르면 넘어간 것을 봅니다");
   }
 }
