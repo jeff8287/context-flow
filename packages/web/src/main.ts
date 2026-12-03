@@ -1,7 +1,7 @@
 // The screen, laid out like a chat app: sessions in a sidebar, switched on and off there; the ones that are on drawn
 // on a map with what ties them; a session's talk opened from the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, ItemKind, Piece, Project, Session, Snapshot, TraceStep } from "../../core/src/model.ts";
+import type { Client, ItemKind, Piece, Project, Session, Snapshot, TalkingClient, TraceStep } from "../../core/src/model.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawTrace, seen as sessionSeen } from "./chat.ts";
 import { drawLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
@@ -974,7 +974,7 @@ function wireApp(close: () => void) {
   // It says whether there was anything to open: with no session read anywhere yet, the screen says where it looked
   // and is asked again a little later, so that the first session there comes up by itself.
   const open = async () => {
-    const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<Exclude<Client, "gemini">, boolean>; looked?: Looked[] }>("/api/projects");
+    const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<TalkingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
     if (clients) state.clients = clients;
     foundFrom = from ?? "sidebar";
