@@ -360,10 +360,27 @@ try {
   await page.wait(showing(GEMINI_SESSION.title) + " && document.querySelector('#chat .talk .work') !== null", "Gemini CLI 대화가 열리지 않았습니다");
   // (the work is left folded: opened, it shows where the demo keeps its records on this computer)
   await page.wait("document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-help.md')", "Gemini CLI가 만든 파일이 작업 과정에 없습니다");
-  await page.wait("document.querySelector('#chat .record-only') && !document.querySelector('#chat .composer, #chat .redo')", "Gemini CLI 대화에 실행 기능이 표시됩니다");
+  await page.wait("document.querySelector('#chat .composer.waits .waits-note')?.textContent.includes('Gemini CLI 터미널') && !document.querySelector('#chat .composer textarea, #chat .redo')", "Gemini CLI 대화에 실행 기능이 표시됩니다");
   await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + geminiId + " .lane-sw.gemini") + ") !== null", "Gemini CLI의 시간 흐름 표식이 없습니다");
   await shot("37-gemini-history", 900);
+
+  // A piece set to wait for it goes with what is typed next in its terminal (demo:say stands for the terminal).
+  await press("#lanes-toggle");
+  await open("map");
+  await page.eval("(() => { const one = [...document.querySelectorAll('#chat .talk .msg.agent')].find((msg) => msg.textContent.includes(" + quoted("컴포넌트를 만들었습니다") + ")); one.scrollIntoView({ block: 'center' }); one.querySelector('.acts .grab').click(); return true; })()");
+  await page.wait("[...document.querySelectorAll('#chat .basket .piece-body')].some((one) => one.textContent.startsWith('`SeatMap`'))", "답변을 통째로 담지 못했습니다");
+  await press(geminiTile);
+  await page.wait(showing(GEMINI_SESSION.title), "Gemini CLI 대화가 다시 열리지 않았습니다");
+  await press("#chat .basket .piece-body", "`SeatMap`");
+  await press("#chat .composer .later");
+  await page.wait(waiting + " && !document.querySelector('#chat .composer .waitbar').hidden", "Gemini CLI 세션에 걸어 둔 조각이 보이지 않습니다");
+  say("gemini", "좌석 배치도의 동작과 맞게 안내 문구를 다시 봐줘");
+  const geminiLine = "#world .pill[data-a=\"" + SESSIONS.map.id + "\"][data-b=\"" + GEMINI_SESSION.id + "\"]";
+  await page.wait("!" + waiting + " && document.querySelector(" + quoted(geminiLine) + ") !== null && " + talkSays("함께 받은 조각 1개"), "Gemini CLI 세션에 걸어 둔 조각이 실리지 않았습니다", 20_000);
+  await sleep(1500);
+  await scrollTalk("end");
+  await shot("39-gemini-piece");
 
   // So is a conversation of the Gemini app's Code Mode, with its own shape.
   await goto("seat-web", 2);
@@ -373,7 +390,7 @@ try {
   await page.wait("document.querySelector(" + quoted(appTile + " .tile-client.antigravity") + ") !== null", "Gemini 앱의 지도 표식이 없습니다");
   await press(appTile);
   await page.wait(showing(GEMINI_APP_SESSION.title) + " && document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-legend.md')", "Gemini 앱 대화가 열리지 않았습니다");
-  await page.wait("document.querySelector('#chat .record-only')?.textContent.includes('Gemini 앱') && !document.querySelector('#chat .composer, #chat .redo')", "Gemini 앱 대화에 실행 기능이 표시됩니다");
+  await page.wait("document.querySelector('#chat .composer.waits .waits-note')?.textContent.includes('Gemini 앱') && !document.querySelector('#chat .composer textarea, #chat .redo')", "Gemini 앱 대화에 실행 기능이 표시됩니다");
   if (await page.eval<boolean>("document.getElementById('drawer').hidden")) await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + appId + " .lane-sw.antigravity") + ") !== null", "Gemini 앱의 시간 흐름 표식이 없습니다");
   await shot("38-gemini-app", 900);
