@@ -25,6 +25,8 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `model.ts` | 모든 부품이 쓰는 꼴. 여기를 고치면 저장 형식이 바뀝니다 |
 | `codex.ts` | Codex의 기록을 읽습니다. 스레드 목록(`state_5.sqlite`), 사이드바 프로젝트, 스레드별 기록 파일. 스레드를 어느 턴 뒤에서 갈라 낼지도 여기서 찾습니다 |
 | `claude.ts` | Claude Code의 기록을 읽습니다. 세션별 기록 파일과 서브에이전트. 갈라져 나온 세션의 기록에서 물려받은 부분을, 되감은 대화에서 버려진 턴을 가려냅니다. 세션을 어느 레코드에서 갈라 낼지도 여기서 찾습니다 |
+| `gemini.ts` | Gemini CLI의 기록을 읽습니다. 프로젝트 등록(`projects.json`, `.project_root`), 세션별 JSON·JSONL 기록과 그 갱신·되감기 줄, 훅이 요청에 붙인 `<hook_context>` |
+| `antigravity.ts` | Gemini 앱 코드 모드의 기록을 읽습니다. 대화 목록과 대화별 단계(protobuf), 훅이 넣은 시스템 메시지 단계 |
 | `projects.ts` | 고를 수 있는 프로젝트. Codex 앱의 사이드바에 있으면 그것, 없으면 세션이 일한 폴더에서 찾은 것(git 작업 폴더마다 하나). 여기에 이 화면에서 프로젝트 밖에 시작한 폴더가 더해지고, 한 폴더에서 시작한 세션이 어느 프로젝트의 것이 될지도 여기서 정합니다(`projectFor`) |
 | `snapshot.ts` | 프로젝트 하나(또는 여럿)를 화면이 보는 꼴로 만듭니다. 아래 부품들을 차례로 부릅니다 |
 | `links.ts` | 기록된 연결(갈라짐, 서브에이전트, 도착한 조각), 다른 프로젝트와 오간 조각, 같은 파일 겹침. 조각의 표식을 만들고 찾습니다 |
@@ -32,7 +34,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `trace.ts` | 조각 하나를 앞뒤로 따라갑니다 |
 | `live.ts` | 클라이언트의 살아 있는 프로세스를 보고 '작업 중'과 '기다림'을 정합니다 |
 | `watch.ts` | 두 클라이언트의 기록 폴더와 도구의 저장소를 지켜보고, 열어 둔 채 쓰이는 기록은 크기로 봅니다. 어느 변화가 어느 화면에 상관있는지 가립니다 |
-| `hooks.ts` | 두 클라이언트에 플러그인이 있는지, Codex에서 승인됐는지 읽습니다 |
+| `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다 |
 | `pictures.ts` | 요청에 붙어 간 그림을 클라이언트의 기록에서 꺼냅니다. 그림이 든 줄이 어디 있는지만 한 번 찾아 두고, 달라고 할 때 그 줄만 읽습니다 |
 | `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 남은 것 치우기 |
 | `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 두 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다 |
@@ -268,7 +270,7 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 
 ## 플러그인 (`plugin/`)
 
-`plugin/context-flow/hooks/hooks.json`이 `UserPromptSubmit`에 `along.sh`를 겁니다. `along.sh`는 걸린 조각이 어디에도 없으면 node를 띄우지 않고 끝납니다. 있으면 `along.mjs`가 그 세션 몫을 꺼내 길이를 맞춰 `additionalContext`로 내고, 가져간 것을 `transfers.jsonl`에 적습니다. 자세한 것은 [plugin/README.md](../plugin/README.md)에 있습니다.
+`plugin/context-flow/hooks/hooks.json`이 Codex와 Claude Code의 `UserPromptSubmit`에 `along.sh`를 겁니다. Gemini 앱은 같은 폴더의 `hooks.json`으로 `PreInvocation`에, Gemini CLI는 `plugin/`을 확장으로 읽어 `plugin/hooks/hooks.json`의 `BeforeAgent`에 같은 `along.sh`를 겁니다. `along.sh`는 걸린 조각이 어디에도 없으면 node를 띄우지 않고 끝납니다. 있으면 `along.mjs`가 그 세션 몫을 꺼내 클라이언트마다 정한 길이에 맞춰 내고(`additionalContext`, Gemini 앱은 `injectSteps`의 시스템 메시지), 가져간 것을 `transfers.jsonl`에 적습니다. 자세한 것은 [plugin/README.md](../plugin/README.md)에 있습니다.
 
 ## 데모 (`demo/`)
 
@@ -276,7 +278,7 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 |---|---|
 | `world.ts` | 데모의 가짜 세계. 폴더, 프로젝트, 세션의 이름. 도구가 `demo/home`만 보게 하는 환경 변수 |
 | `make.ts` | 두 클라이언트의 실제 형식으로 기록을 씁니다. 다 쓴 뒤 도구로 다시 읽어 이야기대로 연결이 나오는지 스스로 확인합니다 |
-| `agent.ts` | 두 클라이언트의 대역. 같은 프로토콜로 말하고, 같은 훅을 부르고, 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
+| `agent.ts` | 클라이언트의 대역. Codex·Claude Code와는 같은 프로토콜로 말하고, 네 클라이언트 모두 같은 훅을 같은 이벤트로 부르고 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
 | `stage.ts` | `npm run demo`와 `demo:shots`가 함께 쓰는 준비. 기록을 만들고, 대역을 클라이언트 자리에 걸고, 작업 중인 두 세션의 상태 파일을 씁니다 |
 | `run.ts` | `npm run demo`. `stage.ts`로 준비하고 서버를 띄웁니다 |
 | `shots.ts` | `npm run demo:shots`. 데모를 자기 기록 폴더로 띄우고, DEMO.md의 단계를 헤드리스 Chrome으로 눌러 가며 `docs/img`의 그림을 찍습니다. 단계가 문서대로 나오지 않으면 멈춥니다 |

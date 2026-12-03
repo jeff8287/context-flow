@@ -73,6 +73,31 @@ export const rolloutPath = (thread: string, own?: string) => join(CODEX, "sessio
 /** The id of its own that a later file of a thread's record has (a thread begins a new file when a request of it is said again in the app). */
 export const laterFile = (n: number) => "0de0f11e-0000-4000-8000-" + String(n).padStart(12, "0");
 export const transcriptPath = (cwd: string, session: string) => join(CLAUDE, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), session + ".jsonl");
+/** The record of the Gemini CLI session (in the folder Gemini CLI 0.32.1 names after the project), and the steps of the
+ *  Gemini app's conversation. */
+export const geminiRecord = () => join(GEMINI, "tmp", PROJECTS.web.name, "chats", "session-demo.json");
+export const appRecord = () => join(ANTIGRAVITY, "conversations", GEMINI_APP_SESSION.id + ".db");
+
+// ---------- the Gemini app's steps, as protocol buffers ----------
+
+export const bytes = (...parts: Uint8Array[]) => Buffer.concat(parts);
+function varint(value: number): Buffer {
+  const out: number[] = [];
+  for (; value >= 128; value = Math.floor(value / 128)) out.push((value % 128) + 128);
+  out.push(value);
+  return Buffer.from(out);
+}
+export function field(number: number, value: number | string | Uint8Array): Buffer {
+  if (typeof value === "number") return bytes(varint(number * 8), varint(value));
+  const body = typeof value === "string" ? Buffer.from(value) : value;
+  return bytes(varint(number * 8 + 2), varint(body.length), body);
+}
+/** A step of type 14 (what was typed), 15 (what the agent said), 101 (a system message a hook put in) or 132 (a tool
+ *  call), done, with its id and time. */
+export function appStep(type: number, id: string, at: number, body: Uint8Array): { type: number; payload: Buffer } {
+  const when = field(1, bytes(field(1, Math.floor(at / 1000)), field(2, (at % 1000) * 1e6)));
+  return { type, payload: bytes(field(1, type), field(4, 3), field(5, bytes(when, field(35, id))), body) };
+}
 
 export const THREADS = "create table if not exists threads (id text primary key, rollout_path text, cwd text, title text, name text, model text, created_at_ms integer, updated_at_ms integer, thread_source text, source text, archived integer, first_user_message text, attached_thread_parent_id text);"
   + " create table if not exists thread_spawn_edges (parent_thread_id text, child_thread_id text);";

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { geminiFolders, readGeminiSessions } from "../src/gemini.ts";
+import { pieceBlock, transferLinks } from "../src/links.ts";
 import type { Project } from "../src/model.ts";
 
 const time = (seconds: number) => new Date(Date.UTC(2026, 11, 3, 0, 0, seconds)).toISOString();
@@ -126,4 +127,32 @@ test("Gemini CLI's JSONL records replay message updates, metadata and rewind", (
   assert.equal(found.items[1].id, "current:g1:change:old-call");
   assert.equal(found.items.at(-1)?.turnId, "u3");
   assert.equal(found.open, false);
+});
+
+test("what a BeforeAgent hook put with a prompt is read beside it, and the session context Gemini CLI 0.72 writes first is no prompt", (t) => {
+  const { home, put } = fixture(t);
+  const root = join(home, "repo");
+  const file = "session-hooked.jsonl";
+  const dir = put("repo", file, null);
+  writeFileSync(join(dir, "..", ".project_root"), root);
+  const { messages: _, ...header } = record("hooked", root, []);
+  const block = pieceBlock({ id: "cf321", from: "‘a’ (Codex)", kind: "답변", text: "TOTAL <b>" });
+  // as Gemini CLI 0.72 writes it: the hook's < and > escaped, in a text part of its own after what was typed
+  const sent = "<hook_context>(실어 보낸 맥락)\n\n" + block.replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</hook_context>";
+  writeFileSync(join(dir, file), [
+    header,
+    message("ctx", "user", [{ text: "<session_context>\nThis is the Gemini CLI.\n</session_context>" }], 1),
+    message("u1", "user", [{ text: "이어서 해줘" }, { text: sent }], 2, { displayContent: [{ text: "이어서 해줘" }] }),
+    message("g1", "gemini", "TOTAL을 받았습니다", 3),
+    message("u2", "user", [{ text: "조각 없는 요청" }, { text: "<hook_context>상관없는 안내</hook_context>" }], 4),
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  const { transcripts: [found] } = readGeminiSessions(project(root), home);
+  assert.deepEqual(found.session.counts, { prompts: 2, answers: 1, changes: 0 });
+  assert.equal(found.session.title, "이어서 해줘");
+  assert.deepEqual(found.items.map((item) => [item.kind, item.text, item.added ?? null]), [
+    ["prompt", "이어서 해줘", "(실어 보낸 맥락)\n\n" + block], ["answer", "TOTAL을 받았습니다", null], ["prompt", "조각 없는 요청", null],
+  ]);
+  const links = transferLinks([{ id: "cf321", at: 1, from: { sessionId: "a", itemId: "a:1", start: 0, end: 5 }, to: { sessionId: "hooked" }, text: "TOTAL", via: "hook" }],
+    [{ id: "a:1", sessionId: "a", turnId: null, kind: "answer", at: 0, text: "TOTAL" }, ...found.items]);
+  assert.deepEqual(links.map((link) => [link.id, link.to.itemId]), [["transfer:cf321", "hooked:u1:prompt"]]);
 });

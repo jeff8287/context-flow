@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "context-flow",
+            "type": "command",
+            "command": "sh \"${extensionPath}/context-flow/hooks/along.sh\"",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}

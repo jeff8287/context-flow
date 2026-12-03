@@ -1,10 +1,11 @@
-// The demo's stand-in for the two clients. No model runs: the "agent" answers by saying back what it was given (the
+// The demo's stand-in for the clients. No model runs: the "agent" answers by saying back what it was given (the
 // request, and each piece that came with it), which is exactly what the demo is there to show. It speaks the same
 // protocols the tool uses with the real clients, calls the same hook, and writes records in the clients' own formats,
 // so the tool cannot tell it from a real client.
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
-//   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal)
+//   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
+//                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -13,7 +14,9 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { filesIn, withoutPieces } from "../packages/core/src/links.ts";
-import { CLAUDE, CODEX, FLOW, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, iso, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import type { Client } from "../packages/core/src/model.ts";
+import { talks } from "../packages/core/src/util.ts";
+import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, appRecord, appStep, field, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 useDemoHomes();
 const NOTE = "(아래는 다른 세션에서 골라 온 맥락입니다.)";
@@ -34,14 +37,19 @@ interface Extra { pictures: string[]; model?: string; kept?: number }
 const wantsEdit = (prompt: string) => /고쳐|수정|적어|edit/i.test(typedOf(prompt));
 
 /** What the client's hook gives for this prompt: the pieces set to wait for the session, handed over the way the
- *  real clients are handed them. The plugin's own hook is run, as a client would run it. */
-function hooked(session: string, prompt: string, cwd: string, record: string): string {
+ *  real clients are handed them. The plugin's own hook is run, as each client runs it: Codex and Claude Code at
+ *  UserPromptSubmit, Gemini CLI at BeforeAgent, the Gemini app before the first call of its model in a turn. */
+function hooked(session: string, prompt: string, cwd: string, record: string, client: Client): string {
+  const asked = client === "antigravity"
+    ? { conversationId: session, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: prompt, cwd, transcriptPath: record }
+    : { session_id: session, hook_event_name: client === "gemini" ? "BeforeAgent" : "UserPromptSubmit", prompt, cwd, transcript_path: record };
   const run = spawnSync("sh", [join(ROOT, "plugin", "context-flow", "hooks", "along.sh")], {
-    input: JSON.stringify({ session_id: session, hook_event_name: "UserPromptSubmit", prompt, cwd, transcript_path: record }),
+    input: JSON.stringify(asked),
     env: { ...process.env, CONTEXT_FLOW_HOME: FLOW, CONTEXT_FLOW_NODE: process.execPath }, encoding: "utf8",
   });
   try {
-    return String(JSON.parse(run.stdout)?.hookSpecificOutput?.additionalContext ?? "");
+    const out = JSON.parse(run.stdout);
+    return String(out?.hookSpecificOutput?.additionalContext ?? out?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
   } catch {
     return ""; // nothing was waiting
   }
@@ -135,6 +143,36 @@ const codexAsked = (turn: string, prompt: string, added: string, pictures: { typ
 const codexChanged = (change: { path: string; after: string; added: string }) => [{ type: "FileChange", status: "completed", changes: { [change.path]: { type: "update", unified_diff: "@@ -1,1 +1,2 @@\n " + change.after + "\n+" + change.added } } }];
 const codexAnswered = (turn: string, text: string) => [{ type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text }] }, { type: "event_msg", payload: { type: "task_complete", turn_id: turn } }];
 
+/** As Gemini CLI writes a prompt and its answer. What the hook gave is a text part of its own after what was typed,
+ *  its < and > escaped; what was typed is kept again as displayContent. */
+function geminiSaid(prompt: string, added: string, text: string): void {
+  const doc = JSON.parse(readFileSync(geminiRecord(), "utf8"));
+  const now = Date.now();
+  const hook = added ? [{ text: "<hook_context>" + added.replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</hook_context>" }] : [];
+  doc.messages.push(
+    { id: "user-" + now, type: "user", timestamp: iso(now), content: [{ text: prompt }, ...hook], displayContent: [{ text: prompt }] },
+    { id: "gemini-" + now, type: "gemini", timestamp: iso(now), model: "gemini-2.5-flash-lite", content: [{ text }] });
+  writeFileSync(geminiRecord(), JSON.stringify({ ...doc, lastUpdated: iso(now) }));
+}
+
+/** As the Gemini app writes a turn: what was typed, the system message the hook put in after it, and the answer, each a
+ *  step; its list of conversations says when the conversation was touched last. */
+function appSaid(prompt: string, added: string, text: string): void {
+  const now = Date.now();
+  const db = new DatabaseSync(appRecord(), { timeout: 5000 });
+  const { next } = db.prepare("select coalesce(max(idx), -1) + 1 as next from steps").get() as { next: number };
+  const insert = db.prepare("insert into steps values (?, ?, 3, ?)");
+  [
+    appStep(14, "u" + now, now, field(19, field(2, prompt))),
+    ...(added ? [appStep(101, "h" + now, now, field(114, field(1, "The following system message was injected by a PreInvocation hook:\n" + added)))] : []),
+    appStep(15, "r" + now, now, field(20, field(1, text))),
+  ].forEach((step, n) => insert.run(next + n, step.type, step.payload));
+  db.close();
+  const list = new DatabaseSync(join(ANTIGRAVITY, "conversation_summaries.db"), { timeout: 5000 });
+  list.prepare("update conversation_summaries set last_modified_time = ? where conversation_id = ?").run(iso(now).replace("T", " ").replace("Z", "000+00:00"), GEMINI_APP_SESSION.id);
+  list.close();
+}
+
 // ---------- as Claude Code, run headless by the tool ----------
 
 function asClaude(args: string[]): void {
@@ -194,7 +232,7 @@ function asClaude(args: string[]): void {
       writeFileSync(record, line({ type: "derived-from", v: 1, sessionId: session, sessions: way }) + copied.map(line).join(""));
       extra.kept = copied.filter(asks).length;
     }
-    const added = hooked(session, prompt, cwd, record);
+    const added = hooked(session, prompt, cwd, record, "claude");
     claudeRecord(session, cwd, claudeAsked(prompt, added, pictures));
     let edited: "done" | "refused" | null = null;
     if (wantsEdit(prompt)) {
@@ -282,7 +320,7 @@ function asCodex(): void {
     if (model) db.prepare("update threads set model = ? where id = ?").run(model, thread.id);
     db.close();
     if (model) appendFileSync(recordOf(thread.id), line({ timestamp: iso(Date.now()), type: "turn_context", payload: { cwd: thread.cwd, model, approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } } }));
-    const added = hooked(thread.id, prompt, thread.cwd, recordOf(thread.id));
+    const added = hooked(thread.id, prompt, thread.cwd, recordOf(thread.id), "codex");
     // the record names a picture the way the real client's record does
     codexRecord(thread.id, turnId, codexAsked(turnId, prompt, added, pictures.map((one) => ({ type: "local_image", path: one.path }))));
     let edited: "done" | "refused" | null = null;
@@ -379,9 +417,11 @@ function asCodex(): void {
 // ---------- as a person typing in the session's own window ----------
 
 /** A session of the demo by its short name, by its id, or by the beginning of its id. */
-function find(name: string): { id: string; client: "codex" | "claude"; cwd: string; title: string } | null {
+function find(name: string): { id: string; client: Client; cwd: string; title: string } | null {
   const known = SESSIONS[name];
   if (known) return { id: known.id, client: known.client, cwd: PROJECTS[known.project].root, title: known.title };
+  if (name === "gemini") return { id: GEMINI_SESSION.id, client: "gemini", cwd: PROJECTS.web.root, title: GEMINI_SESSION.title };
+  if (name === "gemini-app") return { id: GEMINI_APP_SESSION.id, client: "antigravity", cwd: PROJECTS.web.root, title: GEMINI_APP_SESSION.title };
   const db = threads();
   const row = db.prepare("select id, cwd, title from threads where id like ?").get(name + "%") as { id: string; cwd: string; title: string } | undefined;
   db.close();
@@ -399,18 +439,21 @@ function find(name: string): { id: string; client: "codex" | "claude"; cwd: stri
 function say(name: string, prompt: string): void {
   const who = name ? find(name) : null;
   if (!who || !prompt) {
-    console.error("쓰는 법: npm run demo:say -- <세션> \"<할 말>\"\n세션 이름: " + Object.entries(SESSIONS).map(([short, one]) => short + " (" + one.title + ")").join(", ") + "\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
+    console.error("쓰는 법: npm run demo:say -- <세션> \"<할 말>\"\n세션 이름: " + Object.entries(SESSIONS).map(([short, one]) => short + " (" + one.title + ")").join(", ")
+      + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = who.client === "codex" ? recordOf(who.id) : transcriptPath(who.cwd, who.id);
-  const added = hooked(who.id, prompt, who.cwd, record);
-  const change = wantsEdit(prompt) ? edit(who.cwd, prompt) : null;
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord }[who.client]();
+  const added = hooked(who.id, prompt, who.cwd, record, who.client);
+  const change = wantsEdit(prompt) && talks(who.client) ? edit(who.cwd, prompt) : null; // the Gemini sessions' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it
   const text = answer(prompt, added, change ? "done" : null);
   if (who.client === "codex") {
     const turn = "turn-" + Date.now().toString(36);
     codexRecord(who.id, turn, [...codexAsked(turn, prompt, added), ...(change ? codexChanged(change) : []), ...codexAnswered(turn, text)]);
-  } else claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
+  } else if (who.client === "claude") claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
+  else if (who.client === "gemini") geminiSaid(prompt, added, text);
+  else appSaid(prompt, added, text);
   // the person has answered in that window: the session no longer waits for them there
   const live = join(CLAUDE, "sessions");
   for (const file of existsSync(live) ? readdirSync(live) : []) {

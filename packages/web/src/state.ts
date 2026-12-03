@@ -4,6 +4,8 @@ import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project
 
 export const KIND = { prompt: "지시", answer: "답변", change: "변경" } as const;
 export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱" } as const;
+/** What each client calls what carries this tool's hook. */
+export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
 /** A session's state in a word: what it is at or, while it is at work, what it waits on the person for. */
 export const stateWord = (session: Session) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : STATUS[session.activity]);
@@ -153,9 +155,10 @@ export function flowLabel(flow: Flow): string {
 
 /** Why a piece set to wait for a session will not go, or did not go, in a line. Empty when nothing stands in its way. */
 export function hookTrouble(client: Client, hook: HookState, missed: boolean): string {
-  if (hook === "absent") return CLIENT[client] + "에 context-flow 플러그인이 없어 조각이 실리지 않습니다. 설치해 주세요.";
+  if (hook === "absent") return CLIENT[client] + "에 context-flow " + HOOK_KIND[client] + "이 없어 조각이 실리지 않습니다. 설치해 주세요.";
   if (hook === "untrusted") return "Codex에서 context-flow 훅을 아직 승인하지 않아 조각이 실리지 않습니다. 터미널에서 codex를 열어 훅을 승인해 주세요.";
-  if (missed) return "걸어 둔 뒤에 이 세션에 말을 했는데 조각이 실리지 않았습니다. 훅을 승인하기 전부터 열려 있던 세션이면 " + CLIENT[client] + "를 다시 켜 주세요.";
+  const before = client === "codex" ? "훅을 승인하기" : HOOK_KIND[client] + "을 설치하기";
+  if (missed) return "걸어 둔 뒤에 이 세션에 말을 했는데 조각이 실리지 않았습니다. " + before + " 전부터 열려 있던 세션이면 " + CLIENT[client] + (client === "antigravity" ? "을" : "를") + " 다시 켜 주세요.";
   return "";
 }
 

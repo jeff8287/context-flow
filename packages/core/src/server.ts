@@ -431,7 +431,6 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션에는 아직 조각을 걸어 둘 수 없습니다" });
           const pieces = await cut(read, made!, picked, { sessionId: session.id, where: placeOf(made!, session) }, Date.now());
           if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           const rows: Pending[] = pieces.map((piece) => ({ ...piece.transfer, block: pieceBlock(piece.block) }));
