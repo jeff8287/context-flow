@@ -28,6 +28,8 @@ import { standalonePage } from "./standalone.ts";
 import { appendTransfers, dropPending, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
+import { START_AGAIN } from "./service.ts";
+import { update, updateState } from "./update.ts";
 import { oneLine, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
@@ -115,10 +117,13 @@ interface Screen { key: string; interest: Interest; tell(event: unknown): void; 
 /** The server that was started: which port it took (the one asked for, or any when 0 was asked for), and how to end it. */
 export interface Served { ready: Promise<number>; close(): Promise<void> }
 
-export function serve(port: number, webDir: string): Served {
+/** checkout: the folder of the code this server runs, when the screen may bring the server and itself up to that code
+ *  (update.ts). The server `cli.ts serve` starts is given it; the demo's and the tests' are not. */
+export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
+  let updating = false;
   let bound = port;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
@@ -490,6 +495,22 @@ export function serve(port: number, webDir: string): Served {
           writeBasket(pieces.slice(-500));
           return send(200, { kept: Math.min(pieces.length, 500) });
         }
+        if (url.pathname === "/api/update") {
+          if (!checkout) return send(404, { error: "없습니다" });
+          if (updating) return send(409, { error: "이미 업데이트하는 중입니다" });
+          // starting the server again would stop the turns it runs: they are let finish first
+          if ([...turns.values()].some((turn) => !turn.done) || summarizing.size) return send(409, { error: "이 화면에서 돌리는 턴이 있습니다. 서버를 다시 띄우면 멈추므로, 끝난 뒤에 업데이트해 주세요" });
+          updating = true;
+          try {
+            const done = await update(checkout);
+            if (done.restart === "now") response.once("finish", () => end(START_AGAIN));
+            return send(200, done);
+          } catch (error) {
+            return send(500, { error: error instanceof Error ? error.message : String(error) });
+          } finally {
+            updating = false;
+          }
+        }
         const turn = turns.get(String(asked.turn ?? ""));
         if (!turn) return send(404, { error: "그런 턴이 없습니다" });
         if (url.pathname === "/api/turn/answer") return send(200, { ok: turn.answer(String(asked.id ?? ""), asked.allow === true) });
@@ -501,6 +522,7 @@ export function serve(port: number, webDir: string): Served {
       }
       if (request.method !== "GET") return send(405, { error: "받지 않는 요청입니다" });
       if (url.pathname === "/api/basket") return send(200, { pieces: readBasket() });
+      if (url.pathname === "/api/update") return checkout ? send(200, await updateState(checkout)) : send(404, { error: "없습니다" });
       if (url.pathname === "/api/folders") {
         // The folders in one, for choosing where a session is begun from the disk (the first one, or one outside the
         // projects on the map): from the home folder unless another is asked for. Asked for the home folder, or with
@@ -704,10 +726,11 @@ export function serve(port: number, webDir: string): Served {
   const tidying = setInterval(tidy, 600_000);
   tidying.unref();
   // a turn's client must not outlive this server
-  const quit = () => {
+  const end = (code: number) => {
     for (const turn of turns.values()) if (!turn.done) turn.stop();
-    setTimeout(() => process.exit(0), 300);
+    setTimeout(() => process.exit(code), 300);
   };
+  const quit = () => end(0);
   process.on("SIGINT", quit);
   process.on("SIGTERM", quit);
   return {

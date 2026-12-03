@@ -81,7 +81,7 @@ if (command === "scan") {
   console.log(JSON.stringify({ out, bytes: Buffer.byteLength(text), ...(masked ? { covered: masked.covered } : {}), sessions: bundle.snapshot.sessions.length, items: bundle.items.length, chars: bundle.items.reduce((sum, item) => sum + item.text.length, 0), links: kinds, titles: bundle.snapshot.sessions.filter((session) => session.origin !== "subagent" && session.origin !== "side").map((session) => session.title) }, null, 1));
 } else if (command === "serve") {
   const here = dirname(fileURLToPath(import.meta.url));
-  serve(Number(flag("--port") ?? 8801), join(here, "..", "..", "web", "dist"));
+  serve(Number(flag("--port") ?? 8801), join(here, "..", "..", "web", "dist"), join(here, "..", "..", ".."));
 } else if (command === "service") {
   const port = Number(flag("--port") ?? 8801);
   const up = async () => {
