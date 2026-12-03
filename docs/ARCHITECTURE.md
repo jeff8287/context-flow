@@ -45,13 +45,14 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `standalone.ts` | 빌드된 화면과 묶음을 HTML 한 파일로 만듭니다 |
 | `server.ts` | 로컬 API와 화면 파일. 127.0.0.1에만 엽니다 |
 | `service.ts` | macOS에서 서버를 launchd에 맡깁니다 |
+| `update.ts` | 서버와 화면을 그 코드에 맞춥니다. upstream에서 받을 커밋과, 서버가 뜬 뒤나 화면을 빌드한 뒤에 고친 코드를 알아봅니다. 맞출 때는 `git pull --ff-only`, 필요하면 `npm install`, `npm run build`를 돌립니다. `cli.ts serve`가 띄운 서버만 합니다 |
 | `cli.ts` | `scan`, `serve`, `export`, `service` |
 
 ## 화면 (`packages/web/src`)
 
 | 파일 | 하는 일 |
 |---|---|
-| `main.ts` | 전체 틀. 세션 목록, 프로젝트 고르기, 찾기, 내보내기, 기록을 주기적으로 다시 읽기 |
+| `main.ts` | 전체 틀. 세션 목록, 프로젝트 고르기, 찾기, 내보내기, 기록을 주기적으로 다시 읽기, 업데이트 단추 |
 | `map.ts` | 지도. 타일, 선, 이름표, 확대 단계, 타일 끌어 옮기기 |
 | `place.ts` | 타일과 테가 어디 서는지. 화면과 떨어진 순수 함수 |
 | `route.ts` | 타일을 돌아가는 선의 길. 순수 함수 |
@@ -216,6 +217,7 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 | `/api/trace?project=&item=&start=&end=` | 그 구간이 지나온 길(`steps`)과, 길 위의 자리 가운데 버려진 말인 것(`left`) |
 | `/api/export?project=&sessions=&as=&mask=1&words=&spots=&theme=&view=1` | 내보낸 파일. `as`는 `html` 또는 `json` |
 | `/api/basket` | 담아 둔 조각 |
+| `/api/update` | 업데이트할 것. 브랜치의 upstream과 거기서 받을 커밋 수(`upstream`, `behind`), 화면과 서버보다 새 코드가 있는지(`screen`, `server`), launchd가 돌리는 서버인지(`service`), 화면을 빌드한 때와 서버가 뜬 때(`built`, `started`). upstream에는 10분에 한 번까지 묻습니다. `cli.ts serve`가 띄운 서버만 답하고, 데모와 시험의 서버는 404입니다 |
 | `/api/models?client=` | 그 클라이언트가 내주는 모델. Codex에는 앱 서버의 `model/list`로 묻습니다 |
 | `/api/events?project=` | 그 프로젝트의 기록이 바뀌었다는 알림(SSE). 바뀌었다는 것만 말하고, 화면이 스냅숏을 다시 읽습니다 |
 | `/api/turn/active?session=` | 이 서버가 그 세션에서 돌리는 턴이 있으면 그 id |
@@ -235,6 +237,7 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 | `/api/queue`, `/api/queue/cancel` | 조각을 걸어 두고, 거둡니다. 턴을 시작하지 않습니다 |
 | `/api/summary` | Codex나 Claude Code 세션의 요약을 받아 `summaries/`에 두고, 요약(`id`, 요약한 마지막 항목 `itemId`, 글)을 돌려줍니다. 다른 클라이언트의 세션은 400, 같은 세션을 요약하는 중이면 409, 요약하지 못하면 502입니다 |
 | `/api/basket` | 바구니를 저장합니다 |
+| `/api/update` | 업데이트합니다. 한 일(`did`), 서버를 다시 띄울지(`restart`는 `now`, `by-hand`, `no`), 이 서버가 뜬 때(`started`)를 돌려줍니다. `now`이면 응답을 보낸 뒤 서버가 종료 코드 75로 끝나고, 잘 끝나지 않은 서비스를 다시 띄우는 launchd(`KeepAlive`)가 곧 다시 띄웁니다. 직전에 뜬 지 10초가 안 됐으면 10초를 채운 뒤입니다. 이 서버가 돌리는 턴이 있거나 이미 업데이트하는 중이면 409, 명령이 실패하면 500과 그 명령이 마지막에 한 말입니다 |
 | `/api/turn/answer` | 승인 요청에 허용 또는 거절로 답합니다 |
 | `/api/turn/stop` | 턴을 멈춥니다 |
 

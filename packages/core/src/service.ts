@@ -99,3 +99,11 @@ export function restartService(): { ok: boolean; message: string } {
   const done = launchctl("kickstart", "-k", target());
   return done.status === 0 ? { ok: true, message: "다시 띄웠습니다" } : { ok: false, message: "올려 둔 서비스가 없습니다. 먼저 install 하세요. " + String(done.stderr).trim() };
 }
+
+/** Whether this process is the server launchd keeps: only that one can be started again from inside. */
+export const isService = () => serviceStatus().pid === process.pid;
+
+/** How the service ends when it is to start again by itself: as one that did not end well, which launchd starts again
+ *  (KeepAlive above), at once, or ten seconds after it last started it when that was sooner. launchctl kickstart -k
+ *  asked from inside does not do: launchd stops it together with the service, before it has started the service again. */
+export const START_AGAIN = 75;
