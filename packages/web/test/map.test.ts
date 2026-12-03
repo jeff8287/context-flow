@@ -142,13 +142,12 @@ test("a line that would run behind a tile is led round it; lines along the same 
   // a tile walled in on every side: no way, and the line is left as it was
   const walls = [rect({ x: 0, y: 0 }), rect({ x: 0, y: -H - 8 }), rect({ x: 0, y: H + 8 }), rect({ x: -W - 8, y: 0 }), rect({ x: W + 8, y: 0 }), rect({ x: 900, y: 0 })];
   assert.equal(route(field(walls, [W / 2, 900 + W / 2], [38]), walls[0], walls[5]), null);
-  // close up, a line leaves by the dot of a turn and enters by another's: out of one tile's foot and into the other's, right under them
+  // close up, a line leaves at the height of the turn it left and enters at the height of the turn it came into
   {
-    const [from, to] = [rect({ x: 0, y: 0 }), rect({ x: W + GX, y: 0 })];
-    const below = rect({ x: 0, y: H + 24 }); // a tile right under the first, where a plain curve would dip
-    const way = route(field([from, to, below], [40, W + GX + 20], [38]), from, to, { head: true, from: { side: "bottom", at: 40 }, to: { side: "bottom", at: W + GX + 20 } })!;
-    assert.deepEqual([way.points[0], way.points.at(-1), way.into], [[40, H + 2], [W + GX + 20, H + 10], "bottom"]);
-    assert.ok(!behind(sampled(corners(way.points)), [from, to, below], from, to));
+    const [from, mid2, to] = [0, 1, 2].map((at) => rect({ x: at * (W + GX), y: 0 }));
+    const way = route(field([from, mid2, to], [W / 2, 2 * (W + GX) + W / 2], [38, 20, 60]), from, to, { head: true, fromY: 20, toY: 60 })!;
+    assert.deepEqual([way.points[0], way.points.at(-1), way.into], [[W + 2, 20], [2 * (W + GX) - 10, 60], "left"]);
+    assert.ok(!behind(sampled(corners(way.points)), [from, mid2, to], from, to));
   }
 });
 

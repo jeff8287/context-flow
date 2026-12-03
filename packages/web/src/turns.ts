@@ -17,9 +17,9 @@ export interface Turn {
   items: string[];
 }
 
-/** A dot of a tile's row, close up: the turns it stands for (indexes of its session's turns; more than one when
- *  neighbours were put together), and where it stands, from the row's beginning. */
-export interface Dot { turns: number[]; x: number }
+/** A dot of a tile's column of turns, close up: the turns it stands for (indexes of its session's turns; more than
+ *  one when neighbours were put together), and how far it stands from the middle of the column (above it: less than 0). */
+export interface Dot { turns: number[]; at: number }
 
 /** One session's items, in the order of its record, as turns. A turn begins at each request. */
 export function turnsOf(items: ItemHead[]): Turn[] {
@@ -121,9 +121,11 @@ export function turnsWithLines(flows: Flow[], turnsBy: Map<string, Turn[]>): Map
   return new Map([...used].map(([id, turns]) => [id, [...turns].sort((a, b) => a - b)]));
 }
 
-/** The turns of a session that context left or came into (indexes of its turns, in order), as dots along a row of
- *  the given room: the same distance apart whatever lies between them, at most `most` apart. Where they do not all
- *  fit at least `least` apart, neighbours are put together into one dot. x: from the row's beginning. */
+/** The turns of a session that context left or came into (indexes of its turns, in order), as dots down a column of
+ *  the given room: the same distance apart whatever lies between them, at most `most` apart, about the column's
+ *  middle (one dot stands in the middle, where a line meets a tile from further off). Where they do not all fit at
+ *  least `least` apart, neighbours are put together into one dot: zoomed further in, `least` is less in the map's
+ *  units, and they come apart. */
 export function dotsOf(turns: number[], room: number, least: number, most: number): Dot[] {
   const all = [...new Set(turns)].filter((turn) => turn >= 0).sort((a, b) => a - b);
   const fit = Math.max(1, Math.floor(room / least) + 1);
@@ -131,5 +133,5 @@ export function dotsOf(turns: number[], room: number, least: number, most: numbe
   const groups: number[][] = [];
   for (let at = 0; at < count; at += 1) groups.push(all.slice(Math.floor((at * all.length) / count), Math.floor(((at + 1) * all.length) / count)));
   const apart = count > 1 ? Math.min(most, room / (count - 1)) : 0;
-  return groups.map((group, at) => ({ turns: group, x: at * apart }));
+  return groups.map((group, at) => ({ turns: group, at: (at - (count - 1) / 2) * apart }));
 }

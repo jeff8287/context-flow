@@ -61,15 +61,17 @@ test("only the turns lines are at get dots: once each, however many lines leave 
   assert.deepEqual([...turnsWithLines([], by)], []);
 });
 
-test("dots stand the same distance apart whatever lies between them; neighbours are put together where they do not fit", () => {
-  assert.deepEqual(dotsOf([0, 7, 30], 200, 20, 40), [{ turns: [0], x: 0 }, { turns: [7], x: 40 }, { turns: [30], x: 80 }]);
-  assert.deepEqual(dotsOf([4, 4, 2], 200, 20, 40), [{ turns: [2], x: 0 }, { turns: [4], x: 40 }]); // a turn once
-  assert.deepEqual(dotsOf([3], 200, 20, 40), [{ turns: [3], x: 0 }]);
-  assert.deepEqual(dotsOf([0, 1, 2, 3], 60, 20, 40).map((dot) => dot.x), [0, 20, 40, 60]); // as far apart as the room allows
+test("dots stand the same distance apart whatever lies between them, about the middle; neighbours are put together where they do not fit, and come apart zoomed in", () => {
+  assert.deepEqual(dotsOf([0, 7, 30], 200, 20, 40), [{ turns: [0], at: -40 }, { turns: [7], at: 0 }, { turns: [30], at: 40 }]);
+  assert.deepEqual(dotsOf([4, 4, 2], 200, 20, 40), [{ turns: [2], at: -20 }, { turns: [4], at: 20 }]); // a turn once
+  assert.deepEqual(dotsOf([3], 200, 20, 40), [{ turns: [3], at: 0 }]); // one dot: in the middle, where lines met the tile from further off
+  assert.deepEqual(dotsOf([0, 1, 2, 3], 60, 20, 40).map((dot) => dot.at), [-30, -10, 10, 30]); // as far apart as the room allows
   // nine turns where four dots fit: neighbours together, each dot two or three
   const tight = dotsOf([1, 2, 3, 4, 5, 6, 7, 8, 9], 60, 20, 40);
   assert.deepEqual(tight.map((dot) => dot.turns), [[1, 2], [3, 4], [5, 6], [7, 8, 9]]);
-  assert.deepEqual(tight.map((dot) => dot.x), [0, 20, 40, 60]);
+  // zoomed in twice as far, the same room holds dots half as far apart on the map: seven, and then all nine
+  assert.equal(dotsOf([1, 2, 3, 4, 5, 6, 7, 8, 9], 60, 10, 40).length, 7);
+  assert.equal(dotsOf([1, 2, 3, 4, 5, 6, 7, 8, 9], 60, 7.5, 40).length, 9);
   assert.deepEqual(dotsOf([], 60, 20, 40), []);
 });
 
