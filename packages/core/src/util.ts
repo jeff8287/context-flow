@@ -1,13 +1,22 @@
 // Small helpers with nothing of Node in them: the screen uses them too.
-import type { Client, StartingClient, TalkingClient } from "./model.ts";
+import type { Client, ForkingClient, StartingClient, TalkingClient } from "./model.ts";
 
 /** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own. */
 export function talks(client: Client): client is TalkingClient {
   return client === "codex" || client === "claude" || client === "agy";
 }
 
-/** Whether this tool can also begin a session of the client, and fork one of its sessions. */
+/** The clients this tool begins sessions of, in the order they are offered for a new session. */
+export const STARTING: readonly StartingClient[] = ["codex", "claude", "agy"];
+
+/** Whether this tool can also begin a session of the client. */
 export function starts(client: Client): client is StartingClient {
+  return STARTING.some((one) => one === client);
+}
+
+/** Whether this tool can fork a session of the client: to say a request of it again, to go on from one of its answers,
+ *  or to have it summed up on a copy its client does not keep. */
+export function forks(client: Client): client is ForkingClient {
   return client === "codex" || client === "claude";
 }
 

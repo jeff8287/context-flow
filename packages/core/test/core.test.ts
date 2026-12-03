@@ -28,7 +28,7 @@ import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
 import { startNew, type Turn } from "../src/talk.ts";
 import { update, updateState } from "../src/update.ts";
-import { typed } from "../src/util.ts";
+import { forks, starts, typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
@@ -620,6 +620,7 @@ test("a session begun from here works where its first piece came from and runs l
     session("kid", { cwd: "/work/app/sub", updatedAt: 90, model: "m-kid", origin: "subagent", parentId: "sub" }),
     session("gone", { cwd: "/work/app/shelf", updatedAt: 80, model: "m-gone", activity: "archived" }),
     session("outside", { cwd: "/elsewhere", updatedAt: 70, model: "m-out" }),
+    session("agy", { client: "agy", cwd: "/work/app/sub", updatedAt: 50, model: "agy-x" }),
   ];
   const plan = (choice: Parameters<typeof freshPlan>[2]) => {
     const made = freshPlan(project, sessions, choice);
@@ -643,6 +644,12 @@ test("a session begun from here works where its first piece came from and runs l
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", cwd: "/elsewhere" }), { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" });
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", like: "claude" }), { error: "따를 세션을 찾지 못했습니다" }); // a session of the other client is nothing to go by
   assert.equal(plan({ client: "claude", cwd: "/work/app/sub/deeper" }).cwd, "/work/app/sub/deeper");
+  // a conversation of the agy CLI works where its piece came from too, and runs like none: the CLI's own way
+  const agy = plan({ client: "agy", from: "sub" });
+  assert.deepEqual([agy.cwd, agy.like, agy.likes], ["/work/app/sub", null, []]);
+  assert.deepEqual(freshPlan(project, sessions, { client: "agy", like: "agy" }), { error: "따를 세션을 찾지 못했습니다" });
+  // a session is begun with Codex, Claude Code or the agy CLI; only the first two fork one
+  assert.deepEqual((["codex", "claude", "agy", "gemini", "antigravity"] as const).map((client) => [starts(client), forks(client)]), [[true, true], [true, true], [true, false], [false, false], [false, false]]);
 });
 
 test("a turn that has gone quiet is still at work when its client's live process says so, and not when that process is gone", () => {

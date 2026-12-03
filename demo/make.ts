@@ -9,7 +9,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { pieceBlock, withBlocks } from "../packages/core/src/links.ts";
 import { noLive } from "../packages/core/src/live.ts";
@@ -18,7 +17,7 @@ import { forgetPastes } from "../packages/core/src/paste.ts";
 import { forgetProjects, readProjects } from "../packages/core/src/projects.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, SUMMARIES, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listTime, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { AGY, AGY_SESSION, ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, laterFile, line, listConversation, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -285,12 +284,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const legend = join(web.root, "src", "seat-legend.md");
   /** A list of conversations, of the app or of the agy CLI, a row each, all working in seat-web. */
   const listed = (home: string, rows: { id: string; title: string; at: number }[]) => {
-    mkdirSync(join(home, "conversations"), { recursive: true });
-    const list = new DatabaseSync(join(home, "conversation_summaries.db"));
-    list.exec(SUMMARIES);
-    const insert = list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)");
-    for (const row of rows) insert.run(row.id, row.title, JSON.stringify([pathToFileURL(web.root).href]), listTime(row.at));
-    list.close();
+    for (const row of rows) listConversation(home, { ...row, cwd: web.root });
   };
   const app = { id: GEMINI_APP_SESSION.id, title: GEMINI_APP_SESSION.title, at: appAt + 2 * MINUTE };
   listed(ANTIGRAVITY, [app]);

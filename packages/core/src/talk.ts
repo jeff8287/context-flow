@@ -3,8 +3,8 @@
 // a session of the same client that is already in the project.
 //   Codex: its app server, JSON-RPC over stdio (thread/resume or thread/start, then turn/start).
 //   Claude Code: headless, stream-json in both directions (--resume, or --session-id for a new one).
-//   agy CLI: the Agent Client Protocol over stdio (agy acp: session/load, then session/prompt). It carries on its own
-//   conversations only; it is not begun or forked from here.
+//   agy CLI: the Agent Client Protocol over stdio (agy acp: session/load, or session/new for a new one, then
+//   session/prompt). A conversation of it is carried on and begun from here; it is not forked.
 // All are turned into one stream of small events for the screen. A request for approval is passed to the screen
 // and waits there; nothing is approved here.
 // A Codex or Claude Code session can also be asked for a summary of its talk, to be handed on to another session:
@@ -16,7 +16,7 @@ import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, claudePlugins, findClaude } from "./claude-client.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
-import { starts, talks } from "./util.ts";
+import { forks, talks } from "./util.ts";
 
 /** A session to be begun: by which client, in which folder, and like which session of that client (its model and
  *  what it may do without asking); with none to go by, the client's own defaults. */
@@ -27,15 +27,16 @@ export interface Fresh { client: StartingClient; cwd: string; like: Session | nu
  *  when it is not to be the session's own; the session goes on with it afterwards. title: an optional name for a new session. */
 export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; title?: string }
 
-/** Where a turn runs. id: the session's, or null for a Codex thread that is yet to be given one. fork: the session
- *  is to be begun as another one stood after one of its turns (from: that session; at: the last turn of it that is
- *  kept, as its client knows it). apart: the turn is asked of a copy of the session that its client does not keep,
- *  and that has nothing to change anything with and nobody to ask leave of: the session itself is not touched. */
+/** Where a turn runs. id: the session's, or null for a Codex thread or a conversation of the agy CLI that is yet to be
+ *  given one. fork: the session is to be begun as another one stood after one of its turns (from: that session; at:
+ *  the last turn of it that is kept, as its client knows it). apart: the turn is asked of a copy of the session that
+ *  its client does not keep, and that has nothing to change anything with and nobody to ask leave of: the session
+ *  itself is not touched. */
 interface Where { id: string | null; fresh: boolean; cwd: string; recordPath: string | null; model: string | null; fork?: { from: string; at: string }; apart?: boolean }
 
 export interface Turn {
   id: string;
-  /** Empty while a new Codex thread has not been given its id yet. */
+  /** Empty while a new Codex thread, or a new conversation of the agy CLI, has not been given its id yet. */
   sessionId: string;
   /** Everything so far, so that a screen that joins late can catch up. */
   events: TurnEvent[];
@@ -395,9 +396,12 @@ function agyAsk(call: Record<string, any>, cwd: string): string {
   return (parts.length ? parts : [String(call.title ?? "")]).join("\n");
 }
 
-function runAgy(session: Where & { id: string }, prompt: string, along: Along, emit: Emit): Runner {
+/** A turn of the agy CLI. A conversation there is already is loaded (session/load); one to be begun is opened by the
+ *  CLI (session/new), which gives it its id (named). */
+function runAgy(session: Where, prompt: string, along: Along, emit: Emit, named: (id: string) => void): Runner {
   const child = spawn(agyBin(), ["acp"], { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
   const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n"); };
+  let conversation = session.id ?? ""; // (one to be begun has no id until the CLI has opened it)
   let next = 1;
   const answers = new Map<number, (message: any) => void>(); // what to do with the answer to each request of ours
   const request = (method: string, params: unknown, then: (message: any) => void) => {
@@ -446,7 +450,7 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
         pictures.push({ type: "image", mimeType: image.type, data: readFileSync(image.path).toString("base64") });
       } catch { /* it went away since it was kept: the words go without it */ }
     }
-    request("session/prompt", { sessionId: session.id, prompt: [...pictures, { type: "text", text: prompt }] }, (message) => {
+    request("session/prompt", { sessionId: conversation, prompt: [...pictures, { type: "text", text: prompt }] }, (message) => {
       if (message.error) return failed(message, "agy CLI가 말을 받지 않았습니다: ");
       const reason = message.result?.stopReason;
       if (stopped || reason === "cancelled") finish(false, "멈췄습니다");
@@ -456,13 +460,20 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
   };
   request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, (started) => {
     if (started.error) return failed(started, "agy CLI가 시작하지 못했습니다: ");
-    request("session/load", { sessionId: session.id, cwd: session.cwd, mcpServers: [] }, (opened) => {
-      if (opened.error) return failed(opened, "agy CLI가 이 대화를 불러오지 못했습니다: ");
+    const open = session.fresh ? { method: "session/new", params: { cwd: session.cwd, mcpServers: [] } } : { method: "session/load", params: { sessionId: conversation, cwd: session.cwd, mcpServers: [] } };
+    request(open.method, open.params, (opened) => {
+      if (opened.error) return failed(opened, session.fresh ? "agy CLI가 새 대화를 열지 못했습니다: " : "agy CLI가 이 대화를 불러오지 못했습니다: ");
+      if (session.fresh) {
+        conversation = typeof opened.result?.sessionId === "string" ? opened.result.sessionId : "";
+        if (!conversation) return finish(false, "agy CLI가 새 대화의 id를 주지 않았습니다");
+        named(conversation);
+      }
       loaded = true;
-      // a conversation is loaded with the CLI's own model, not the one it ran on: that one is asked for again
+      // a conversation is opened with the CLI's own model, not the one asked for nor the one it ran on: that one is
+      // asked for again
       const model = along.model ?? session.model;
       if (!model || opened.result?.models?.currentModelId === model) return ask();
-      request("session/set_model", { sessionId: session.id, modelId: model }, (set) => {
+      request("session/set_model", { sessionId: conversation, modelId: model }, (set) => {
         if (set.error && along.model) return failed(set, "agy CLI가 모델을 바꾸지 못했습니다: ");
         ask(); // the session's own model is no longer offered: it goes on with the CLI's own
       });
@@ -518,7 +529,7 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
       stopped = true;
       for (const held of waiting.values()) choose(held.request, undefined);
       waiting.clear();
-      send({ method: "session/cancel", params: { sessionId: session.id } });
+      send({ method: "session/cancel", params: { sessionId: conversation } });
       setTimeout(() => finish(false, "멈췄습니다"), 2500);
     },
   };
@@ -543,7 +554,7 @@ export const SUMMARY_PROMPT = [
  *  servers, plugins, skills, commands or hooks, plan mode, and whatever would ask refused). A request for approval
  *  that comes all the same is refused here. wait: how long it may take. */
 export function summarize(session: Session, wait = 180_000): Promise<string> {
-  if (!starts(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
+  if (!forks(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model, apart: true };
   return new Promise<string>((resolve, reject) => {
     const said: string[] = [];
@@ -577,12 +588,13 @@ export function startTurn(session: Session, prompt: string, along: Along = {}): 
   return begin(session.id, prompt, (emit) => {
     if (client === "codex") return runCodex(where, prompt, along, emit, () => {});
     if (client === "claude") return runClaude(where, prompt, along, emit);
-    return runAgy(where, prompt, along, emit);
+    return runAgy(where, prompt, along, emit, () => {});
   });
 }
 
 /** Begin a new session with a first request. ready: the new session's id, once the client has given it one; it fails
- *  with the reason when the client would not begin. */
+ *  with the reason when the client would not begin. Claude Code takes the id it is given; Codex and the agy CLI give
+ *  a new session its id once they have opened it. */
 export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
   const like = fresh.like?.client === fresh.client ? fresh.like : null;
   const where = { fresh: true, cwd: fresh.cwd, recordPath: like?.recordPath ?? null, model: like?.model ?? null };
@@ -595,7 +607,8 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
   let fail: (error: Error) => void = () => {};
   const ready = new Promise<string>((resolve, reject) => { name = resolve; fail = reject; });
   ready.catch(() => {}); // whoever waits for it hears of the failure; nobody waiting is no error
-  const turn: Turn = begin("", prompt, (emit) => runCodex({ ...where, id: null }, prompt, along, emit, (id) => { turn.sessionId = id; name(id); }));
+  const run = fresh.client === "codex" ? runCodex : runAgy;
+  const turn: Turn = begin("", prompt, (emit) => run({ ...where, id: null }, prompt, along, emit, (id) => { turn.sessionId = id; name(id); }));
   const quit = turn.listen((event) => {
     if (event.t !== "done") return;
     quit();
@@ -609,7 +622,7 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
  *  Codex thread that is itself a fork it may name the thread that one came from. Null when nothing is kept: the new
  *  session is then simply one that runs like the other. */
 export function startFork(session: Session, point: { from: string; at: string } | null, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
-  if (!starts(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
+  if (!forks(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
   if (point === null) return startNew({ client: session.client, cwd: session.cwd, like: session }, prompt, along);
   const where = { fresh: true, cwd: session.cwd, recordPath: session.recordPath, model: session.model, fork: point };
   if (session.client === "claude") {

@@ -185,7 +185,7 @@ test("a message from the screen takes pictures, other files and another model al
   }
 });
 
-test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; it is not forked from here", { skip }, async () => {
+test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; one is begun from here, with a piece and a model chosen; it is not forked nor summed up from here", { skip }, async () => {
   useDemoHomes();
   useStandIns();
   const served = serve(0, join(ROOT, "packages", "web", "dist"));
@@ -244,6 +244,40 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
     // an agy CLI session is not forked from here
     const first = [...bodies.values()].find((one) => one.sessionId === AGY_SESSION.id && one.kind === "prompt")!;
     assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+    // A conversation of the agy CLI is begun from here: the CLI opens it and gives it its id, the model chosen is asked
+    // for, and the piece attached goes with its first request. It runs like no session: its client's own way.
+    assert.deepEqual((await (await fetch(at + "/api/projects")).json()).clients, { codex: true, claude: true, agy: true });
+    const answer = [...bodies.values()].find((item) => item.sessionId === SESSIONS.message.id && item.kind === "answer")!;
+    const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
+    const begun = await post("/api/new", { project, client: "agy", text: "이 안내를 확인 메일에도 넣을지 봐줘", pieces: [piece], model: "demo-agy-mini" });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    assert.deepEqual([begun.body.client, begun.body.cwd, begun.body.model, begun.body.session === AGY_SESSION.id], ["agy", PROJECTS.web.root, "demo-agy-mini", false]);
+    const heardNew = await hear(begun.body.turn, true);
+    assert.deepEqual(heardNew.at(-1), { t: "done", ok: true });
+    assert.match(said(heardNew), /요청: “이 안내를 확인 메일에도 넣을지 봐줘”/);
+    assert.match(said(heardNew), /함께 받은 조각 1개/);
+    assert.match(said(heardNew), /이번 답의 모델: demo-agy-mini/);
+    // it is read as a session of the agy CLI in the project its folder is in, with the line of the piece it was given
+    ({ snapshot, bodies } = await read());
+    const fresh = snapshot.sessions.find((one) => one.id === begun.body.session);
+    assert.deepEqual([fresh?.client, fresh?.projectId, fresh?.cwd, fresh?.model, fresh?.title, fresh?.counts], ["agy", project, PROJECTS.web.root, "demo-agy-mini", "이 안내를 확인 메일에도 넣을지 봐줘", { prompts: 1, answers: 1, changes: 0 }]);
+    assert.ok(snapshot.links.some((link) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
+    // and is carried on like the other, with the model it was begun with; it is neither forked nor summed up
+    const more = await post("/api/send", { project, session: begun.body.session, text: "한 줄로 줄여줘" });
+    assert.equal(more.status, 200, JSON.stringify(more.body));
+    const heardMore = await hear(more.body.turn, true);
+    assert.deepEqual(heardMore.at(-1), { t: "done", ok: true });
+    assert.match(said(heardMore), /이번 답의 모델: demo-agy-mini/);
+    ({ snapshot, bodies } = await read());
+    assert.equal(snapshot.sessions.find((one) => one.id === begun.body.session)?.counts.prompts, 2);
+    assert.equal((await post("/api/summary", { project, session: begun.body.session })).status, 400);
+    // with no model chosen it is begun with the CLI's own
+    const plain = await post("/api/new", { project, client: "agy", text: "기본 모델로 시작" });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal(plain.body.model, null);
+    assert.match(said(await hear(plain.body.turn, true)), /이번 답의 모델: demo-agy-default/);
+    // a session of the agy CLI is nothing to run like
+    assert.equal((await post("/api/new", { project, client: "agy", text: "x", like: AGY_SESSION.id })).status, 400);
   } finally {
     await served.close();
   }
@@ -437,8 +471,8 @@ test("with no project to begin it in, a first session is begun in a folder the p
     for (const [cwd, pieces] of [["/", []], [join(folder, "nowhere"), []], [folder, [{ sessionId: SESSIONS.tests.id, itemId: "x", start: 0, end: 1 }]]] as const) {
       assert.equal((await post("/api/new", { client: "claude", text: "x", cwd, pieces })).status, 400);
     }
-    // each with a model chosen in the window, for a session of either client
-    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"]] as const) {
+    // each with a model chosen in the window, for a session of any client one is begun with
+    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"], ["agy", folder, "demo-agy-mini"]] as const) {
       const begun = await post("/api/new", { client, text: "첫 세션 시험", cwd, model });
       assert.equal(begun.status, 200, JSON.stringify(begun.body));
       assert.deepEqual([begun.body.cwd, begun.body.model], [cwd, model]);

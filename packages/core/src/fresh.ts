@@ -28,7 +28,9 @@ export function freshPlan(project: Project, sessions: Session[], choice: FreshCh
   if (choice.cwd && !choice.anywhere && !inside(choice.cwd)) return { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" };
   const cwd = choice.cwd || (source && inside(source.cwd) ? source.cwd : project.roots[0]);
   if (!cwd) return { error: "새 세션이 일할 폴더를 찾지 못했습니다" };
-  const peers = recent.filter((session) => session.client === choice.client);
+  // (a conversation of the agy CLI is begun as the CLI begins one, with its own model and asking before it changes or
+  // runs anything: its record does not say what a conversation was let do without asking, so there is none to run like)
+  const peers = choice.client === "agy" ? [] : recent.filter((session) => session.client === choice.client);
   // the same folder first: a session there was set up for the work done there
   const near = [...peers.filter((session) => session.cwd === cwd), ...peers.filter((session) => session.cwd !== cwd)];
   const likes: Session[] = [];
