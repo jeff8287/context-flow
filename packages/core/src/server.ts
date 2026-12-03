@@ -3,11 +3,11 @@
 // sent from one session to another, and the ones set to wait for a session's next prompt; and the summaries a session's
 // agent wrote to be handed on as pieces (store.ts).
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
-import { basename, extname, join, normalize } from "node:path";
+import { basename, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
@@ -33,6 +33,7 @@ import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
   ".png": "image/png", ".webmanifest": "application/manifest+json; charset=utf-8" }; // the last two: what makes the screen an app (its icons, and what it says of itself)
+const LOCAL_PICTURE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
   let text = "";
@@ -544,6 +545,35 @@ export function serve(port: number, webDir: string): Served {
           if (item) return send(200, item);
         }
         return send(404, { error: "그런 조각이 없습니다" });
+      }
+      if (url.pathname === "/api/local-picture") {
+        // Markdown images in a chat may point to a local project file. Only image files inside the project's real
+        // roots are served: a transcript cannot use this route to read arbitrary files from the machine. What is a
+        // picture is told by the file itself once its links are followed, so a link named like a picture serves nothing else.
+        const projectId = url.searchParams.get("project") ?? "";
+        const target = url.searchParams.get("path") ?? "";
+        const type = LOCAL_PICTURE_TYPES[extname(target).toLowerCase()];
+        const made = built.get(projectId) ?? (await read(projectId));
+        if (!made || !target || !type) return send(404, { error: "그림을 찾을 수 없습니다" });
+        const projects = made.snapshot.projects ?? [made.snapshot.project];
+        const roots = projects.flatMap((project) => project.roots).flatMap((root) => {
+          try { return [realpathSync(root)]; } catch { return []; }
+        });
+        const candidates = isAbsolute(target) ? [target] : roots.map((root) => resolve(root, target));
+        let image: { path: string; type: string } | null = null;
+        for (const candidate of candidates) {
+          try {
+            const real = realpathSync(candidate);
+            const realType = LOCAL_PICTURE_TYPES[extname(real).toLowerCase()];
+            const inside = roots.some((root) => real.startsWith(root + sep));
+            const stat = statSync(real);
+            if (inside && realType && stat.isFile() && stat.size <= 20 * 1024 * 1024) { image = { path: real, type: realType }; break; }
+          } catch { /* missing, unreadable, or outside the project's folders */ }
+        }
+        if (!image) return send(404, { error: "그림을 프로젝트 폴더에서 찾을 수 없습니다" });
+        const bytes = readFileSync(image.path);
+        response.writeHead(200, { "content-type": image.type, "content-length": bytes.length, "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+        return response.end(bytes);
       }
       if (url.pathname === "/api/picture" || url.pathname === "/api/attached") {
         // What went with a request besides its words: a picture (read from the client's record, where it is kept),
