@@ -106,6 +106,9 @@ export interface Link {
   excerpt?: string;
   /** For a paste: the stretches that match, longest first, as ranges of the source item's text and of the prompt's. */
   parts?: { from: [number, number]; to: [number, number] }[];
+  /** For a piece that was sent: it was a summary its session's agent wrote of its talk (Piece.summary), not a stretch
+   *  cut from the item at the link's start. That item is the last the summary was written after. */
+  summary?: boolean;
 }
 
 /** One move of a piece along a link, found by following it: back towards where it first appeared, or onward to where it went. */
@@ -137,6 +140,9 @@ export interface Piece {
   end: number;
   /** Set when the piece goes to a session of another project: where it comes from, for that project. */
   where?: Place;
+  /** Set when the piece is not cut from the item: it is the summary the session's own agent wrote, when this tool asked
+   *  it to, of its talk up to and with that item (the id this tool keeps it under, store.ts). start and end are 0. */
+  summary?: string;
 }
 
 /** A piece this tool sent to another session along with a message. The tool keeps these; the link is drawn only
@@ -181,6 +187,8 @@ export interface FarLink {
   at: number;
   chars: number;
   excerpt: string;
+  /** It was a summary its session's agent wrote of its talk (Piece.summary), not a stretch cut from an item. */
+  summary?: boolean;
   /** The other end. For a piece that came in: also the stretch it was cut from there. */
   other: Place & { sessionId: string; itemId?: string; start?: number; end?: number };
 }

@@ -9,6 +9,8 @@
 //                                   client is handed them from here, and the agent reads the others from here
 //   folders.json                    the folders sessions were begun in from the screen while they lay in no project:
 //                                   each is a project beside the client's own (projects.ts), the one begun in last first
+//   summaries/<id>.json             the summaries a session's agent wrote of its talk when the screen asked for one, to be
+//                                   handed on like a piece: the session, the item it was written after, and the text
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
@@ -87,6 +89,28 @@ export function appendTransfers(rows: Transfer[]): void {
   if (!rows.length) return;
   mkdirSync(home(), { recursive: true });
   appendFileSync(file(), rows.map((row) => JSON.stringify(row) + "\n").join(""));
+}
+
+/** A summary a session's agent wrote of its talk up to and with an item, kept to be handed on as a piece. */
+export interface Summary { id: string; sessionId: string; itemId: string; at: number; model: string | null; text: string }
+
+export function keepSummary(summary: Summary): void {
+  const dir = join(home(), "summaries");
+  mkdirSync(dir, { recursive: true });
+  const part = join(dir, "." + summary.id + ".part"); // written whole or not at all
+  writeFileSync(part, JSON.stringify(summary));
+  renameSync(part, join(dir, summary.id + ".json"));
+}
+
+/** A summary kept here; null when there is none by that id. */
+export function readSummary(id: string): Summary | null {
+  if (!plain(id)) return null;
+  try {
+    const kept = JSON.parse(readFileSync(join(home(), "summaries", id + ".json"), "utf8"));
+    return kept?.id === id && typeof kept.sessionId === "string" && typeof kept.itemId === "string" && typeof kept.text === "string" ? kept : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A piece waiting for its session to be spoken to. block: the piece between its marks, as the session will be given it. */
@@ -235,6 +259,7 @@ export function tidyStore(now = Date.now()): { back: number; gone: number } {
   }
   for (const name of list(join(home(), "pieces"))) if (name.endsWith(".txt") && age(join(home(), "pieces", name)) > 14 * 24 * 3600_000) drop(join(home(), "pieces", name));
   if (age(join(home(), ".basket.part")) > stale) drop(join(home(), ".basket.part"));
+  for (const name of list(join(home(), "summaries"))) if (name.startsWith(".") && name.endsWith(".part") && age(join(home(), "summaries", name)) > stale) drop(join(home(), "summaries", name));
   for (const name of list(join(home(), "uploads"))) {
     const dir = join(home(), "uploads", name);
     if (age(dir) < 30 * 24 * 3600_000) continue;

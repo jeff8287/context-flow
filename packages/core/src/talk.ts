@@ -7,6 +7,8 @@
 //   conversations only; it is not begun or forked from here.
 // All are turned into one stream of small events for the screen. A request for approval is passed to the screen
 // and waits there; nothing is approved here.
+// A Codex or Claude Code session can also be asked for a summary of its talk, to be handed on to another session:
+// asked apart, on a copy of it that is not kept, with nothing to change anything with (summarize).
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -27,8 +29,9 @@ export interface Along { images?: { path: string; type: string }[]; dirs?: strin
 
 /** Where a turn runs. id: the session's, or null for a Codex thread that is yet to be given one. fork: the session
  *  is to be begun as another one stood after one of its turns (from: that session; at: the last turn of it that is
- *  kept, as its client knows it). */
-interface Where { id: string | null; fresh: boolean; cwd: string; recordPath: string | null; model: string | null; fork?: { from: string; at: string } }
+ *  kept, as its client knows it). apart: the turn is asked of a copy of the session that its client does not keep,
+ *  and that has nothing to change anything with and nobody to ask leave of: the session itself is not touched. */
+interface Where { id: string | null; fresh: boolean; cwd: string; recordPath: string | null; model: string | null; fork?: { from: string; at: string }; apart?: boolean }
 
 export interface Turn {
   id: string;
@@ -92,6 +95,17 @@ function lastTurnContext(recordPath: string | null): Record<string, any> {
   return {};
 }
 
+/** Settings for a Codex thread asked apart (Where.apart), over the person's own (config: what those come to, as the
+ *  app server reads them): no hooks, no apps, no plugins, and none of the MCP servers the settings name. What Codex
+ *  still gives the thread runs in its read-only sandbox, and asks nobody. */
+function nothingToActWith(config: Record<string, any>): Record<string, unknown> {
+  const off: Record<string, unknown> = { "features.hooks": false, "apps._default.enabled": false };
+  for (const [name, server] of Object.entries(config.mcp_servers ?? {})) if ((server as { enabled?: boolean })?.enabled !== false) off["mcp_servers." + name + ".enabled"] = false;
+  const plugins = Object.keys(config.plugins ?? {});
+  if (plugins.length) off.plugins = Object.fromEntries(plugins.map((id) => [id, { enabled: false }]));
+  return off;
+}
+
 function runCodex(session: Where, prompt: string, along: Along, emit: Emit, named: (id: string) => void): Runner {
   const context = lastTurnContext(session.recordPath);
   let threadId = session.id;
@@ -138,11 +152,13 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
       // Codex lets one process at a time write to a thread. A thread that the desktop app (or an editor) has opened is
       // held by it for as long as it keeps it loaded, and cannot be carried on from here.
       const why = String(message.error.message ?? JSON.stringify(message.error));
-      if (message.id === 1 || message.id === 2) finish(false, why.includes("active writer") ? "이 스레드는 지금 Codex 데스크톱 앱(또는 편집기)이 열어 두고 있어 여기서 이어 쓸 수 없습니다. 그쪽에서 이어 쓰거나, 그쪽이 스레드를 놓은 뒤 다시 보내 주세요." : "Codex가 받아 주지 않았습니다: " + cut(why, 300));
+      if (message.id === 1 || message.id === 2 || message.id === 3) finish(false, why.includes("active writer") ? "이 스레드는 지금 Codex 데스크톱 앱(또는 편집기)이 열어 두고 있어 여기서 이어 쓸 수 없습니다. 그쪽에서 이어 쓰거나, 그쪽이 스레드를 놓은 뒤 다시 보내 주세요." : "Codex가 받아 주지 않았습니다: " + cut(why, 300));
       return;
     }
     if (message.id === 0) {
       send({ method: "initialized", params: {} });
+      // asked apart, what the person's settings give it to act with is read first, to be turned off
+      if (session.apart) return send({ id: 3, method: "config/read", params: { cwd: context.cwd ?? session.cwd } });
       const sandbox = typeof context.sandbox_policy === "string" ? context.sandbox_policy : context.sandbox_policy?.type;
       const how = {
         ...(along.model ?? context.model ?? session.model ? { model: along.model ?? context.model ?? session.model } : {}),
@@ -154,14 +170,19 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
       if (session.fork) send({ id: 1, method: "thread/fork", params: { threadId: session.fork.from, lastTurnId: session.fork.at, cwd: context.cwd ?? session.cwd, ...how, excludeTurns: true } });
       else if (session.fresh) send({ id: 1, method: "thread/start", params: { cwd: session.cwd, ...how } });
       else send({ id: 1, method: "thread/resume", params: { threadId, cwd: context.cwd ?? session.cwd, ...how } });
+    } else if (message.id === 3) {
+      // a copy of the thread that is not written down anywhere, in a read-only sandbox, that asks nobody anything
+      const model = context.model ?? session.model;
+      send({ id: 1, method: "thread/fork", params: { threadId: session.id, ephemeral: true, cwd: context.cwd ?? session.cwd, ...(model ? { model } : {}), sandbox: "read-only", approvalPolicy: "never", config: nothingToActWith(message.result?.config ?? {}), excludeTurns: true } });
     } else if (message.id === 1) {
-      if (session.fresh) {
+      if (session.fresh || session.apart) {
         threadId = typeof message.result?.thread?.id === "string" ? message.result.thread.id : null;
         if (!threadId) return finish(false, "Codex가 새 스레드를 만들지 못했습니다");
-        named(threadId);
+        if (session.fresh) named(threadId);
       }
       const pictures = (along.images ?? []).map((image) => ({ type: "localImage", path: image.path }));
-      send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(context.effort ? { effort: context.effort } : {}) } });
+      const readOnly = session.apart ? { sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" } : {};
+      send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(context.effort ? { effort: context.effort } : {}), ...readOnly } });
     } else if (message.id === 2) {
       turnId = message.result?.turn?.id ?? null;
       if (stopped) stop();
@@ -237,10 +258,13 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
     queueMicrotask(() => emit({ t: "done", ok: false, error: claudeMissing }));
     return { answer: () => false, stop() {} };
   }
-  const flags = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+  const flags = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
+  // asked apart: a copy of the session that is not saved, with no tool, no MCP server and no hook, in plan mode, and
+  // with whatever would ask leave refused at once
+  if (session.apart) flags.push("--resume", session.id, "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--permission-mode", "plan", "--permission-prompts", "none", "--settings", JSON.stringify({ disableAllHooks: true }));
   // a fork is the other session carried on under an id of its own, from the answer it is to keep as its last
-  if (session.fork) flags.push("--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
-  else flags.push(session.fresh ? "--session-id" : "--resume", session.id);
+  else if (session.fork) flags.push("--permission-prompt-tool", "stdio", "--resume", session.fork.from, "--fork-session", "--session-id", session.id, "--resume-session-at", session.fork.at);
+  else flags.push("--permission-prompt-tool", "stdio", session.fresh ? "--session-id" : "--resume", session.id);
   const model = along.model ?? (session.model && /^claude-/.test(session.model) ? session.model : undefined);
   if (model) flags.push("--model", model);
   for (const dir of along.dirs ?? []) flags.push("--add-dir", dir);
@@ -487,6 +511,51 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
       setTimeout(() => finish(false, "멈췄습니다"), 2500);
     },
   };
+}
+
+/** What the agent of a session is asked when its work is to be handed on. Whoever takes the summary has not seen the
+ *  session's talk. */
+export const SUMMARY_PROMPT = [
+  "이 작업을 다른 세션에 넘기려 합니다. 받는 쪽은 이 대화를 보지 못합니다.",
+  "도구를 쓰지 말고, 지금까지의 대화만 보고 아래 네 항목으로 간결하고 정확하게 요약해 주세요.",
+  "",
+  "1. 목표",
+  "2. 한 일과 정한 것",
+  "3. 관련 파일과 함수",
+  "4. 남은 일과 주의할 점",
+].join("\n");
+
+/** Have the agent of a Codex or Claude Code session write a summary of its talk so far, to be handed on to another
+ *  session. It is asked apart (Where.apart): on a copy of the session that its client does not keep, so that the
+ *  session's record is not touched and nothing set to wait for it is taken, and with nothing to change anything with
+ *  (Codex: a read-only sandbox, no apps, plugins, MCP servers or hooks, and no asking; Claude Code: no tools, no MCP
+ *  servers, no hooks, plan mode, and whatever would ask refused). A request for approval that comes all the same is
+ *  refused here. wait: how long it may take. */
+export function summarize(session: Session, wait = 180_000): Promise<string> {
+  if (!starts(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
+  const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model, apart: true };
+  return new Promise<string>((resolve, reject) => {
+    const said: string[] = [];
+    let late = false;
+    const emit: Emit = (event) => {
+      if (event.t === "text") said.push(event.d);
+      else if (event.t === "break" && said.length) said.push("\n\n");
+      else if (event.t === "ask") runner.answer(event.id, false);
+      else if (event.t === "done") {
+        clearTimeout(timer);
+        const text = said.join("").trim();
+        if (late) reject(new Error("요약이 " + Math.round(wait / 1000) + "초 안에 끝나지 않았습니다"));
+        else if (!event.ok) reject(new Error(event.error ?? "요약을 받지 못했습니다"));
+        else if (!text) reject(new Error("답이 비어 있습니다. 다시 해 보세요"));
+        else resolve(text);
+      }
+    };
+    const runner = session.client === "codex" ? runCodex(where, SUMMARY_PROMPT, {}, emit, () => {}) : runClaude(where, SUMMARY_PROMPT, {}, emit);
+    const timer = setTimeout(() => {
+      late = true;
+      runner.stop();
+    }, wait);
+  });
 }
 
 /** Start one turn in a session. The turn runs on whether or not anything listens. */

@@ -8,7 +8,7 @@
 import { colorOf, el, h, owner, state, top, type Held } from "./state.ts";
 
 /** A piece as it is carried: where it was cut from and what it says. It is kept in the basket only when it lands. */
-export type Spec = Pick<Held, "sessionId" | "itemId" | "start" | "end" | "text" | "kind" | "where" | "left">;
+export type Spec = Pick<Held, "sessionId" | "itemId" | "start" | "end" | "text" | "kind" | "where" | "left" | "summary">;
 /** Where it landed: on a session, or on the empty map (a session to be begun). */
 export type Drop = { session: string } | { fresh: true };
 

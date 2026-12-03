@@ -38,13 +38,13 @@ export function tracePiece(piece: Piece, links: Link[], bodies: Map<string, Item
     if (!item) return "";
     return flat(start !== undefined && end !== undefined ? item.text.slice(start, end) : item.text, item.kind).text;
   };
-  /** The text a link carried, flattened. */
-  const carried = (link: Link) => cut(link.from.itemId, link.from.start, link.from.end);
+  /** The text a link carried, flattened. A summary carried what its session's agent wrote, and is not in the item. */
+  const carried = (link: Link) => (link.summary ? flat(link.excerpt ?? "", "answer").text : cut(link.from.itemId, link.from.start, link.from.end));
   /** A piece whose other end is off the map, as a link, and the text it carried (the beginning of it is all that is kept). */
   const beyond = (one: FarLink): Link => {
     const here = { sessionId: one.sessionId, at: one.at, itemId: one.itemId, start: one.start, end: one.end };
     const there = { sessionId: one.other.sessionId, at: one.at, itemId: one.other.itemId, start: one.other.start, end: one.other.end };
-    return { id: one.id, grade: "recorded", kind: "transfer", from: one.dir === "in" ? there : here, to: one.dir === "in" ? here : there, chars: one.chars, excerpt: one.excerpt };
+    return { id: one.id, grade: "recorded", kind: "transfer", from: one.dir === "in" ? there : here, to: one.dir === "in" ? here : there, chars: one.chars, excerpt: one.excerpt, ...(one.summary ? { summary: true } : {}) };
   };
   const place = (one: FarLink) => ({ project: one.other.project, projectName: one.other.projectName, title: one.other.title, client: one.other.client, sessionId: one.other.sessionId });
   const brought = (one: FarLink) => flat(one.excerpt, "answer").text;
@@ -81,8 +81,9 @@ export function tracePiece(piece: Piece, links: Link[], bodies: Map<string, Item
     if (depth > DEEP) return;
     for (const link of moved) {
       if (seenOn.has(link.id) || topOf(link.from.sessionId) !== session) continue;
-      const same = own && link.from.itemId === own.itemId && (link.from.start ?? 0) < own.end && (link.from.end ?? Infinity) > own.start;
-      if (!same && (only || link.from.at < at || link.from.itemId === own?.itemId || !shares(held, carried(link)))) continue;
+      // (a summary is no stretch of the item it starts at: it goes on with the piece only when it holds its words)
+      const same = own && !link.summary && link.from.itemId === own.itemId && (link.from.start ?? 0) < own.end && (link.from.end ?? Infinity) > own.start;
+      if (!same && (only || link.from.at < at || (link.from.itemId === own?.itemId && !link.summary) || !shares(held, carried(link)))) continue;
       seenOn.add(link.id);
       steps.push({ dir: "onward", depth, link });
       // the piece now lies in the prompt that took it: anything cut from that prompt, or said after it, may carry it on
@@ -91,8 +92,8 @@ export function tracePiece(piece: Piece, links: Link[], bodies: Map<string, Item
     }
     for (const one of far) {
       if (one.dir !== "out" || seenOn.has(one.id) || topOf(one.sessionId) !== session) continue;
-      const same = own && one.itemId === own.itemId && (one.start ?? 0) < own.end && (one.end ?? Infinity) > own.start;
-      if (!same && (only || one.at < at || one.itemId === own?.itemId || !shares(held, brought(one)))) continue;
+      const same = own && !one.summary && one.itemId === own.itemId && (one.start ?? 0) < own.end && (one.end ?? Infinity) > own.start;
+      if (!same && (only || one.at < at || (one.itemId === own?.itemId && !one.summary) || !shares(held, brought(one)))) continue;
       seenOn.add(one.id);
       steps.push({ dir: "onward", depth, link: beyond(one), far: place(one) });
     }

@@ -38,6 +38,21 @@ const filesOf = (prompt: string) => filesIn(prompt).map((path) => basename(path)
 interface Extra { pictures: string[]; model?: string; kept?: number }
 const wantsEdit = (prompt: string) => /고쳐|수정|적어|edit/i.test(typedOf(prompt));
 
+/** What the stand-in says when it is asked apart for a summary: the session's first request and how many requests
+ *  the copy it was given held, and what it was given to act with, said back. */
+function summaryOf(first: string, asked: number, given: string[]): string {
+  return [
+    "1. 목표: " + short(typedOf(first), 60),
+    "2. 한 일과 정한 것: 요청 " + asked + "개를 주고받았습니다.",
+    "3. 관련 파일과 함수: (대역은 파일을 보지 않습니다)",
+    "4. 남은 일과 주의할 점: 받는 쪽에서 이어서 정합니다.",
+    "(" + given.join(" · ") + ")",
+  ].join("\n");
+}
+
+/** Whether a record of a Claude Code session is a request the person made (and not a tool's result). */
+const claudeAsks = (row: any) => row.type === "user" && !row.toolUseResult && (typeof row.message?.content === "string" || (Array.isArray(row.message?.content) && !row.message.content.some((block: any) => block?.type === "tool_result")));
+
 /** What the client's hook gives for this prompt: the pieces set to wait for the session, handed over the way the
  *  real clients are handed them. The plugin's own hook is run, as each client runs it: Codex and Claude Code at
  *  UserPromptSubmit, Gemini CLI at BeforeAgent, the Gemini app and the agy CLI before the first call of the model in a turn. */
@@ -275,6 +290,18 @@ function asClaude(args: string[]): void {
     const extra: Extra = { pictures: pictures.map((block) => String(block.source?.media_type) + " " + size(Buffer.from(String(block.source?.data ?? ""), "base64").length)), ...(model && model !== MODEL.claude ? { model } : {}) };
     const record = transcriptPath(cwd, session);
     if (!fresh && !existsSync(record)) return out({ type: "result", is_error: true, result: "No conversation found with session ID: " + session });
+    if (args.includes("--no-session-persistence")) {
+      // Asked apart for a summary: of a copy that is not saved, so nothing is written and no hook is run; what it
+      // was given to act with is said back
+      const rows = readFileSync(record, "utf8").split("\n").filter(Boolean).map((row) => JSON.parse(row)).filter(claudeAsks);
+      const first = rows[0]?.message?.content;
+      const settings = JSON.parse(flag("--settings") ?? "{}");
+      const given = ["기록 남기지 않음", "도구 " + (flag("--tools") === "" ? "없음" : flag("--tools") ?? "기본"), "모드 " + flag("--permission-mode"), "물음 " + flag("--permission-prompts"), args.includes("--strict-mcp-config") ? "MCP 없음" : "MCP 있음", settings.disableAllHooks ? "훅 꺼짐" : "훅 켜짐"];
+      const text = summaryOf(typeof first === "string" ? first : String(first?.find?.((block: any) => block?.type === "text")?.text ?? ""), rows.length, given);
+      out({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
+      out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      return out({ type: "result", is_error: false });
+    }
     if (forked) {
       // As Claude Code does: the fork's record says which session it comes from, and begins with that session's
       // records up to the one named, each a copy under the fork's id.
@@ -285,19 +312,18 @@ function asClaude(args: string[]): void {
       if (upTo === -1) return out({ type: "result", is_error: true, result: "No message found with message.uuid of: " + forked.at });
       // Only what the talk stands on at that record is carried over: a talk that was taken back leaves the rest
       // behind. Each record names the one before it; one that names none follows the one written before it.
-      const asks = (row: any) => row.type === "user" && !row.toolUseResult && (typeof row.message?.content === "string" || (Array.isArray(row.message?.content) && !row.message.content.some((block: any) => block?.type === "tool_result")));
       const stands = new Set<number>();
       for (let at = upTo; at >= 0 && !stands.has(at);) {
         stands.add(at);
         const named = typeof rows[at].parentUuid === "string" ? rows.findIndex((row) => row.uuid === rows[at].parentUuid) : -1;
-        at = named !== -1 ? named : rows[at].parentUuid === null && asks(rows[at]) ? -1 : at - 1;
+        at = named !== -1 ? named : rows[at].parentUuid === null && claudeAsks(rows[at]) ? -1 : at - 1;
       }
       const copied = rows.filter((row, at) => stands.has(at) && typeof row.uuid === "string").map((row) => ({ ...row, sessionId: session }));
       // a fork of a fork names the whole way it came, the session it was forked from last
       const way = [...(rows.find((row) => row.type === "derived-from")?.sessions ?? []), { type: "claude_code_session", id: forked.from, via: "fork" }];
       mkdirSync(dirname(record), { recursive: true });
       writeFileSync(record, line({ type: "derived-from", v: 1, sessionId: session, sessions: way }) + copied.map(line).join(""));
-      extra.kept = copied.filter(asks).length;
+      extra.kept = copied.filter(claudeAsks).length;
     }
     const added = hooked(session, prompt, cwd, record, "claude");
     claudeRecord(session, cwd, claudeAsked(prompt, added, pictures));
@@ -373,9 +399,22 @@ function asCodex(): void {
   const out = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
   const waiting = new Map<number, (allow: boolean) => void>();
   let serial = 100;
-  let thread: { id: string; cwd: string; kept?: number } | null = null;
+  // apart: a fork that is not written down (ephemeral), asked for a summary; what it was given to act with
+  let thread: { id: string; cwd: string; kept?: number; apart?: { from: string; first: string; sandbox: string; approval: string; config: Record<string, any> } } | null = null;
   const turn = async (id: number, prompt: string, pictures: { type: string; path: string }[], model: string | undefined) => {
     if (!thread) return out({ id, error: { message: "no thread" } });
+    if (thread.apart) {
+      // nothing is written and no hook is run; what it was given to act with is said back
+      const { from, first, sandbox, approval, config } = thread.apart;
+      out({ id, result: { turn: { id: "turn-" + Date.now().toString(36) } } });
+      const off = (prefix: string) => Object.keys(config).filter((key) => key.startsWith(prefix) && key.endsWith(".enabled") && config[key] === false).length;
+      const given = ["기록 남기지 않음", "샌드박스 " + sandbox + "/" + (turnSandbox ?? "?"), "승인 " + approval + "/" + (turnApproval ?? "?"), config["features.hooks"] === false ? "훅 꺼짐" : "훅 켜짐",
+        "MCP 서버 " + off("mcp_servers.") + "개 꺼짐", "플러그인 " + Object.values(config.plugins ?? {}).filter((one: any) => one?.enabled === false).length + "개 꺼짐"];
+      const text = summaryOf(first, keptIn(from, Infinity), given);
+      out({ method: "item/started", params: { item: { type: "agentMessage" } } });
+      out({ method: "item/agentMessage/delta", params: { delta: text } });
+      return out({ method: "turn/completed", params: { turn: { status: "completed" } } });
+    }
     const extra: Extra = { pictures: pictures.map((one) => (KINDS[one.path.split(".").pop()?.toLowerCase() ?? ""] ?? "image") + " " + (existsSync(one.path) ? size(statSync(one.path).size) : "(읽을 수 없음)")), ...(model ? { model } : {}) };
     if (thread.kept !== undefined) extra.kept = thread.kept; // said once, in the fork's first answer
     delete thread.kept;
@@ -415,6 +454,8 @@ function asCodex(): void {
     codexRecord(thread.id, turnId, codexAnswered(turnId, text));
     out({ method: "turn/completed", params: { turn: { status: "completed" } } });
   };
+  let turnSandbox: string | undefined; // what the last turn was started with, for a thread asked apart
+  let turnApproval: string | undefined;
   createInterface({ input: process.stdin }).on("line", (raw) => {
     let message: any;
     try {
@@ -427,6 +468,8 @@ function asCodex(): void {
       waiting.get(message.id)!(message.result?.decision === "accept");
       waiting.delete(message.id);
     } else if (message.method === "initialize") out({ id: message.id, result: {} });
+    // what the person's settings give a thread to act with: one MCP server on and one off, and the tool's own plugin
+    else if (message.method === "config/read") out({ id: message.id, result: { config: { mcp_servers: { demo_notes: { enabled: true, command: "demo-notes" }, demo_off: { enabled: false, command: "demo-off" } }, plugins: { "context-flow@context-flow": { enabled: true } } } } });
     else if (message.method === "model/list") out({ id: message.id, result: { data: [{ model: MODEL.codex, displayName: "Demo Codex 1", hidden: false }, { model: "demo-codex-mini", displayName: "Demo Codex mini", hidden: false }, { model: "demo-codex-old", displayName: "Demo Codex (hidden)", hidden: true }], nextCursor: null } });
     else if (message.method === "thread/start") {
       const id = "0de0" + randomUUID().slice(4);
@@ -440,6 +483,15 @@ function asCodex(): void {
         .run(id, rolloutPath(id), cwd, String(params.model ?? MODEL.codex), now, now);
       db.close();
       thread = { id, cwd };
+      out({ id: message.id, result: { thread: { id } } });
+    } else if (message.method === "thread/fork" && params.ephemeral === true) {
+      // As the real server does with an ephemeral fork: a thread that lives in this process only, its record not written
+      const db = threads();
+      const row = db.prepare("select id, cwd, first_user_message from threads where id = ?").get(String(params.threadId ?? "")) as { id: string; cwd: string; first_user_message: string } | undefined;
+      db.close();
+      if (!row) return out({ id: message.id, error: { message: "no rollout found for thread id " + params.threadId } });
+      const id = "0de0" + randomUUID().slice(4);
+      thread = { id, cwd: String(params.cwd ?? row.cwd), apart: { from: row.id, first: row.first_user_message, sandbox: String(params.sandbox), approval: String(params.approvalPolicy), config: params.config ?? {} } };
       out({ id: message.id, result: { thread: { id } } });
     } else if (message.method === "thread/fork") {
       // As the real server does: the fork is a thread of its own whose record says which thread it comes from and how
@@ -475,6 +527,8 @@ function asCodex(): void {
       out({ id: message.id, result: { thread: { id: row.id } } });
     } else if (message.method === "turn/start") {
       const input: any[] = Array.isArray(params.input) ? params.input : [];
+      turnSandbox = params.sandboxPolicy?.type;
+      turnApproval = params.approvalPolicy;
       void turn(message.id, String(input.find((one) => one?.type === "text")?.text ?? ""), input.filter((one) => one?.type === "localImage" && typeof one.path === "string"), typeof params.model === "string" ? params.model : undefined);
     }
     else if (message.method === "turn/interrupt") out({ method: "turn/completed", params: { turn: { status: "interrupted" } } });
