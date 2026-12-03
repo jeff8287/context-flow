@@ -27,6 +27,7 @@ import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingO
 import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
 import { startNew, type Turn } from "../src/talk.ts";
+import { update, updateState } from "../src/update.ts";
 import { typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
@@ -1389,6 +1390,54 @@ test("what makes the screen an app is served as what it is, and the page shown w
   } finally {
     await served.close();
   }
+});
+
+test("the screen brings the server and itself up to their code: the upstream's commits are taken only when the branch can move forward to them, and the screen is built again", async () => {
+  const dir = join(scratchDir, "update");
+  const origin = join(dir, "origin.git");
+  const theirs = join(dir, "theirs"); // where the commits come from
+  const mine = join(dir, "mine"); // the checkout the server runs
+  mkdirSync(dir, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => {
+    const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  const write = (root: string, path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const commit = (root: string, path: string, text: string) => {
+    write(root, path, text);
+    git(root, "add", "-A");
+    git(root, "commit", "--quiet", "-m", text);
+  };
+  // a checkout of the same shape, small, whose build writes the built page
+  git(dir, "init", "--quiet", "--bare", "-b", "main", origin);
+  git(dir, "clone", "--quiet", origin, theirs);
+  write(theirs, ".gitignore", "packages/web/dist\n");
+  write(theirs, "package.json", JSON.stringify({ name: "checkout", private: true, scripts: { build: "node -e \"require('fs').mkdirSync('packages/web/dist',{recursive:true});require('fs').writeFileSync('packages/web/dist/index.html','built')\"" } }));
+  write(theirs, "packages/core/src/server.ts", "// 1");
+  commit(theirs, "packages/web/src/main.ts", "// 1");
+  git(theirs, "push", "--quiet", "origin", "HEAD:main");
+  git(dir, "clone", "--quiet", origin, mine);
+  commit(theirs, "packages/web/src/main.ts", "// 2");
+  git(theirs, "push", "--quiet", "origin", "HEAD:main");
+  // With a commit of its own on the same file, the branch cannot simply move forward: nothing is taken or built, and git says why
+  commit(mine, "packages/web/src/main.ts", "// mine");
+  await assert.rejects(update(mine), /^Error: 새 커밋을 받지 못했습니다\n.*fast-forward/s);
+  assert.equal(readFileSync(join(mine, "packages/web/src/main.ts"), "utf8"), "// mine");
+  assert.equal(existsSync(join(mine, "packages/web/dist")), false);
+  // Without it, the commit is taken and the screen built. The server's code is newer than this server, which no
+  // launchd keeps: it is for the person to start again.
+  git(mine, "reset", "--quiet", "--hard", "HEAD~1");
+  const before = await updateState(mine);
+  assert.deepEqual([before.upstream, before.behind, before.screen, before.server, before.service, before.built], ["origin/main", 1, true, true, false, 0]);
+  const done = await update(mine);
+  assert.deepEqual([done.did, done.restart], [["origin/main의 새 커밋 1개를 받았습니다", "화면을 다시 빌드했습니다"], "by-hand"]);
+  assert.equal(readFileSync(join(mine, "packages/web/src/main.ts"), "utf8"), "// 2");
+  assert.equal(readFileSync(join(mine, "packages/web/dist/index.html"), "utf8"), "built");
+  const after = await updateState(mine);
+  assert.deepEqual([after.behind, after.screen, after.built > 0], [0, false, true]);
 });
 
 test("the pictures that went with a request are read from the client's record, where they are kept; a file is read only if this tool kept it", async () => {

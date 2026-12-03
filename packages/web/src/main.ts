@@ -981,6 +981,77 @@ function wireApp(close: () => void) {
   };
 }
 
+/** The server and the screen brought up to the code they come from (core's update.ts), from here. The button is there
+ *  when there is something to bring: commits on the branch's upstream not taken yet, code changed after the server
+ *  started or the screen was built, or a build newer than the one this page was loaded from. Pressed, the server takes
+ *  and builds what is needed and, when launchd keeps it, starts again; the page then loads itself anew. */
+type UpdateState = { upstream: string | null; behind: number; screen: boolean; server: boolean; service: boolean; built: number; started: number };
+function wireUpdate() {
+  const button = el<HTMLButtonElement>("update");
+  const why = el<HTMLElement>("update-why");
+  if (state.bundle || state.alone || !location.protocol.startsWith("http")) return; // an exported record has no server, and no code
+  let first: UpdateState | null = null; // as the server was when this page was loaded
+  let busy = false;
+  let checked = 0;
+  const draw = (label: string, detail = "") => {
+    button.innerHTML = busy ? '<i class="spin"></i>' : ICON.update;
+    button.append(h("span", "", label));
+    if (detail) button.append(h("small", "", detail));
+  };
+  const check = async () => {
+    checked = Date.now();
+    const now = await call<UpdateState>("/api/update").catch(() => null);
+    if (!now || busy) return; // a server that does not offer it (the demo's), or none that answers
+    first ??= now;
+    const page = now.built !== first.built;
+    button.hidden = !(now.behind || now.screen || now.server || page);
+    if (button.hidden) return;
+    draw("업데이트", now.behind ? "새 커밋 " + now.behind + "개" : now.screen || now.server ? "고친 코드" : "새 화면");
+    button.title = [
+      now.behind ? (now.upstream ?? "upstream") + "에 아직 받지 않은 커밋이 " + now.behind + "개 있습니다." : "",
+      now.screen || now.server ? "서버가 뜬 뒤나 화면을 빌드한 뒤에 고친 코드가 있습니다." : "",
+      page ? "이 창을 연 뒤에 화면이 다시 빌드됐습니다." : "",
+      now.server && !now.service ? "누르면 받고 빌드합니다. 서버의 코드는 서버를 직접 다시 띄워야 반영됩니다." : "누르면 필요한 만큼 받고 빌드해 반영한 뒤 이 창을 새로 엽니다.",
+    ].filter(Boolean).join(" ");
+  };
+  button.onclick = async () => {
+    if (busy) return;
+    busy = true;
+    button.disabled = true;
+    why.hidden = true;
+    draw("업데이트하는 중…");
+    try {
+      const done = await post<{ restart: "now" | "by-hand" | "no"; started: number }>("/api/update", {});
+      if (done.restart === "no") return location.reload();
+      if (done.restart === "by-hand") {
+        why.textContent = "서버의 코드가 바뀌어서 서버를 다시 띄워야 반영됩니다. 서버를 띄운 터미널에서 끄고 npm run serve로 다시 띄운 뒤 이 창을 새로 고쳐 주세요.";
+        why.hidden = false;
+      } else {
+        // launchd stops the server and starts it again: the page loads itself anew once the new one answers
+        draw("서버를 다시 띄우는 중…");
+        for (let waited = 0; waited < 90; waited += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          const now = await call<UpdateState>("/api/update").catch(() => null);
+          if (now && now.started !== done.started) return location.reload();
+        }
+        why.textContent = "서버가 다시 뜨지 않았습니다. 터미널에서 npm run service -- status 로 확인해 주세요.";
+        why.hidden = false;
+      }
+    } catch (error) {
+      why.textContent = (error as Error).message;
+      why.hidden = false;
+    }
+    busy = false;
+    button.disabled = false;
+    await check();
+  };
+  // asked when the page opens, when its window is come back to, and every five minutes
+  const look = () => { if (!busy && Date.now() - checked > 20_000) void check(); };
+  window.addEventListener("focus", look);
+  window.setInterval(look, 300_000);
+  look();
+}
+
 (async function start() {
   theme();
   // in a very narrow window the list of sessions would leave the map no room: it starts folded away, behind its button
@@ -1075,6 +1146,7 @@ function wireApp(close: () => void) {
   bells.onclick = (event) => event.stopPropagation();
   wireBell();
   wireApp(() => { menu.hidden = true; picker.hidden = true; bells.hidden = true; });
+  wireUpdate();
   menu.onclick = (event) => event.stopPropagation();
   document.addEventListener("click", () => { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; });
   // whether the name of this machine's user is covered in what is exported, and which words besides: kept for the next time
