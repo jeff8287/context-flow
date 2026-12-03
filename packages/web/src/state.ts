@@ -91,9 +91,13 @@ export const state = {
 /** What one part asks of the others. main.ts fills these in. */
 export const act = {
   render: () => {},
-  /** Open a session's talk; at an item of it; with a stretch of that item marked. */
-  openChat: (_id: string, _item?: string, _span?: Span) => {},
+  /** Open a session's talk; at an item of it (in the middle of the page; atTop: at its top); with a stretch of that item marked. */
+  openChat: (_id: string, _item?: string, _span?: Span, _atTop?: boolean) => {},
   hover: (_id: string | null) => {},
+  /** The talk was moved: what stands at the top of its page was said at this moment (the white line of the time drawer goes there). */
+  reading: (_at: number) => {},
+  /** The white line of the time drawer was dragged to a moment: the talk goes to what was said by then. */
+  scrub: (_at: number) => {},
   /** Read the project's records again, keeping what is on and what is open. */
   refresh: async () => {},
   /** A first session was begun in a folder from the empty screen: open the map of its project, and its talk, once its record is read. */

@@ -2,8 +2,8 @@
 // on a map with what ties them; a session's talk opened from the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, Snapshot, TraceStep } from "../../core/src/model.ts";
-import { closeChat, drawChat, drawEdge, drawNew, drawTrace, seen as sessionSeen } from "./chat.ts";
-import { drawLanes } from "./lanes.ts";
+import { closeChat, drawChat, drawEdge, drawNew, drawTrace, scrubTo, seen as sessionSeen } from "./chat.ts";
+import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
@@ -221,7 +221,7 @@ function hover(id: string | null) {
   focusMap(id);
 }
 
-function openChat(id: string, item?: string, span?: Span) {
+function openChat(id: string, item?: string, span?: Span, atTop = false) {
   if (!state.sessions.has(id)) return;
   if (state.trace) state.trace.shown = false; // the way stays on the map; the pane goes to the talk
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
@@ -231,7 +231,7 @@ function openChat(id: string, item?: string, span?: Span) {
   state.tab = "talk";
   el<HTMLElement>("chat").hidden = false; // before the map is drawn, so that the map fits the room the talk leaves it
   render();
-  void drawChat(id, item, false, span);
+  void drawChat(id, item, false, span, atTop);
 }
 
 /** A line of the map was pressed: show what went along it. With no other end, the session's own context. */
@@ -845,6 +845,8 @@ function wireApp(close: () => void) {
   act.render = render;
   act.hover = hover;
   act.openChat = openChat;
+  act.reading = readLanes;
+  act.scrub = scrubTo;
   act.openEdge = openEdge;
   act.openTrace = (piece, text) => void openTrace(piece, text);
   act.openNew = openNew;
