@@ -19,7 +19,7 @@ const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
-const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, ROOT, SESSIONS } = await import("./world.ts");
+const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 
 const SIZE = { width: 1440, height: 900 };
@@ -422,6 +422,63 @@ try {
   await press("#chat .tab.t-context");
   await page.wait("[...document.querySelectorAll('#chat .ctx-card .ctx-meta span')].some((one) => one.textContent === '요약')", "맥락 탭에 요약 카드가 없습니다");
   await shot("41-summary", 900);
+
+  // 16. start a new branch from a final answer or from the end of the active conversation
+  await goto("seat-api", 6);
+  await open("tests");
+  await press("#chat .talk > .msg.agent .grab");
+  await open("docs");
+  const source = (name: string) => page.eval<string>("fetch('/api/talk?session=' + " + quoted(SESSIONS[name].id) + ").then((r) => r.text())");
+  const docsBefore = await source("docs");
+  const after = "#chat .talk > .msg.agent:has(.fork-after)";
+  await write(composer, "아직 보내지 않은 원래 초안");
+  await page.eval("document.querySelector(" + quoted(after) + ").scrollIntoView({ block: 'center' }); true");
+  const answerSpot = await page.at(after);
+  if (!answerSpot) throw new Error("Codex 첫 답이 보이지 않습니다");
+  await page.move(answerSpot);
+  await page.wait("getComputedStyle(document.querySelector(" + quoted(after + " .acts") + ")).opacity === '1'", "답에 마우스를 올려도 여기서 포크하기 단추가 보이지 않습니다");
+  const forkSpot = await page.at(after + " .fork-after");
+  if (!forkSpot) throw new Error("여기서 포크하기 단추가 보이지 않습니다");
+  await page.click(forkSpot);
+  await page.wait("document.querySelector('#chat .msg.agent.redoing') && document.querySelector('#chat .msg.user.after-redo')", "고른 답과 포크에서 빠질 요청이 표시되지 않았습니다");
+  const cutoff = await page.eval<string>("document.querySelector('#chat .msg.user.after-redo').dataset.item");
+  await page.key("Escape", 27);
+  await page.wait("document.querySelector(" + quoted(composer) + ").value === '아직 보내지 않은 원래 초안'", "포크를 취소해도 원래 초안이 돌아오지 않았습니다");
+  await press(after + " .fork-after");
+  await press("#chat .basket .piece-body");
+  const codexTitle = "오류 응답 문서의 다른 방향";
+  await write("#chat .fork-title input", codexTitle);
+  await write(composer, "여기까지의 내용을 바탕으로 오류 응답 예시를 하나 만들어줘.");
+  await page.eval("document.querySelector('#chat .msg.redoing').scrollIntoView({ block: 'center' }); true");
+  await shot("42-fork-after-answer");
+  await press("#chat .composer .go");
+  await page.wait(showing(codexTitle) + " && " + talkSays("요청 1개와 그 답까지") + " && " + talkSays("함께 받은 조각 1개"), "Codex가 고른 답까지의 대화와 붙인 조각을 받아야 합니다", 20_000);
+
+  const linkFrom = (name: string, title: string, item: string | null) => {
+    const { id, project } = SESSIONS[name];
+    const url = "/api/snapshot?project=" + PROJECTS[project].id;
+    return "fetch(" + quoted(url) + ").then((r) => r.json()).then((snap) => {"
+      + "const child = snap.sessions.find((one) => one.title === " + quoted(title) + ");"
+      + "return Boolean(child && snap.links.some((one) => one.kind === 'fork' && one.from.sessionId === " + quoted(id)
+      + " && one.to.sessionId === child.id && (one.from.itemId ?? null) === " + JSON.stringify(item) + ")); })";
+  };
+  await page.wait(linkFrom("docs", codexTitle, cutoff), "Codex 갈라짐 선의 기록에 다음 요청이 표시되지 않았습니다");
+  if (await source("docs") !== docsBefore) throw new Error("Codex 원래 대화가 바뀌었습니다");
+
+  await goto("seat-web", 2);
+  await open("form");
+  const formBefore = await source("form");
+  await press("#chat .fork-end");
+  const claudeTitle = "예약 폼 키보드 회귀 테스트";
+  await write("#chat .fork-title input", claudeTitle);
+  await write(composer, "키보드만으로 예약 폼을 쓰는 테스트 사례를 알려줘.");
+  await press("#chat .composer .go");
+  await page.wait(showing(claudeTitle) + " && " + talkSays("요청 2개와 그 답까지"), "Claude Code가 되감기 뒤에 남은 두 턴을 받아야 합니다", 20_000);
+  await page.wait(linkFrom("form", claudeTitle, null), "Claude Code 세션 끝에서 갈라짐 선이 생기지 않았습니다");
+  await page.wait("[...document.querySelectorAll('#world .pill')].some((one) => one.dataset.a === " + quoted(SESSIONS.form.id) + " && one.textContent.includes('갈라짐'))", "Claude Code 갈라짐 선이 지도에 그려지지 않았습니다");
+  if (await source("form") !== formBefore) throw new Error("Claude Code 원래 대화가 바뀌었습니다");
+  await scrollTalk("start");
+  await shot("43-fork-at-end");
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");

@@ -8,10 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, makeBundle, maskBundle, readBundle } from "../src/bundle.ts";
-import { folderName, readClaudeSessions, stoodBefore } from "../src/claude.ts";
+import { folderName, readClaudeSessions, stoodAfter, stoodBefore } from "../src/claude.ts";
 import { claudeBlock, claudeStatus, findClaude } from "../src/claude-client.ts";
 import { freshPlan } from "../src/fresh.ts";
-import { applyRollout, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
+import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
@@ -1274,6 +1274,9 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(await stoodBefore(path, "u4"), { at: "a1" });
   assert.deepEqual(await stoodBefore(path, "u1"), { at: null });
   assert.deepEqual(await stoodBefore(path, "u3"), { not: "back" });
+  assert.deepEqual(await stoodAfter(path, "u1", "u4"), { at: "a1" });
+  assert.deepEqual(await stoodAfter(path, "u4"), { at: "a4" });
+  assert.deepEqual(await stoodAfter(path, "u3", "u4"), { not: "back" });
 
   // "Summarize from here" at the fourth request: a mark that names no record before it, the summary, and on. The
   // summary is not something the user asked. What it was made of was said, and stays; what the mark says was left
@@ -1285,6 +1288,8 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(await stoodBefore(path, "u4"), { not: "summed" }); // it cannot be gone back to before a summary
   assert.deepEqual(await stoodBefore(path, "u1"), { at: null }); // the stretch left as it was said begins with it
   assert.deepEqual(await stoodBefore(path, "u2"), { not: "back" });
+  assert.deepEqual(await stoodAfter(path, "u4", "u5"), { not: "summed" });
+  assert.deepEqual(await stoodAfter(path, "u1", "u4"), { at: "a1" }); // the summary preserved this turn
 
   // "Summarize up to here" at the fifth request: the fifth turn is left as it was said and is taken to come after
   // the summary. A sixth request follows; then the talk is taken back, and a seventh names the summary.
@@ -1295,6 +1300,8 @@ test("a Claude Code talk that was taken back is read the way it came, not the wa
   assert.deepEqual(talk.gone?.map((stretch) => stretch.map((item) => item.text).join(" / ")), ["둘: 배 / 배 / 셋: 감 / 감", "여섯: 잣 / 잣"]);
   assert.deepEqual(goneOf(talk.items, "back", talk.gone).map((one) => one.before), ["back:6", "back:12"]);
   assert.deepEqual(await stoodBefore(path, "u7"), { at: "a5" }); // the stretch the summary left comes before it
+  assert.deepEqual(await stoodAfter(path, "u5", "u7"), { at: "a5" });
+  assert.deepEqual(await stoodAfter(path, "u7"), { at: "a7" });
   assert.deepEqual(await stoodBefore(path, "u5"), { at: "c2" }); // and the summary before that stretch
   assert.deepEqual(await stoodBefore(path, "u6"), { not: "back" });
   assert.deepEqual(await stoodBefore(path, "u4"), { not: "summed" });
@@ -1548,6 +1555,8 @@ test("a Codex thread whose request was said again in the app is read back throug
   assert.deepEqual((await readRollout(T, one, files))!.items.map((item) => item.id.slice(T.length + 1) + " " + item.text), ["0 첫 요청", "1 첫 답", "2 고치기 전의 요청", "3 버려질 답"]);
   // the thread began when its first word was said, not when its newest file was begun
   const made = session(T, { startedAt: Date.parse(at(30)), updatedAt: Date.parse(at(30)) });
+  assert.deepEqual(forkAfter(made, read.items, read.items[1], read.items[2]), { from: T, at: "t1" });
+  assert.deepEqual(forkAfter(made, read.items, read.items[3]), { from: T, at: "t3" });
   applyRollout(made, read, Date.parse(at(40)));
   assert.deepEqual([made.startedAt, made.counts.prompts, made.origin], [Date.parse(at(1)), 2, "user"]);
   // said again once more: the new file names the second by that file's own id, and the second names the first
