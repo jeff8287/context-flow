@@ -4,7 +4,7 @@
 // disturbed. (Not to the system's temporary folder: the tool takes files there for scratch notes, not shared work.)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -583,6 +583,33 @@ test("a Codex or a Claude Code session is summed up apart, on a copy that is not
     assert.equal(snapshot.links.find((link) => link.kind === "transfer" && link.from.sessionId === SESSIONS.form.id && link.to.sessionId === GEMINI_APP_SESSION.id)?.summary, true);
     // a Gemini CLI, Gemini app or agy CLI session is not summed up here
     for (const session of [GEMINI_SESSION.id, GEMINI_APP_SESSION.id, AGY_SESSION.id]) assert.equal((await post("/api/summary", { project, session })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
+test("a picture an answer names in its project's folder is served from there, and nothing else is", { skip }, async () => {
+  useDemoHomes();
+  const root = PROJECTS.api.root;
+  const dot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); // a picture of one dot
+  mkdirSync(join(root, "plots"), { recursive: true });
+  writeFileSync(join(root, "plots", "dot.png"), dot);
+  writeFileSync(join(root, "plots", "notes.txt"), "no picture\n");
+  symlinkSync(join(root, "plots", "notes.txt"), join(root, "plots", "notes.png")); // a link named like a picture, to a file in the project
+  writeFileSync(join(home, "outside.png"), dot);
+  symlinkSync(join(home, "outside.png"), join(root, "plots", "outside.png")); // a link out of the project
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const picture = (path: string) => fetch(at + "/api/local-picture?project=" + encodeURIComponent(PROJECTS.api.id) + "&path=" + encodeURIComponent(path));
+  try {
+    const got = await picture("plots/dot.png");
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), dot);
+    assert.equal((await picture(join(root, "plots", "dot.png"))).status, 200); // named by its whole path
+    for (const path of ["plots/notes.txt", "plots/notes.png", "plots/outside.png", join(home, "outside.png"), "../../outside.png", "plots/missing.png"]) {
+      assert.equal((await picture(path)).status, 404, path);
+    }
   } finally {
     await served.close();
   }
