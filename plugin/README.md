@@ -1,11 +1,11 @@
 # context-flow 플러그인
 
-맥락 흐름 화면에서 걸어 둔 조각을, 받는 세션에 **다음 말을 칠 때** 함께 실어 보내는 훅 하나입니다. Codex(데스크톱 앱, CLI), Claude Code, Gemini 앱이 같은 플러그인(`context-flow` 폴더)을 쓰고, Gemini CLI는 이 `plugin` 폴더를 확장으로 설치해 같은 훅 스크립트를 부릅니다.
+맥락 흐름 화면에서 걸어 둔 조각을, 받는 세션에 **다음 말을 칠 때** 함께 실어 보내는 훅 하나입니다. Codex(데스크톱 앱, CLI), Claude Code, Gemini 앱과 앱에 든 agy CLI가 같은 플러그인(`context-flow` 폴더)을 쓰고, Gemini CLI는 이 `plugin` 폴더를 확장으로 설치해 같은 훅 스크립트를 부릅니다.
 
 ## 하는 일
 
 1. 화면에서 조각을 붙이고 '다음 말에 싣기'를 누르면 서버가 조각을 `~/.context-flow/pending/<받는 세션 id>/<조각 id>.json`에 둡니다.
-2. 그 세션에 말을 치면(어디서 치든) 클라이언트가 훅 `hooks/along.sh`를 부릅니다. Codex와 Claude Code는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`로 부릅니다. Gemini 앱은 모델을 부르기 전마다 `PreInvocation`으로 부르고, 훅은 한 턴의 첫 호출(`invocationNum`이 0)에서만 조각을 가져갑니다. 걸린 것이 하나도 없으면 여기서 바로 끝납니다. node를 띄우지 않습니다.
+2. 그 세션에 말을 치면(어디서 치든) 클라이언트가 훅 `hooks/along.sh`를 부릅니다. Codex와 Claude Code는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`로 부릅니다. Gemini 앱과 agy CLI는 모델을 부르기 전마다 `PreInvocation`으로 부르고, 훅은 한 턴의 첫 호출(`invocationNum`이 0)에서만 조각을 가져갑니다. 걸린 것이 하나도 없으면 여기서 바로 끝납니다. node를 띄우지 않습니다.
 3. 걸린 것이 있으면 `hooks/along.mjs`가 그 세션의 조각을 가져가 클라이언트가 받는 모양으로 냅니다. Gemini 앱에는 `injectSteps`의 시스템 메시지로, 나머지에는 `additionalContext`로 냅니다. 가져간 조각은 `~/.context-flow/transfers.jsonl`에 한 줄씩 적습니다(`via: "hook"`).
 4. 화면은 받은 세션의 기록에서 조각의 표식(`<context-piece id="…">`)을 찾았을 때만 실선을 그립니다. Codex는 developer 메시지로, Claude Code는 `hook_additional_context` 첨부로 남깁니다. Gemini CLI는 사용자 메시지 안의 `<hook_context>` 부분으로, Gemini 앱은 사용자 입력 바로 뒤의 시스템 메시지 단계로 남깁니다.
 
@@ -49,7 +49,7 @@ Gemini 앱
 /Applications/Gemini.app/Contents/Helpers/agy plugin install /path/to/context-flow/plugin/context-flow
 ```
 
-`~/.gemini/config/plugins/context-flow`에 복사되고 바로 켜집니다. 끄고 켜는 것은 `agy plugin disable context-flow`, `agy plugin enable context-flow`나 앱 설정의 플러그인 항목에서 합니다. 저장소 하나에서만 쓰려면 이 폴더를 그 저장소의 `.agents/plugins/context-flow`에 두어도 됩니다.
+`~/.gemini/config/plugins/context-flow`에 복사되고 바로 켜집니다. 끄고 켜는 것은 `agy plugin disable context-flow`, `agy plugin enable context-flow`나 앱 설정의 플러그인 항목에서 합니다. 저장소 하나에서만 쓰려면 이 폴더를 그 저장소의 `.agents/plugins/context-flow`에 두어도 됩니다. agy CLI는 앱에 든 실행 파일이라 같은 플러그인을 씁니다.
 
 지우기
 
@@ -79,6 +79,7 @@ gemini extensions uninstall context-flow
 - 두 쪽 모두 받은 세션의 기록에 표식이 남고 화면에 실선이 생겼습니다.
 - 2026-12-03, Gemini 앱 1.150.3. 확인용 저장소의 `.agents/`에 둔 PreInvocation 훅이 사용자 입력 바로 뒤에 시스템 메시지 단계를 남겼고, 모델이 그 안의 표식을 되짚었습니다. 도구를 쓴 턴에서는 두 번째 모델 호출의 `invocationNum`이 1이었고, 그때 낸 빈 답은 아무 단계도 남기지 않았습니다. 4만 자짜리 조각은 기록에는 통째로 남았지만 모델에는 48 KiB에서 잘려 갔습니다.
 - 같은 날 이 `context-flow` 폴더를 확인용 저장소의 `.agents/plugins/`에 두고 조각 하나를 걸어 둔 뒤 앱에서 말을 쳤습니다. 앱을 다시 켜지 않아도 훅이 불려 조각이 실렸고, 모델이 조각의 글을 되짚었고, 받은 대화의 기록에서 표식을 찾아 실선이 생겼습니다. 이때 앱의 훅 프로세스에는 환경 변수를 넘길 수 없어 `hooks.json`의 명령 앞에 `CONTEXT_FLOW_HOME`을 붙인 사본을 썼습니다. `agy plugin install`이 `~/.gemini/config/plugins/context-flow`에 복사하는 것은 홈을 바꾼 시험 폴더에서만 확인했습니다.
+- 2026-12-03, agy CLI 1.5.5. 확인용 저장소의 `.agents/hooks.json`에 둔 PreInvocation 훅을 CLI 대화에서도 불렀습니다. 넘어오는 값은 앱과 같은 `conversationId`, `invocationNum`에 `rootConversationId`가 더 있습니다. 사용자 범위로 설치한 플러그인이 CLI 대화에 조각을 싣는 것은 확인하지 못했습니다.
 - 2026-12-03, Gemini CLI 0.72.0. 개인 Google 계정 로그인이 거절되고 API 키가 없어, 모델이 조각을 받아 답하는 것까지는 확인하지 못했습니다. 따로 만든 `GEMINI_CLI_HOME`에 이 폴더를 확장으로 연결하거나 설치하고 가짜 API 키로 돌려, BeforeAgent 훅이 불려 조각을 가져가고 세션 기록의 사용자 메시지에 `<hook_context>`로 남는 것까지 확인했습니다.
 
 저장소의 데모(`npm run demo`)는 클라이언트를 대역으로 바꾸되 이 훅 스크립트는 그대로 부릅니다.

@@ -4,6 +4,8 @@
 // so the tool cannot tell it from a real client.
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
+//   agent.ts agy acp              as the agy CLI's Agent Client Protocol server (JSON-RPC over stdio), started by the tool
+//   agent.ts agy models           as agy models: the models it offers, a line each
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
 //                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
@@ -16,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { filesIn, withoutPieces } from "../packages/core/src/links.ts";
 import type { Client } from "../packages/core/src/model.ts";
 import { talks } from "../packages/core/src/util.ts";
-import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, appRecord, appStep, field, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
 
 useDemoHomes();
 const NOTE = "(아래는 다른 세션에서 골라 온 맥락입니다.)";
@@ -38,9 +40,9 @@ const wantsEdit = (prompt: string) => /고쳐|수정|적어|edit/i.test(typedOf(
 
 /** What the client's hook gives for this prompt: the pieces set to wait for the session, handed over the way the
  *  real clients are handed them. The plugin's own hook is run, as each client runs it: Codex and Claude Code at
- *  UserPromptSubmit, Gemini CLI at BeforeAgent, the Gemini app before the first call of its model in a turn. */
+ *  UserPromptSubmit, Gemini CLI at BeforeAgent, the Gemini app and the agy CLI before the first call of the model in a turn. */
 function hooked(session: string, prompt: string, cwd: string, record: string, client: Client): string {
-  const asked = client === "antigravity"
+  const asked = client === "antigravity" || client === "agy"
     ? { conversationId: session, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: prompt, cwd, transcriptPath: record }
     : { session_id: session, hook_event_name: client === "gemini" ? "BeforeAgent" : "UserPromptSubmit", prompt, cwd, transcript_path: record };
   const run = spawnSync("sh", [join(ROOT, "plugin", "context-flow", "hooks", "along.sh")], {
@@ -155,22 +157,87 @@ function geminiSaid(prompt: string, added: string, text: string): void {
   writeFileSync(geminiRecord(), JSON.stringify({ ...doc, lastUpdated: iso(now) }));
 }
 
-/** As the Gemini app writes a turn: what was typed, the system message the hook put in after it, and the answer, each a
- *  step; its list of conversations says when the conversation was touched last. */
-function appSaid(prompt: string, added: string, text: string): void {
+/** As the Gemini app and the agy CLI write the beginning of a turn: what was typed, and the system message the hook put
+ *  in after it, each a step. */
+function appAsked(prompt: string, added: string): AppStep[] {
   const now = Date.now();
-  const db = new DatabaseSync(appRecord(), { timeout: 5000 });
-  const { next } = db.prepare("select coalesce(max(idx), -1) + 1 as next from steps").get() as { next: number };
-  const insert = db.prepare("insert into steps values (?, ?, 3, ?)");
-  [
+  return [
     appStep(14, "u" + now, now, field(19, field(2, prompt))),
     ...(added ? [appStep(101, "h" + now, now, field(114, field(1, "The following system message was injected by a PreInvocation hook:\n" + added)))] : []),
-    appStep(15, "r" + now, now, field(20, field(1, text))),
-  ].forEach((step, n) => insert.run(next + n, step.type, step.payload));
-  db.close();
-  const list = new DatabaseSync(join(ANTIGRAVITY, "conversation_summaries.db"), { timeout: 5000 });
-  list.prepare("update conversation_summaries set last_modified_time = ? where conversation_id = ?").run(iso(now).replace("T", " ").replace("Z", "000+00:00"), GEMINI_APP_SESSION.id);
-  list.close();
+  ];
+}
+const appAnswered = (text: string) => appStep(15, "r" + Date.now(), Date.now(), field(20, field(1, text)));
+/** A change to NOTES.md as a step: done (3), or refused (7). */
+const appChanged = (change: { path: string; after: string; added: string }, done: boolean) =>
+  appStep(132, "e" + Date.now(), Date.now(), fileEditResult(change.path, 3, [[3, change.after], [1, change.added]]), done ? 3 : 7);
+
+// ---------- as the agy CLI's ACP server, run by the tool ----------
+
+function asAgy(): void {
+  const cwd = process.cwd();
+  const out = (message: unknown) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n");
+  const update = (sessionId: string, value: unknown) => out({ method: "session/update", params: { sessionId, update: value } });
+  const waiting = new Map<number, (allow: boolean) => void>();
+  let asking = 1000;
+  // As the real CLI does: a conversation is loaded with the CLI's own model, whatever it ran on before
+  let model = "demo-agy-default";
+  createInterface({ input: process.stdin }).on("line", async (raw) => {
+    let message: any;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const { id, method, params } = message;
+    if (id !== undefined && !method) {
+      // the answer to a request for permission: the choice to allow once, or anything else
+      waiting.get(id)?.(message.result?.outcome?.optionId === "allow");
+      waiting.delete(id);
+      return;
+    }
+    if (method === "initialize") return out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
+    if (method === "session/load") {
+      if (params?.sessionId !== AGY_SESSION.id || !existsSync(agyRecord())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
+      update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
+      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) } } });
+    }
+    if (method === "session/set_model") {
+      model = String(params?.modelId ?? model);
+      return out({ id, result: {} });
+    }
+    if (method !== "session/prompt") return out({ id, error: { code: -32601, message: "Method not found" } });
+    const session = String(params?.sessionId ?? "");
+    const blocks: any[] = Array.isArray(params?.prompt) ? params.prompt : [];
+    const prompt = String(blocks.find((block) => block?.type === "text")?.text ?? "");
+    const pictures = blocks.filter((block) => block?.type === "image");
+    const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(model !== MODEL.agy ? { model } : {}) };
+    const added = hooked(session, prompt, cwd, agyRecord(), "agy");
+    // what was typed is written at once, as the real CLI does; the rest of the turn as it ends
+    addSteps(agyRecord(), session, appAsked(prompt, added));
+    const steps: AppStep[] = [];
+    let edited: "done" | "refused" | null = null;
+    if (wantsEdit(prompt)) {
+      const change = edit(cwd, prompt);
+      const call = { toolCallId: "edit-" + Date.now(), title: "NOTES.md", kind: "edit", locations: [{ path: change.path }] };
+      update(session, { sessionUpdate: "tool_call", status: "pending", ...call });
+      const allow = await new Promise<boolean>((resolve) => {
+        const ask = asking++;
+        waiting.set(ask, resolve);
+        out({ id: ask, method: "session/request_permission", params: { sessionId: session, toolCall: { ...call, content: [{ type: "diff", path: change.path, oldText: change.after, newText: change.after + "\n" + change.added }] },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+      });
+      if (allow) apply(change);
+      steps.push(appChanged(change, allow));
+      edited = allow ? "done" : "refused";
+    }
+    const text = answer(prompt, added, edited, extra);
+    for (let at = 0; at < text.length; at += 14) {
+      update(session, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
+      await pause(12);
+    }
+    addSteps(agyRecord(), session, [...steps, appAnswered(text)], model);
+    out({ id, result: { stopReason: "end_turn" } });
+  });
 }
 
 // ---------- as Claude Code, run headless by the tool ----------
@@ -422,6 +489,7 @@ function find(name: string): { id: string; client: Client; cwd: string; title: s
   if (known) return { id: known.id, client: known.client, cwd: PROJECTS[known.project].root, title: known.title };
   if (name === "gemini") return { id: GEMINI_SESSION.id, client: "gemini", cwd: PROJECTS.web.root, title: GEMINI_SESSION.title };
   if (name === "gemini-app") return { id: GEMINI_APP_SESSION.id, client: "antigravity", cwd: PROJECTS.web.root, title: GEMINI_APP_SESSION.title };
+  if (name === "agy") return { id: AGY_SESSION.id, client: "agy", cwd: PROJECTS.web.root, title: AGY_SESSION.title };
   const db = threads();
   const row = db.prepare("select id, cwd, title from threads where id like ?").get(name + "%") as { id: string; cwd: string; title: string } | undefined;
   db.close();
@@ -440,12 +508,12 @@ function say(name: string, prompt: string): void {
   const who = name ? find(name) : null;
   if (!who || !prompt) {
     console.error("쓰는 법: npm run demo:say -- <세션> \"<할 말>\"\n세션 이름: " + Object.entries(SESSIONS).map(([short, one]) => short + " (" + one.title + ")").join(", ")
-      + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
+      + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱), agy (" + AGY_SESSION.title + ", agy CLI)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord }[who.client]();
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord, agy: agyRecord }[who.client]();
   const added = hooked(who.id, prompt, who.cwd, record, who.client);
-  const change = wantsEdit(prompt) && talks(who.client) ? edit(who.cwd, prompt) : null; // the Gemini sessions' stand-in only answers
+  const change = wantsEdit(prompt) && (who.client === "codex" || who.client === "claude") ? edit(who.cwd, prompt) : null; // the others' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it
   const text = answer(prompt, added, change ? "done" : null);
   if (who.client === "codex") {
@@ -453,7 +521,7 @@ function say(name: string, prompt: string): void {
     codexRecord(who.id, turn, [...codexAsked(turn, prompt, added), ...(change ? codexChanged(change) : []), ...codexAnswered(turn, text)]);
   } else if (who.client === "claude") claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
   else if (who.client === "gemini") geminiSaid(prompt, added, text);
-  else appSaid(prompt, added, text);
+  else addSteps(record, who.id, [...appAsked(prompt, added), appAnswered(text)], who.client === "agy" ? MODEL.agy : undefined);
   // the person has answered in that window: the session no longer waits for them there
   const live = join(CLAUDE, "sessions");
   for (const file of existsSync(live) ? readdirSync(live) : []) {
@@ -470,8 +538,10 @@ const [mode, ...rest] = process.argv.slice(2);
 if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
 else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
+else if (mode === "agy" && rest[0] === "acp") asAgy();
+else if (mode === "agy" && rest[0] === "models") console.log("Fetching available models...\n" + ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((id) => id + "\t" + id).join("\n"));
 else if (mode === "say") say(rest[0] ?? "", rest.slice(1).join(" "));
 else {
-  console.error("usage: agent.ts claude <flags> | codex app-server | say <session> <text>");
+  console.error("usage: agent.ts claude <flags> | codex app-server | agy acp | agy models | say <session> <text>");
   process.exit(1);
 }

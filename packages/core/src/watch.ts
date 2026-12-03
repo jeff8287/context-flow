@@ -10,7 +10,7 @@ import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import { join, sep } from "node:path";
 import { claudeHome } from "./claude.ts";
 import { codexHome } from "./codex.ts";
-import { antigravityHome } from "./antigravity.ts";
+import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome, geminiRecordName } from "./gemini.ts";
 import { HOME } from "./home.ts";
 
@@ -31,9 +31,11 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
     { where: "records", dir: join(claudeHome(), "projects"), keep: (name) => name.endsWith(".jsonl") },
     { where: "records", dir: join(geminiHome(), "tmp"), keep: (name) => geminiRecordName(name.split(sep).at(-1) ?? "") && name.split(sep).at(-2) === "chats" },
     { where: "records", dir: join(antigravityHome(), "conversations"), keep: (name) => name.endsWith(".db") || name.endsWith(".db-wal") },
+    { where: "records", dir: join(agyHome(), "conversations"), keep: (name) => name.endsWith(".db") || name.endsWith(".db-wal") },
     { where: "live", dir: join(claudeHome(), "sessions"), keep: (name) => name.endsWith(".json") },
-    // the Gemini app says there which conversation is at work, and which one was just begun
+    // the Gemini app and the agy CLI say there which conversation is at work, and which one was just begun
     { where: "live", dir: antigravityHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
+    { where: "live", dir: agyHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
     // of this tool's own folder only what says a piece moved: its log is written by the server itself
     { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "pending" || name.startsWith("pending" + sep) },
   ];

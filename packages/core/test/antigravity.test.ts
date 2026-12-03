@@ -144,3 +144,27 @@ test("what a PreInvocation hook put in a Gemini app conversation is read beside 
     [{ id: "a:1", sessionId: "a", turnId: null, kind: "answer", at: 0, text: "TOTAL" }, ...found.items]);
   assert.deepEqual(links.map((link) => [link.id, link.to.itemId, link.to.at]), [["transfer:cf654", "c1:u1", T0]]);
 });
+
+test("the agy CLI's conversations are read where their steps are, as a client of their own: the model each turn ran on is known, and a turn the list says is idle is not open", (t) => {
+  const { home, summary, steps, close } = fixture(t);
+  const root = join(home, "repo");
+  summary("cli", root);
+  summary("busy", root, "CASCADE_RUN_STATUS_RUNNING");
+  summary("app", root); // a row the CLI's list keeps of an app conversation, whose steps are not in this folder
+  close();
+  // the last call of a tool was refused: no answer comes after it
+  const refused = [said("u1", T0, "파일을 고쳐줘"), answer("r1", T0 + 1000, "", 1), edited("e1", T0 + 2000, 7, join(root, "a.txt"), 3, [[1, "x"]])];
+  steps("cli", refused);
+  steps("busy", refused);
+  const turns = new DatabaseSync(join(home, "conversations", "cli.db"));
+  turns.exec("create table executor_metadata (idx integer primary key, data blob)");
+  for (const [idx, model] of [[0, "gemini-4-hydrogen-medium"], [1, "gemini-4-hydrogen-low"]] as const) turns.prepare("insert into executor_metadata values (?, ?)").run(idx, field(10, field(1, field(28, model))));
+  turns.close();
+  const { transcripts, notes } = readAntigravitySessions(project(root), home, "agy");
+  assert.deepEqual(notes, []);
+  assert.deepEqual(transcripts.map((one) => [one.session.id, one.session.client, one.session.model, one.open, one.session.counts.changes]), [
+    ["cli", "agy", "gemini-4-hydrogen-low", false, 0], ["busy", "agy", null, true, 0],
+  ]);
+  assert.deepEqual([...antigravityFolders(home).keys()], [root]);
+});
+

@@ -1,10 +1,13 @@
 // The shapes every part agrees on. A reader of one client's records turns them into these; the screen and the
 // plugin see nothing else. Changing a field here is changing the stored form.
 
-/** antigravity: the Code Mode of the Gemini desktop app, shown as "Gemini 앱". */
-export type Client = "codex" | "claude" | "gemini" | "antigravity";
-/** The clients this tool starts and talks to. The sessions of the others are read here and carried on where they were begun. */
-export type TalkingClient = "codex" | "claude";
+/** antigravity: the Code Mode of the Gemini desktop app, shown as "Gemini 앱". agy: the CLI that comes with that app
+ *  (agy), which keeps its conversations apart from the app's: shown as "agy CLI". */
+export type Client = "codex" | "claude" | "gemini" | "antigravity" | "agy";
+/** The clients whose sessions this tool carries on. The sessions of the others are read here and carried on where they were begun. */
+export type TalkingClient = "codex" | "claude" | "agy";
+/** The clients this tool also begins sessions of, and forks a session of to say a request of it again. */
+export type StartingClient = "codex" | "claude";
 
 /** A project as the Codex sidebar has it: a name and the folders it covers. A Claude Code or Gemini CLI session belongs by its folder. */
 export interface Project {
