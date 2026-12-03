@@ -68,14 +68,18 @@ export function transferLinks(transfers: Transfer[], items: Item[], left: Map<st
     const mark = PIECE_MARK + transfer.id + '"';
     const got = (prompts.get(transfer.to.sessionId) ?? []).find((item) => item.text.includes(mark) || item.added?.includes(mark));
     if (!got) continue; // the message never reached the session's record: nothing to draw
+    const at = (byId.get(transfer.from.itemId) ?? left.get(transfer.from.itemId))?.at ?? transfer.at;
+    // a summary is of the talk up to the item, and no stretch of it: the line starts at the item as a whole
+    const summary = Boolean(transfer.from.summary);
     links.push({
       id: "transfer:" + transfer.id,
       grade: "recorded",
       kind: "transfer",
-      from: { ...transfer.from, at: (byId.get(transfer.from.itemId) ?? left.get(transfer.from.itemId))?.at ?? transfer.at },
+      from: summary ? { sessionId: transfer.from.sessionId, itemId: transfer.from.itemId, at } : { ...transfer.from, at },
       to: { sessionId: transfer.to.sessionId, at: got.at, itemId: got.id },
       chars: transfer.text.length,
       excerpt: transfer.text.slice(0, 600),
+      ...(summary ? { summary: true } : {}),
     });
   }
   return links;
@@ -91,15 +95,18 @@ export function farLinks(transfers: Transfer[], sessions: Session[], items: Item
     const from = here.has(transfer.from.sessionId);
     const to = here.has(transfer.to.sessionId);
     if (from === to) continue;
-    const told = { id: "far:" + transfer.id, chars: transfer.text.length, excerpt: transfer.text.slice(0, 600) };
+    const summary = Boolean(transfer.from.summary);
+    const told = { id: "far:" + transfer.id, chars: transfer.text.length, excerpt: transfer.text.slice(0, 600), ...(summary ? { summary } : {}) };
+    // a summary is of the talk up to its item, and no stretch of it
+    const range = summary ? {} : { start: transfer.from.start, end: transfer.from.end };
     if (to && transfer.from.where) {
       const mark = PIECE_MARK + transfer.id + '"';
       const got = items.find((item) => item.kind === "prompt" && item.sessionId === transfer.to.sessionId && (item.text.includes(mark) || item.added?.includes(mark)));
       if (!got) continue;
-      const { where, ...cut } = transfer.from;
-      out.push({ ...told, dir: "in", sessionId: got.sessionId, itemId: got.id, at: got.at, other: { ...where, ...cut } });
+      const { where, sessionId, itemId } = transfer.from;
+      out.push({ ...told, dir: "in", sessionId: got.sessionId, itemId: got.id, at: got.at, other: { ...where, sessionId, itemId, ...range } });
     } else if (from && transfer.to.where) {
-      out.push({ ...told, dir: "out", sessionId: transfer.from.sessionId, itemId: transfer.from.itemId, start: transfer.from.start, end: transfer.from.end, at: transfer.at, other: { ...transfer.to.where, sessionId: transfer.to.sessionId } });
+      out.push({ ...told, dir: "out", sessionId: transfer.from.sessionId, itemId: transfer.from.itemId, ...range, at: transfer.at, other: { ...transfer.to.where, sessionId: transfer.to.sessionId } });
     }
   }
   return out;

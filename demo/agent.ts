@@ -1,10 +1,13 @@
-// The demo's stand-in for the two clients. No model runs: the "agent" answers by saying back what it was given (the
+// The demo's stand-in for the clients. No model runs: the "agent" answers by saying back what it was given (the
 // request, and each piece that came with it), which is exactly what the demo is there to show. It speaks the same
 // protocols the tool uses with the real clients, calls the same hook, and writes records in the clients' own formats,
 // so the tool cannot tell it from a real client.
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
-//   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal)
+//   agent.ts agy acp              as the agy CLI's Agent Client Protocol server (JSON-RPC over stdio), started by the tool
+//   agent.ts agy models           as agy models: the models it offers, a line each
+//   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
+//                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -13,7 +16,9 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { filesIn, withoutPieces } from "../packages/core/src/links.ts";
-import { CLAUDE, CODEX, FLOW, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, iso, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import type { Client } from "../packages/core/src/model.ts";
+import { talks } from "../packages/core/src/util.ts";
+import { AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
 
 useDemoHomes();
 const NOTE = "(아래는 다른 세션에서 골라 온 맥락입니다.)";
@@ -33,15 +38,35 @@ const filesOf = (prompt: string) => filesIn(prompt).map((path) => basename(path)
 interface Extra { pictures: string[]; model?: string; kept?: number }
 const wantsEdit = (prompt: string) => /고쳐|수정|적어|edit/i.test(typedOf(prompt));
 
+/** What the stand-in says when it is asked apart for a summary: the session's first request and how many requests
+ *  the copy it was given held, and what it was given to act with, said back. */
+function summaryOf(first: string, asked: number, given: string[]): string {
+  return [
+    "1. 목표: " + short(typedOf(first), 60),
+    "2. 한 일과 정한 것: 요청 " + asked + "개를 주고받았습니다.",
+    "3. 관련 파일과 함수: (대역은 파일을 보지 않습니다)",
+    "4. 남은 일과 주의할 점: 받는 쪽에서 이어서 정합니다.",
+    "(" + given.join(" · ") + ")",
+  ].join("\n");
+}
+
+/** Whether a record of a Claude Code session is a request the person made (and not a tool's result). */
+const claudeAsks = (row: any) => row.type === "user" && !row.toolUseResult && (typeof row.message?.content === "string" || (Array.isArray(row.message?.content) && !row.message.content.some((block: any) => block?.type === "tool_result")));
+
 /** What the client's hook gives for this prompt: the pieces set to wait for the session, handed over the way the
- *  real clients are handed them. The plugin's own hook is run, as a client would run it. */
-function hooked(session: string, prompt: string, cwd: string, record: string): string {
+ *  real clients are handed them. The plugin's own hook is run, as each client runs it: Codex and Claude Code at
+ *  UserPromptSubmit, Gemini CLI at BeforeAgent, the Gemini app and the agy CLI before the first call of the model in a turn. */
+function hooked(session: string, prompt: string, cwd: string, record: string, client: Client): string {
+  const asked = client === "antigravity" || client === "agy"
+    ? { conversationId: session, hookEventName: "PreInvocation", invocationNum: 0, lastUserInput: prompt, cwd, transcriptPath: record }
+    : { session_id: session, hook_event_name: client === "gemini" ? "BeforeAgent" : "UserPromptSubmit", prompt, cwd, transcript_path: record };
   const run = spawnSync("sh", [join(ROOT, "plugin", "context-flow", "hooks", "along.sh")], {
-    input: JSON.stringify({ session_id: session, hook_event_name: "UserPromptSubmit", prompt, cwd, transcript_path: record }),
+    input: JSON.stringify(asked),
     env: { ...process.env, CONTEXT_FLOW_HOME: FLOW, CONTEXT_FLOW_NODE: process.execPath }, encoding: "utf8",
   });
   try {
-    return String(JSON.parse(run.stdout)?.hookSpecificOutput?.additionalContext ?? "");
+    const out = JSON.parse(run.stdout);
+    return String(out?.hookSpecificOutput?.additionalContext ?? out?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
   } catch {
     return ""; // nothing was waiting
   }
@@ -135,6 +160,101 @@ const codexAsked = (turn: string, prompt: string, added: string, pictures: { typ
 const codexChanged = (change: { path: string; after: string; added: string }) => [{ type: "FileChange", status: "completed", changes: { [change.path]: { type: "update", unified_diff: "@@ -1,1 +1,2 @@\n " + change.after + "\n+" + change.added } } }];
 const codexAnswered = (turn: string, text: string) => [{ type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text }] }, { type: "event_msg", payload: { type: "task_complete", turn_id: turn } }];
 
+/** As Gemini CLI writes a prompt and its answer. What the hook gave is a text part of its own after what was typed,
+ *  its < and > escaped; what was typed is kept again as displayContent. */
+function geminiSaid(prompt: string, added: string, text: string): void {
+  const doc = JSON.parse(readFileSync(geminiRecord(), "utf8"));
+  const now = Date.now();
+  const hook = added ? [{ text: "<hook_context>" + added.replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</hook_context>" }] : [];
+  doc.messages.push(
+    { id: "user-" + now, type: "user", timestamp: iso(now), content: [{ text: prompt }, ...hook], displayContent: [{ text: prompt }] },
+    { id: "gemini-" + now, type: "gemini", timestamp: iso(now), model: "gemini-2.5-flash-lite", content: [{ text }] });
+  writeFileSync(geminiRecord(), JSON.stringify({ ...doc, lastUpdated: iso(now) }));
+}
+
+/** As the Gemini app and the agy CLI write the beginning of a turn: what was typed, and the system message the hook put
+ *  in after it, each a step. */
+function appAsked(prompt: string, added: string): AppStep[] {
+  const now = Date.now();
+  return [
+    appStep(14, "u" + now, now, field(19, field(2, prompt))),
+    ...(added ? [appStep(101, "h" + now, now, field(114, field(1, "The following system message was injected by a PreInvocation hook:\n" + added)))] : []),
+  ];
+}
+const appAnswered = (text: string) => appStep(15, "r" + Date.now(), Date.now(), field(20, field(1, text)));
+/** A change to NOTES.md as a step: done (3), or refused (7). */
+const appChanged = (change: { path: string; after: string; added: string }, done: boolean) =>
+  appStep(132, "e" + Date.now(), Date.now(), fileEditResult(change.path, 3, [[3, change.after], [1, change.added]]), done ? 3 : 7);
+
+// ---------- as the agy CLI's ACP server, run by the tool ----------
+
+function asAgy(): void {
+  const cwd = process.cwd();
+  const out = (message: unknown) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n");
+  const update = (sessionId: string, value: unknown) => out({ method: "session/update", params: { sessionId, update: value } });
+  const waiting = new Map<number, (allow: boolean) => void>();
+  let asking = 1000;
+  // As the real CLI does: a conversation is loaded with the CLI's own model, whatever it ran on before
+  let model = "demo-agy-default";
+  createInterface({ input: process.stdin }).on("line", async (raw) => {
+    let message: any;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const { id, method, params } = message;
+    if (id !== undefined && !method) {
+      // the answer to a request for permission: the choice to allow once, or anything else
+      waiting.get(id)?.(message.result?.outcome?.optionId === "allow");
+      waiting.delete(id);
+      return;
+    }
+    if (method === "initialize") return out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
+    if (method === "session/load") {
+      if (params?.sessionId !== AGY_SESSION.id || !existsSync(agyRecord())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
+      update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
+      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) } } });
+    }
+    if (method === "session/set_model") {
+      model = String(params?.modelId ?? model);
+      return out({ id, result: {} });
+    }
+    if (method !== "session/prompt") return out({ id, error: { code: -32601, message: "Method not found" } });
+    const session = String(params?.sessionId ?? "");
+    const blocks: any[] = Array.isArray(params?.prompt) ? params.prompt : [];
+    const prompt = String(blocks.find((block) => block?.type === "text")?.text ?? "");
+    const pictures = blocks.filter((block) => block?.type === "image");
+    const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(model !== MODEL.agy ? { model } : {}) };
+    const added = hooked(session, prompt, cwd, agyRecord(), "agy");
+    // what was typed is written at once, as the real CLI does; the rest of the turn as it ends
+    addSteps(agyRecord(), session, appAsked(prompt, added));
+    const steps: AppStep[] = [];
+    let edited: "done" | "refused" | null = null;
+    if (wantsEdit(prompt)) {
+      const change = edit(cwd, prompt);
+      const call = { toolCallId: "edit-" + Date.now(), title: "NOTES.md", kind: "edit", locations: [{ path: change.path }] };
+      update(session, { sessionUpdate: "tool_call", status: "pending", ...call });
+      const allow = await new Promise<boolean>((resolve) => {
+        const ask = asking++;
+        waiting.set(ask, resolve);
+        out({ id: ask, method: "session/request_permission", params: { sessionId: session, toolCall: { ...call, content: [{ type: "diff", path: change.path, oldText: change.after, newText: change.after + "\n" + change.added }] },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+      });
+      if (allow) apply(change);
+      steps.push(appChanged(change, allow));
+      edited = allow ? "done" : "refused";
+    }
+    const text = answer(prompt, added, edited, extra);
+    for (let at = 0; at < text.length; at += 14) {
+      update(session, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
+      await pause(12);
+    }
+    addSteps(agyRecord(), session, [...steps, appAnswered(text)], model);
+    out({ id, result: { stopReason: "end_turn" } });
+  });
+}
+
 // ---------- as Claude Code, run headless by the tool ----------
 
 function asClaude(args: string[]): void {
@@ -170,6 +290,19 @@ function asClaude(args: string[]): void {
     const extra: Extra = { pictures: pictures.map((block) => String(block.source?.media_type) + " " + size(Buffer.from(String(block.source?.data ?? ""), "base64").length)), ...(model && model !== MODEL.claude ? { model } : {}) };
     const record = transcriptPath(cwd, session);
     if (!fresh && !existsSync(record)) return out({ type: "result", is_error: true, result: "No conversation found with session ID: " + session });
+    if (args.includes("--no-session-persistence")) {
+      // Asked apart for a summary: of a copy that is not saved, so nothing is written and no hook is run; what it
+      // was given to act with is said back
+      const rows = readFileSync(record, "utf8").split("\n").filter(Boolean).map((row) => JSON.parse(row)).filter(claudeAsks);
+      const first = rows[0]?.message?.content;
+      const settings = JSON.parse(flag("--settings") ?? "{}");
+      const given = ["기록 남기지 않음", "도구 " + (flag("--tools") === "" ? "없음" : flag("--tools") ?? "기본"), "모드 " + flag("--permission-mode"), "물음 " + flag("--permission-prompts"), args.includes("--strict-mcp-config") ? "MCP 없음" : "MCP 있음",
+        "플러그인 " + Object.values(settings.enabledPlugins ?? {}).filter((enabled) => enabled === false).length + "개 꺼짐", args.includes("--disable-slash-commands") ? "명령 없음" : "명령 있음", settings.disableAllHooks ? "훅 꺼짐" : "훅 켜짐"];
+      const text = summaryOf(typeof first === "string" ? first : String(first?.find?.((block: any) => block?.type === "text")?.text ?? ""), rows.length, given);
+      out({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
+      out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      return out({ type: "result", is_error: false });
+    }
     if (forked) {
       // As Claude Code does: the fork's record says which session it comes from, and begins with that session's
       // records up to the one named, each a copy under the fork's id.
@@ -180,21 +313,25 @@ function asClaude(args: string[]): void {
       if (upTo === -1) return out({ type: "result", is_error: true, result: "No message found with message.uuid of: " + forked.at });
       // Only what the talk stands on at that record is carried over: a talk that was taken back leaves the rest
       // behind. Each record names the one before it; one that names none follows the one written before it.
-      const asks = (row: any) => row.type === "user" && !row.toolUseResult && (typeof row.message?.content === "string" || (Array.isArray(row.message?.content) && !row.message.content.some((block: any) => block?.type === "tool_result")));
       const stands = new Set<number>();
       for (let at = upTo; at >= 0 && !stands.has(at);) {
         stands.add(at);
         const named = typeof rows[at].parentUuid === "string" ? rows.findIndex((row) => row.uuid === rows[at].parentUuid) : -1;
-        at = named !== -1 ? named : rows[at].parentUuid === null && asks(rows[at]) ? -1 : at - 1;
+        at = named !== -1 ? named : rows[at].parentUuid === null && claudeAsks(rows[at]) ? -1 : at - 1;
       }
       const copied = rows.filter((row, at) => stands.has(at) && typeof row.uuid === "string").map((row) => ({ ...row, sessionId: session }));
       // a fork of a fork names the whole way it came, the session it was forked from last
       const way = [...(rows.find((row) => row.type === "derived-from")?.sessions ?? []), { type: "claude_code_session", id: forked.from, via: "fork" }];
       mkdirSync(dirname(record), { recursive: true });
       writeFileSync(record, line({ type: "derived-from", v: 1, sessionId: session, sessions: way }) + copied.map(line).join(""));
-      extra.kept = copied.filter(asks).length;
+      extra.kept = copied.filter(claudeAsks).length;
     }
-    const added = hooked(session, prompt, cwd, record);
+    const title = flag("--name");
+    if (title) {
+      mkdirSync(dirname(record), { recursive: true });
+      appendFileSync(record, line({ type: "custom-title", sessionId: session, customTitle: title }));
+    }
+    const added = hooked(session, prompt, cwd, record, "claude");
     claudeRecord(session, cwd, claudeAsked(prompt, added, pictures));
     let edited: "done" | "refused" | null = null;
     if (wantsEdit(prompt)) {
@@ -268,9 +405,22 @@ function asCodex(): void {
   const out = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
   const waiting = new Map<number, (allow: boolean) => void>();
   let serial = 100;
-  let thread: { id: string; cwd: string; kept?: number } | null = null;
+  // apart: a fork that is not written down (ephemeral), asked for a summary; what it was given to act with
+  let thread: { id: string; cwd: string; kept?: number; apart?: { from: string; first: string; sandbox: string; approval: string; config: Record<string, any> } } | null = null;
   const turn = async (id: number, prompt: string, pictures: { type: string; path: string }[], model: string | undefined) => {
     if (!thread) return out({ id, error: { message: "no thread" } });
+    if (thread.apart) {
+      // nothing is written and no hook is run; what it was given to act with is said back
+      const { from, first, sandbox, approval, config } = thread.apart;
+      out({ id, result: { turn: { id: "turn-" + Date.now().toString(36) } } });
+      const off = (prefix: string) => Object.keys(config).filter((key) => key.startsWith(prefix) && key.endsWith(".enabled") && config[key] === false).length;
+      const given = ["기록 남기지 않음", "샌드박스 " + sandbox + "/" + (turnSandbox ?? "?"), "승인 " + approval + "/" + (turnApproval ?? "?"), config["features.hooks"] === false ? "훅 꺼짐" : "훅 켜짐",
+        config["features.apps"] === false ? "앱 꺼짐" : "앱 켜짐", "MCP 서버 " + off("mcp_servers.") + "개 꺼짐", "플러그인 " + Object.values(config.plugins ?? {}).filter((one: any) => one?.enabled === false).length + "개 꺼짐"];
+      const text = summaryOf(first, keptIn(from, Infinity), given);
+      out({ method: "item/started", params: { item: { type: "agentMessage" } } });
+      out({ method: "item/agentMessage/delta", params: { delta: text } });
+      return out({ method: "turn/completed", params: { turn: { status: "completed" } } });
+    }
     const extra: Extra = { pictures: pictures.map((one) => (KINDS[one.path.split(".").pop()?.toLowerCase() ?? ""] ?? "image") + " " + (existsSync(one.path) ? size(statSync(one.path).size) : "(읽을 수 없음)")), ...(model ? { model } : {}) };
     if (thread.kept !== undefined) extra.kept = thread.kept; // said once, in the fork's first answer
     delete thread.kept;
@@ -282,7 +432,7 @@ function asCodex(): void {
     if (model) db.prepare("update threads set model = ? where id = ?").run(model, thread.id);
     db.close();
     if (model) appendFileSync(recordOf(thread.id), line({ timestamp: iso(Date.now()), type: "turn_context", payload: { cwd: thread.cwd, model, approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } } }));
-    const added = hooked(thread.id, prompt, thread.cwd, recordOf(thread.id));
+    const added = hooked(thread.id, prompt, thread.cwd, recordOf(thread.id), "codex");
     // the record names a picture the way the real client's record does
     codexRecord(thread.id, turnId, codexAsked(turnId, prompt, added, pictures.map((one) => ({ type: "local_image", path: one.path }))));
     let edited: "done" | "refused" | null = null;
@@ -310,6 +460,8 @@ function asCodex(): void {
     codexRecord(thread.id, turnId, codexAnswered(turnId, text));
     out({ method: "turn/completed", params: { turn: { status: "completed" } } });
   };
+  let turnSandbox: string | undefined; // what the last turn was started with, for a thread asked apart
+  let turnApproval: string | undefined;
   createInterface({ input: process.stdin }).on("line", (raw) => {
     let message: any;
     try {
@@ -322,6 +474,8 @@ function asCodex(): void {
       waiting.get(message.id)!(message.result?.decision === "accept");
       waiting.delete(message.id);
     } else if (message.method === "initialize") out({ id: message.id, result: {} });
+    // what the person's settings give a thread to act with: one MCP server on and one off, and the tool's own plugin
+    else if (message.method === "config/read") out({ id: message.id, result: { config: { mcp_servers: { demo_notes: { enabled: true, command: "demo-notes" }, demo_off: { enabled: false, command: "demo-off" } }, plugins: { "context-flow@context-flow": { enabled: true } } } } });
     else if (message.method === "model/list") out({ id: message.id, result: { data: [{ model: MODEL.codex, displayName: "Demo Codex 1", hidden: false }, { model: "demo-codex-mini", displayName: "Demo Codex mini", hidden: false }, { model: "demo-codex-old", displayName: "Demo Codex (hidden)", hidden: true }], nextCursor: null } });
     else if (message.method === "thread/start") {
       const id = "0de0" + randomUUID().slice(4);
@@ -335,6 +489,15 @@ function asCodex(): void {
         .run(id, rolloutPath(id), cwd, String(params.model ?? MODEL.codex), now, now);
       db.close();
       thread = { id, cwd };
+      out({ id: message.id, result: { thread: { id } } });
+    } else if (message.method === "thread/fork" && params.ephemeral === true) {
+      // As the real server does with an ephemeral fork: a thread that lives in this process only, its record not written
+      const db = threads();
+      const row = db.prepare("select id, cwd, first_user_message from threads where id = ?").get(String(params.threadId ?? "")) as { id: string; cwd: string; first_user_message: string } | undefined;
+      db.close();
+      if (!row) return out({ id: message.id, error: { message: "no rollout found for thread id " + params.threadId } });
+      const id = "0de0" + randomUUID().slice(4);
+      thread = { id, cwd: String(params.cwd ?? row.cwd), apart: { from: row.id, first: row.first_user_message, sandbox: String(params.sandbox), approval: String(params.approvalPolicy), config: params.config ?? {} } };
       out({ id: message.id, result: { thread: { id } } });
     } else if (message.method === "thread/fork") {
       // As the real server does: the fork is a thread of its own whose record says which thread it comes from and how
@@ -361,6 +524,11 @@ function asCodex(): void {
       db.close();
       thread = { id, cwd, kept: keptIn(kept.file, kept.end) };
       out({ id: message.id, result: { thread: { id } } });
+    } else if (message.method === "thread/name/set") {
+      const db = threads();
+      db.prepare("update threads set name = ? where id = ?").run(String(params.name ?? ""), String(params.threadId ?? ""));
+      db.close();
+      out({ id: message.id, result: {} });
     } else if (message.method === "thread/resume") {
       const db = threads();
       const row = db.prepare("select id, cwd from threads where id = ?").get(String(params.threadId ?? "")) as { id: string; cwd: string } | undefined;
@@ -370,6 +538,8 @@ function asCodex(): void {
       out({ id: message.id, result: { thread: { id: row.id } } });
     } else if (message.method === "turn/start") {
       const input: any[] = Array.isArray(params.input) ? params.input : [];
+      turnSandbox = params.sandboxPolicy?.type;
+      turnApproval = params.approvalPolicy;
       void turn(message.id, String(input.find((one) => one?.type === "text")?.text ?? ""), input.filter((one) => one?.type === "localImage" && typeof one.path === "string"), typeof params.model === "string" ? params.model : undefined);
     }
     else if (message.method === "turn/interrupt") out({ method: "turn/completed", params: { turn: { status: "interrupted" } } });
@@ -379,9 +549,12 @@ function asCodex(): void {
 // ---------- as a person typing in the session's own window ----------
 
 /** A session of the demo by its short name, by its id, or by the beginning of its id. */
-function find(name: string): { id: string; client: "codex" | "claude"; cwd: string; title: string } | null {
+function find(name: string): { id: string; client: Client; cwd: string; title: string } | null {
   const known = SESSIONS[name];
   if (known) return { id: known.id, client: known.client, cwd: PROJECTS[known.project].root, title: known.title };
+  if (name === "gemini") return { id: GEMINI_SESSION.id, client: "gemini", cwd: PROJECTS.web.root, title: GEMINI_SESSION.title };
+  if (name === "gemini-app") return { id: GEMINI_APP_SESSION.id, client: "antigravity", cwd: PROJECTS.web.root, title: GEMINI_APP_SESSION.title };
+  if (name === "agy") return { id: AGY_SESSION.id, client: "agy", cwd: PROJECTS.web.root, title: AGY_SESSION.title };
   const db = threads();
   const row = db.prepare("select id, cwd, title from threads where id like ?").get(name + "%") as { id: string; cwd: string; title: string } | undefined;
   db.close();
@@ -399,18 +572,21 @@ function find(name: string): { id: string; client: "codex" | "claude"; cwd: stri
 function say(name: string, prompt: string): void {
   const who = name ? find(name) : null;
   if (!who || !prompt) {
-    console.error("쓰는 법: npm run demo:say -- <세션> \"<할 말>\"\n세션 이름: " + Object.entries(SESSIONS).map(([short, one]) => short + " (" + one.title + ")").join(", ") + "\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
+    console.error("쓰는 법: npm run demo:say -- <세션> \"<할 말>\"\n세션 이름: " + Object.entries(SESSIONS).map(([short, one]) => short + " (" + one.title + ")").join(", ")
+      + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱), agy (" + AGY_SESSION.title + ", agy CLI)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = who.client === "codex" ? recordOf(who.id) : transcriptPath(who.cwd, who.id);
-  const added = hooked(who.id, prompt, who.cwd, record);
-  const change = wantsEdit(prompt) ? edit(who.cwd, prompt) : null;
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord, agy: agyRecord }[who.client]();
+  const added = hooked(who.id, prompt, who.cwd, record, who.client);
+  const change = wantsEdit(prompt) && (who.client === "codex" || who.client === "claude") ? edit(who.cwd, prompt) : null; // the others' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it
   const text = answer(prompt, added, change ? "done" : null);
   if (who.client === "codex") {
     const turn = "turn-" + Date.now().toString(36);
     codexRecord(who.id, turn, [...codexAsked(turn, prompt, added), ...(change ? codexChanged(change) : []), ...codexAnswered(turn, text)]);
-  } else claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
+  } else if (who.client === "claude") claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
+  else if (who.client === "gemini") geminiSaid(prompt, added, text);
+  else addSteps(record, who.id, [...appAsked(prompt, added), appAnswered(text)], who.client === "agy" ? MODEL.agy : undefined);
   // the person has answered in that window: the session no longer waits for them there
   const live = join(CLAUDE, "sessions");
   for (const file of existsSync(live) ? readdirSync(live) : []) {
@@ -427,8 +603,10 @@ const [mode, ...rest] = process.argv.slice(2);
 if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
 else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
+else if (mode === "agy" && rest[0] === "acp") asAgy();
+else if (mode === "agy" && rest[0] === "models") console.log("Fetching available models...\n" + ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((id) => id + "\t" + id).join("\n"));
 else if (mode === "say") say(rest[0] ?? "", rest.slice(1).join(" "));
 else {
-  console.error("usage: agent.ts claude <flags> | codex app-server | say <session> <text>");
+  console.error("usage: agent.ts claude <flags> | codex app-server | agy acp | agy models | say <session> <text>");
   process.exit(1);
 }

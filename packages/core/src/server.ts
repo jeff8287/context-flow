@@ -1,16 +1,20 @@
 // The local API and the screen's files. Listens on 127.0.0.1 only. It reads the clients' records, and it can carry
 // on a session's talk, or begin a session, through the session's own client (talk.ts). What it writes itself is the pieces: the ones it
-// sent from one session to another, and the ones set to wait for a session's next prompt (store.ts).
+// sent from one session to another, and the ones set to wait for a session's next prompt; and the summaries a session's
+// agent wrote to be handed on as pieces (store.ts).
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
 import { basename, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { agyHome, antigravityHome } from "./antigravity.ts";
+import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
-import { claudeHome, stoodBefore } from "./claude.ts";
+import { claudeHome, stoodAfter, stoodBefore } from "./claude.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
-import { codexHome, forkPoint, ownRecords } from "./codex.ts";
+import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
+import { askCodexOfHooks } from "./hooks.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { freshPlan } from "./fresh.ts";
@@ -21,10 +25,10 @@ import { findIn, goneOf, talkOf } from "./read.ts";
 import { forgetKept, FROM_FOLDERS, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, keepFolder, type KeptFolder, queuePieces, readBasket, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { appendTransfers, dropPending, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
-import { canStart, listModels, startFork, startNew, startTurn, type Along, type Turn } from "./talk.ts";
-import { oneLine, within } from "./util.ts";
+import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
+import { oneLine, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -55,15 +59,17 @@ function alongOf(asked: Record<string, unknown>): { along: Along; note: string }
     note: filesNote(others.map((one) => one.path)),
   };
 }
+/** What each client is called on the screen. */
+const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" };
 const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) && asked.files.length > 0;
 
 /** The pieces asked for, cut from the records by where they are, so that what goes is what was said there. Null when
  *  one is not found. to: the receiving session (its id is "" when it is yet to be given one) and what it is.
  *  A piece may come from another project and says so: it is cut from that project's records, and both of its ends
- *  are written down in full with it, since neither project's records hold the other end. */
+ *  are written down in full with it, since neither project's records hold the other end.
+ *  A summary its session's agent wrote (summary: its id) is the one kept here, of the talk up to the item it names. */
 async function cut(read: (project: string) => Promise<Built | null>, home: Built, picked: Record<string, unknown>[], to: { sessionId: string; where: Place }, now: number): Promise<Cut[] | null> {
-  const said = { prompt: "요청", answer: "답변", change: "변경" } as const;
-  const client = { codex: "Codex", claude: "Claude Code" } as const;
+  const said = { prompt: "요청", answer: "답변", change: "변경", summary: "요약" } as const;
   const out: Cut[] = [];
   const others = new Map<string, Built | null>();
   for (const one of picked) {
@@ -80,15 +86,19 @@ async function cut(read: (project: string) => Promise<Built | null>, home: Built
     }
     const start = Number(one?.start);
     const end = Number(one?.end);
-    if (!made || !item || item.sessionId !== one?.sessionId || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > item.text.length || start >= end) return null;
+    const summary = one?.summary === undefined ? null : readSummary(String(one.summary));
+    if (one?.summary !== undefined && (!summary || summary.sessionId !== one?.sessionId || summary.itemId !== id)) return null;
+    if (!made || !item || item.sessionId !== one?.sessionId) return null;
+    if (!summary && (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > item.text.length || start >= end)) return null;
     const source = made.snapshot.sessions.find((other) => other.id === item.sessionId);
     const from = source ? placeOf(made, source) : null;
     const far = from && from.project !== to.where.project ? from : null; // the two ends are sessions of different projects
     const mark = "cf" + randomUUID().replace(/-/g, "").slice(0, 12);
-    const text = item.text.slice(start, end);
+    const text = summary ? summary.text : item.text.slice(start, end);
+    const piece = summary ? { sessionId: item.sessionId, itemId: item.id, start: 0, end: 0, summary: summary.id } : { sessionId: item.sessionId, itemId: item.id, start, end };
     out.push({
-      transfer: { id: mark, at: now, from: { sessionId: item.sessionId, itemId: item.id, start, end, ...(far ? { where: far } : {}) }, to: { sessionId: to.sessionId, ...(far ? { where: to.where } : {}) }, text },
-      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? client[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[item.kind], text },
+      transfer: { id: mark, at: now, from: { ...piece, ...(far ? { where: far } : {}) }, to: { sessionId: to.sessionId, ...(far ? { where: to.where } : {}) }, text },
+      block: { id: mark, from: "‘" + (source?.title ?? "") + "’ (" + (source ? CLIENT_NAME[source.client] : "") + (far ? ", 프로젝트 " + far.projectName : "") + ")", kind: said[summary ? "summary" : item.kind], text },
     });
   }
   return out;
@@ -109,6 +119,7 @@ export interface Served { ready: Promise<number>; close(): Promise<void> }
 export function serve(port: number, webDir: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
+  const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let bound = port;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
@@ -117,7 +128,8 @@ export function serve(port: number, webDir: string): Served {
   const knownOf = (made: Built): Set<string> => {
     let known = paths.get(made);
     if (!known) {
-      known = new Set(made.snapshot.sessions.map((session) => session.recordPath).filter((path): path is string => Boolean(path)));
+      // (a record kept in SQLite grows in its write-ahead log, until the log is put back into it)
+      known = new Set(made.snapshot.sessions.flatMap((session) => (session.recordPath ? [session.recordPath, session.recordPath + "-wal"] : [])));
       paths.set(made, known);
     }
     return known;
@@ -136,6 +148,8 @@ export function serve(port: number, webDir: string): Served {
       if (screen.interest.matters(change, made ? knownOf(made) : null)) nudge(screen);
     }
   };
+  // what Codex says of this tool's hook comes a moment after a map is read: the screens read it again when it differs
+  askCodexOfHooks(() => { for (const screen of screens) nudge(screen); });
   const watcher = watchRecords(heard);
   // A record that its client keeps open and adds to is not told of by the watch (watch.ts says why): the records the
   // screens know are looked at once a second for whether they have grown. Nobody listening, nothing is looked at.
@@ -215,6 +229,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!session) return send(404, { error: "그런 세션이 없습니다" });
+          if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 이어 쓸 수 없습니다. " + CLIENT_NAME[session.client] + "에서 이어 써 주세요" });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
           if ([...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
@@ -256,7 +271,7 @@ export function serve(port: number, webDir: string): Served {
           // project: the project it is of, for the screen to put on the map when it is not there.
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          const client: Client | null = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
+          const client = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
           if (!client) return send(400, { error: "어느 클라이언트로 시작할지 정해 주세요" });
           if (!text) return send(400, { error: "새 세션에 처음 할 말을 적어 주세요" });
           const blocked = client === "claude" ? await claudeBlock() : undefined;
@@ -362,36 +377,47 @@ export function serve(port: number, webDir: string): Served {
           return send(200, { projects: projects.map(shown), from });
         }
         if (url.pathname === "/api/fork") {
-          // Say one of a session's requests again, in other words or the same. What was said stays said: the session
-          // is forked as it stood before that request (by its own client), and the fork is given the new request. On
-          // the map it is a session of its own, with the line of a fork from the session it came out of.
+          // A new request goes to a fork made before a request being edited, or after a selected answer.
+          const after = typeof asked.after === "string";
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
+          const title = after && typeof asked.title === "string" ? asked.title.trim().replace(/\s+/g, " ").slice(0, 80) : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          if (!text) return send(400, { error: "고쳐 보낼 말을 적어 주세요" });
+          if (!text) return send(400, { error: after ? "새 세션의 첫 말을 적어 주세요" : "고쳐 보낼 말을 적어 주세요" });
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (session.origin === "subagent" || session.origin === "side") return send(400, { error: "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
-          const prompt = made.bodies.get(String(asked.item ?? ""));
-          if (!prompt || prompt.sessionId !== session.id || prompt.kind !== "prompt") return send(404, { error: "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
+          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
+          if (session.origin === "subagent" || session.origin === "side") return send(400, { error: after ? "다른 세션에 딸린 대화는 포크할 수 없습니다" : "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
+          if (after && (session.activity === "running" || [...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done))) {
+            return send(409, { error: "작업 중인 세션입니다. 끝난 뒤에 포크하세요" });
+          }
+          const item = made.bodies.get(String(after ? asked.after : asked.item ?? ""));
+          if (!item || item.sessionId !== session.id || (after ? item.kind !== "answer" || !item.final : item.kind !== "prompt")) {
+            return send(404, { error: after ? "현재 대화에서 턴을 끝낸 답을 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" : "고칠 요청을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 해 주세요" });
+          }
           if (!existsSync(session.cwd)) return send(400, { error: "세션이 일하던 폴더가 없습니다: " + session.cwd });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
+          const nth = (one: { id: string }) => Number(one.id.slice(one.id.lastIndexOf(":") + 1));
+          const own = after || session.client === "codex"
+            ? [...made.bodies.values()].filter((one) => one.sessionId === session.id).sort((one, other) => nth(one) - nth(other))
+            : [];
+          const next = after ? own.slice(own.indexOf(item) + 1).find((one) => one.kind === "prompt" && one.turnId !== item.turnId) : undefined;
           // Where the session is to be forked: each client names the place in its own way.
           let point: { from: string; at: string } | null | undefined;
           if (session.client === "claude") {
-            const stood = session.recordPath && prompt.turnId ? await stoodBefore(session.recordPath, prompt.turnId) : { not: "found" as const };
-            if ("not" in stood && stood.not === "summed") return send(400, { error: "Claude Code가 이 요청 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 대화를 갈라 낼 수 없습니다" });
-            if ("not" in stood && stood.not === "back") return send(400, { error: "되감아서 지금 대화에 없는 요청입니다. 여기서는 대화를 갈라 낼 수 없습니다" });
+            const stood = session.recordPath && item.turnId
+              ? after ? await stoodAfter(session.recordPath, item.turnId, next?.turnId ?? undefined) : await stoodBefore(session.recordPath, item.turnId)
+              : { not: "found" as const };
+            if ("not" in stood && stood.not === "summed") return send(400, { error: after ? "Claude Code가 이 답 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 포크할 수 없습니다" : "Claude Code가 이 요청 뒤에 대화를 요약했습니다. 요약한 자리보다 앞에서는 대화를 갈라 낼 수 없습니다" });
+            if ("not" in stood && stood.not === "back") return send(400, { error: after ? "되감아서 지금 대화에 없는 답입니다. 여기서는 포크할 수 없습니다" : "되감아서 지금 대화에 없는 요청입니다. 여기서는 대화를 갈라 낼 수 없습니다" });
             point = "not" in stood ? undefined : stood.at === null ? null : { from: session.id, at: stood.at };
           } else {
-            const nth = (item: { id: string }) => Number(item.id.slice(item.id.lastIndexOf(":") + 1));
-            const own = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => nth(one) - nth(other));
-            point = forkPoint(session, own, prompt);
+            point = after ? forkAfter(session, own, item, next) : forkPoint(session, own, item);
           }
-          if (point === undefined) return send(400, { error: "이 요청 앞에서 대화를 갈라 낼 곳을 기록에서 찾지 못했습니다" });
+          if (point === undefined) return send(400, { error: after ? "이 답 뒤에서 포크할 자리를 기록에서 찾지 못했습니다" : "이 요청 앞에서 대화를 갈라 낼 곳을 기록에서 찾지 못했습니다" });
           const now = Date.now();
-          const pieces = await cut(read, made, picked, { sessionId: "", where: placeOf(made, { projectId: session.projectId, title: oneLine(text, 80), client: session.client }) }, now);
+          const pieces = await cut(read, made, picked, { sessionId: "", where: placeOf(made, { projectId: session.projectId, title: title || oneLine(text, 80), client: session.client }) }, now);
           if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           let more: ReturnType<typeof alongOf>;
           try {
@@ -399,7 +425,7 @@ export function serve(port: number, webDir: string): Served {
           } catch (error) {
             return send(400, { error: String(error instanceof Error ? error.message : error) });
           }
-          const { turn, ready } = startFork(session, point, withBlocks(text + more.note, pieces.map((piece) => pieceBlock(piece.block))), more.along);
+          const { turn, ready } = startFork(session, point, withBlocks(text + more.note, pieces.map((piece) => pieceBlock(piece.block))), { ...more.along, ...(title ? { title } : {}) });
           turns.set(turn.id, turn);
           follow(turn);
           let kept = false;
@@ -410,7 +436,7 @@ export function serve(port: number, webDir: string): Served {
             appendTransfers(pieces.map((piece) => ({ ...piece.transfer, to: { ...piece.transfer.to, sessionId: turn.sessionId } })));
           });
           try {
-            const fork = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error("갈라 낸 세션이 시작되지 않았습니다")), 20_000))]);
+            const fork = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error(after ? "포크한 세션이 시작되지 않았습니다" : "갈라 낸 세션이 시작되지 않았습니다")), 20_000))]);
             // from: the session the fork's record will name as the one it came out of; null when nothing was kept
             return send(200, { turn: turn.id, session: fork, from: point?.from ?? null });
           } catch (error) {
@@ -433,6 +459,31 @@ export function serve(port: number, webDir: string): Served {
           return send(200, { queued: rows.map((row) => row.id), hook: made!.snapshot.hooks[session.client] });
         }
         if (url.pathname === "/api/queue/cancel") return send(200, { ok: dropPending(String(asked.session ?? ""), String(asked.id ?? "")) });
+        if (url.pathname === "/api/summary") {
+          // Have a session's agent write a summary of its talk so far, to be kept in the basket and handed on like a
+          // piece. Only a Codex or Claude Code session is asked, apart from itself (talk.ts summarize). The summary is
+          // of the talk up to its last item as the records are read now.
+          const made = await read(String(asked.project ?? ""));
+          const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
+          if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
+          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
+          const blocked = session.client === "claude" ? await claudeBlock() : undefined;
+          if (blocked) return send(blocked.status, { error: blocked.error });
+          const last = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => one.at - other.at).at(-1);
+          if (!last) return send(400, { error: "요약할 대화가 없습니다" });
+          if (summarizing.has(session.id)) return send(409, { error: "이 세션은 요약하는 중입니다" });
+          summarizing.add(session.id);
+          try {
+            const text = await summarize(session);
+            const summary = { id: "sm" + randomUUID().replace(/-/g, "").slice(0, 12), sessionId: session.id, itemId: last.id, at: Date.now(), model: session.model, text };
+            keepSummary(summary);
+            return send(200, { summary: { ...summary, kind: last.kind } });
+          } catch (error) {
+            return send(502, { error: String(error instanceof Error ? error.message : error) });
+          } finally {
+            summarizing.delete(session.id);
+          }
+        }
         if (url.pathname === "/api/basket") {
           // The pieces kept on the screen, kept here: one basket whatever project or browser the screen is opened in.
           const pieces = (Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : []).filter((one) => one && typeof one.id === "string" && typeof one.sessionId === "string" && typeof one.itemId === "string"
@@ -464,8 +515,8 @@ export function serve(port: number, webDir: string): Served {
       }
       if (url.pathname === "/api/models") {
         // What a client offers to answer with, for the box in which the model of a session's next message is chosen.
-        const client = url.searchParams.get("client");
-        return send(200, { models: client === "codex" || client === "claude" ? await listModels(client) : [] });
+        const client = url.searchParams.get("client") ?? "";
+        return send(200, { models: Object.hasOwn(CLIENT_NAME, client) ? await listModels(client as Client) : [] });
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.
@@ -473,7 +524,7 @@ export function serve(port: number, webDir: string): Served {
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
-        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome())];
+        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
         return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
@@ -537,7 +588,7 @@ export function serve(port: number, webDir: string): Served {
               response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(basename(kept)), "cache-control": "no-store", "x-content-type-options": "nosniff" });
               return response.end(readFileSync(kept));
             }
-          } else if (session.recordPath && item.turnId) {
+          } else if (talks(session.client) && session.recordPath && item.turnId) {
             // several requests can be of one Codex turn: the turn's pictures are theirs in the order they were said
             const nth = (one: { id: string }) => Number(one.id.slice(one.id.lastIndexOf(":") + 1));
             let before = 0;

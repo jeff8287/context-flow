@@ -10,7 +10,7 @@ import * as d3 from "d3";
 import type { ItemHead, Link, Session } from "../../core/src/model.ts";
 import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
-import { act, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
+import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
 
 const PITCH = 32;
 /** Marks or stretches of work nearer than this on the screen are drawn as one. */
@@ -276,7 +276,12 @@ export function drawLanes() {
     const lane = rows.append("g").attr("class", "lane " + session.activity).attr("data-id", session.id).style("--c", color)
       .on("pointerenter", () => act.hover(session.id)).on("pointerleave", () => act.hover(null));
     lane.append("rect").attr("class", "lane-hit").attr("x", 4).attr("y", y - PITCH / 2 + 1).attr("width", width - 8).attr("height", PITCH - 2).attr("rx", 7);
-    lane.append("rect").attr("class", "lane-sw").attr("x", 12).attr("y", y - 5.5).attr("width", 11).attr("height", 11).attr("rx", session.client === "codex" ? 5.5 : 3);
+    const mark = lane.append("g").attr("class", "lane-sw " + session.client);
+    if (session.client === "gemini") mark.append("path").attr("d", `M17.5 ${y - 6} L23.5 ${y} L17.5 ${y + 6} L11.5 ${y} Z`);
+    else if (session.client === "antigravity") mark.append("path").attr("d", `M17.5 ${y - 6} L23.5 ${y + 5} L11.5 ${y + 5} Z`);
+    else if (session.client === "agy") mark.append("path").attr("d", `M11.5 ${y - 5} L23.5 ${y - 5} L17.5 ${y + 6} Z`);
+    else mark.append("rect").attr("x", 12).attr("y", y - 5.5).attr("width", 11).attr("height", 11).attr("rx", session.client === "codex" ? 5.5 : 3);
+    mark.append("title").text(CLIENT[session.client]);
     lane.append("text").attr("class", "lane-title").attr("x", 31).attr("y", y + 4).text(fit(session.title, 12.5, left - 42)).on("click", () => act.openChat(session.id)).append("title").text(session.title);
     if (!mine.length) continue;
     const marked = plot.append("g").attr("class", "lane " + session.activity).attr("data-id", session.id).style("--c", color)
