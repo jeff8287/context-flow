@@ -1,0 +1,11 @@
+{
+  "context-flow": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/along.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}

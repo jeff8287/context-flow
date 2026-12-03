@@ -14,7 +14,7 @@ import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
-import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
+import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
 type Said = Item & { more?: number };
 const TICK = String.fromCharCode(96);
@@ -798,9 +798,10 @@ function dropPicked() {
   picked = [];
 }
 
-/** Take files to go with the next message: chosen, pasted, or dropped on the pane. */
+/** Take files to go with the next message: chosen, pasted, or dropped on the pane. A session spoken to only where it
+ *  was opened has no box to write in, and takes none: files do not go with what waits. */
 function takeFiles(files: Iterable<File>) {
-  if (!pane().querySelector(".composer") || pane().classList.contains("no-send")) return;
+  if (!pane().querySelector(".composer textarea") || pane().classList.contains("no-send")) return;
   let said = "";
   for (const file of files) {
     if (picked.length >= MOST) { said = "한 번에 " + MOST + "개까지 붙일 수 있습니다"; break; }
@@ -942,7 +943,7 @@ function attachParts(box: HTMLTextAreaElement): { clip: HTMLButtonElement; files
 /** Files of the system dropped on the pane go with the next message. (Pieces are carried another way: drag.ts.) */
 function watchDrops() {
   const box = pane();
-  const files = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files")) && Boolean(box.querySelector(".composer")) && !box.classList.contains("no-send");
+  const files = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files")) && Boolean(box.querySelector(".composer textarea")) && !box.classList.contains("no-send");
   box.addEventListener("dragover", (event) => {
     if (!files(event)) return;
     event.preventDefault();
@@ -1005,12 +1006,15 @@ function askModels(client: Client, done: () => void) {
 
 function tune() {
   if (state.fresh) return tuneNew();
-  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  const go = pane().querySelector<HTMLButtonElement>(".composer .go");
   const session = state.open ? state.sessions.get(state.open) : undefined;
-  if (!box || !go || !session) return;
+  if (!session) return;
   // A request said again goes to a fork, so it can be sent whatever the session itself is at.
   const again = redo?.session === session.id;
+  const later = pane().querySelector<HTMLButtonElement>(".composer .later");
+  if (later) later.hidden = !state.attached.size || again; // setting pieces to wait starts no turn: it can be done whatever the session is at
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  const go = pane().querySelector<HTMLButtonElement>(".composer .go");
+  if (!box || !go) return; // a session spoken to only where it was opened has no box: what is attached can only wait for it
   const held = forking === session.id;
   const busy = !again && live?.session === session.id;
   const elsewhere = !again && !busy && session.activity === "running";
@@ -1024,8 +1028,6 @@ function tune() {
   if (!elsewhere && !busy && !again && picked.length && !box.value.trim()) box.placeholder = "붙인 것과 함께 보낼 말을 적어 주세요";
   const clip = pane().querySelector<HTMLButtonElement>(".composer .clip");
   if (clip) clip.disabled = elsewhere || busy || held;
-  const later = pane().querySelector<HTMLButtonElement>(".composer .later");
-  if (later) later.hidden = !state.attached.size || again; // setting pieces to wait starts no turn: it can be done whatever the session is at
 }
 
 // ---------- saying a request again ----------
@@ -1257,8 +1259,8 @@ function drawWaitbar(session: Session) {
   bar.className = "waitbar" + (trouble ? " warn" : "");
   bar.textContent = "";
   const hook = state.snap!.hooks[session.client];
-  bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? "플러그인을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
-  bar.title = trouble || "Codex 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다";
+  bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? HOOK_KIND[session.client] + "을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
+  bar.title = trouble || (talks(session.client) ? "Codex 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다" : saidIn(session) + "에서 이 세션에 말을 치면 함께 갑니다");
   bar.onclick = () => { state.tab = "context"; void drawChat(session.id); };
 }
 
@@ -1529,6 +1531,26 @@ function composer(form: HTMLFormElement, id: string) {
     event.preventDefault();
     void submit(id);
   };
+}
+
+/** Where a session that is not carried on here is spoken to. */
+const saidIn = (session: Session) => (session.client === "gemini" ? "Gemini CLI 터미널" : CLIENT[session.client]);
+
+/** The box of a session spoken to only where it was opened (Gemini CLI, the Gemini app): nothing is sent from here, but
+ *  the attached pieces can be set to wait there for its next prompt. */
+function waitsBox(form: HTMLFormElement, session: Session) {
+  const waitbar = h("button", "waitbar");
+  waitbar.type = "button";
+  waitbar.hidden = true;
+  const later = h("button", "later", "다음 말에 싣기");
+  later.type = "button";
+  later.hidden = true;
+  later.title = "붙인 조각을 걸어 둡니다. " + saidIn(session) + "에서 이 세션에 다음 말을 칠 때 함께 갑니다";
+  later.onclick = () => void setToWait(session.id);
+  const row = h("div", "composer-row");
+  row.append(h("p", "waits-note", "대화는 " + saidIn(session) + "에서 이어서 쓸 수 있습니다. 조각은 걸어 두면 거기서 칠 다음 말과 함께 갑니다."), later);
+  form.append(waitbar, h("div", "basket"), row);
+  form.onsubmit = (event) => event.preventDefault();
 }
 
 /** A turn this tool started in the session may still be under way (the page was reloaded, or the talk was closed): join it. */
@@ -2393,7 +2415,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropRedo();
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
     if (!talks(session.client)) {
-      if (!state.bundle) box.append(h("p", "record-only", "대화는 " + (session.client === "gemini" ? "Gemini CLI 터미널" : CLIENT[session.client]) + "에서 이어서 쓸 수 있습니다."));
+      const form = h("form", "composer waits");
+      waitsBox(form, session);
+      box.append(form);
     } else {
       const form = h("form", "composer");
       composer(form, id);

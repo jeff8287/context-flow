@@ -8,7 +8,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { geminiHome } from "./gemini.ts";
-import { withoutPieces } from "./links.ts";
+import { PIECE_MARK, withoutPieces } from "./links.ts";
 import type { Item, Project, Session } from "./model.ts";
 import { ms, oneLine, within } from "./util.ts";
 
@@ -74,8 +74,9 @@ const whole = (value: number | Uint8Array | undefined) => (typeof value === "num
 // ---------- what the steps are ----------
 
 /** CortexStepType and CortexStepStatus values seen in the records. A user input says what was typed in 19.2; a planner
- *  response says its words in 20.1 and the tool calls it makes in 20.7; a tool call's result is in 140.2.6. */
-const STEP = { userInput: 14, plannerResponse: 15, toolCall: 132 } as const;
+ *  response says its words in 20.1 and the tool calls it makes in 20.7; a system message a hook put in the conversation
+ *  (PreInvocation, right after the user input it went with) says it in 114.1; a tool call's result is in 140.2.6. */
+const STEP = { userInput: 14, plannerResponse: 15, systemMessage: 101, toolCall: 132 } as const;
 const STATUS = { done: 3 } as const;
 /** FileEdit: kind 1 made the file, 3 changed it; each line of its diff says 1 inserted, 2 deleted, 3 unchanged. */
 const FILE_EDIT = "type.googleapis.com/exa.cortex.core.tools.FileEdit";
@@ -161,6 +162,10 @@ function readConversation(home: string, summary: Summary, cwd: string): { transc
           const calls = every(payload, [20], 7).length;
           if (said) push("answer", said, calls ? {} : { final: true });
           if (!calls) open = false;
+        } else if (row.step_type === STEP.systemMessage) {
+          const said = text(pick(payload, 114, 1));
+          const prompt = items.findLast((item) => item.kind === "prompt");
+          if (prompt?.turnId === turnId && said.includes(PIECE_MARK)) prompt.added = prompt.added ? prompt.added + "\n\n" + said : said;
         } else if (row.step_type === STEP.toolCall && row.status === STATUS.done) {
           const change = fileEdit(payload);
           if (change) push("change", change.text, change);

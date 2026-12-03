@@ -4,7 +4,7 @@
 // fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -14,31 +14,11 @@ import type { Item, Place, Transfer } from "../packages/core/src/model.ts";
 import { forgetPastes } from "../packages/core/src/paste.ts";
 import { buildSnapshot, readCodexProjects } from "../packages/core/src/snapshot.ts";
 import { scratch } from "../packages/core/src/util.ts";
-import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, SESSIONS, THREADS, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
+import { ANTIGRAVITY, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, HOME, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, appRecord, appStep, bytes, field, geminiRecord, iso, laterFile, line, rolloutPath, transcriptPath, useDemoHomes } from "./world.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-
-// ---------- the Gemini app's steps, as protocol buffers ----------
-
-const bytes = (...parts: Uint8Array[]) => Buffer.concat(parts);
-function varint(value: number): Buffer {
-  const out: number[] = [];
-  for (; value >= 128; value = Math.floor(value / 128)) out.push((value % 128) + 128);
-  out.push(value);
-  return Buffer.from(out);
-}
-function field(number: number, value: number | string | Uint8Array): Buffer {
-  if (typeof value === "number") return bytes(varint(number * 8), varint(value));
-  const body = typeof value === "string" ? Buffer.from(value) : value;
-  return bytes(varint(number * 8 + 2), varint(body.length), body);
-}
-/** A step of type 14 (what was typed), 15 (what the agent said) or 132 (a tool call), done, with its id and time. */
-function appStep(type: number, id: string, at: number, body: Uint8Array): { type: number; payload: Buffer } {
-  const when = field(1, bytes(field(1, Math.floor(at / 1000)), field(2, (at % 1000) * 1e6)));
-  return { type, payload: bytes(field(1, type), field(4, 3), field(5, bytes(when, field(35, id))), body) };
-}
 
 // ---------- what the sessions said ----------
 
@@ -164,11 +144,16 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   mkdirSync(FLOW, { recursive: true });
   // the sidebar's projects, as the Codex desktop app keeps them
   writeFileSync(join(CODEX, ".codex-global-state.json"), JSON.stringify({ "local-projects": Object.fromEntries([api, web].map((one) => [one.id, { name: one.name, rootPaths: [one.root] }])), "thread-project-assignments": {} }));
-  // both clients have the plugin whose hook carries waiting pieces, and Codex has approved it
+  // every client has the plugin (Gemini CLI: the extension) whose hook carries waiting pieces, and Codex has approved it
   mkdirSync(join(CODEX, "plugins", "cache", "demo", "context-flow"), { recursive: true });
   writeFileSync(join(CODEX, "config.toml"), '[hooks.state."context-flow@demo:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted = true\n');
   mkdirSync(join(CLAUDE, "plugins"), { recursive: true });
   writeFileSync(join(CLAUDE, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "context-flow@demo": [{ scope: "user" }] } }));
+  mkdirSync(join(GEMINI, "extensions", "context-flow"), { recursive: true });
+  writeFileSync(join(GEMINI, "extensions", "context-flow", ".gemini-extension-install.json"), JSON.stringify({ source: join(ROOT, "plugin"), type: "link" }));
+  // the Gemini app keeps its plugins beside its records, as `agy plugin install` puts them in ~/.gemini/config
+  mkdirSync(join(dirname(ANTIGRAVITY), "config", "plugins", "context-flow"), { recursive: true });
+  copyFileSync(join(ROOT, "plugin", "context-flow", "hooks.json"), join(dirname(ANTIGRAVITY), "config", "plugins", "context-flow", "hooks.json"));
   const db = new DatabaseSync(join(CODEX, "state_5.sqlite"));
   db.exec(THREADS);
   const S = SESSIONS;
@@ -250,13 +235,13 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   db.close();
 
   // A native Gemini CLI record in the project slugs used by Gemini CLI 0.32.1.
-  const geminiDir = join(GEMINI, "tmp", web.name);
+  const geminiDir = dirname(dirname(geminiRecord()));
   const geminiAt = now - 4 * DAY; // older than the other sessions of seat-web, so the map opens as before
   const geminiFile = join(web.root, "src", "seat-help.md");
   mkdirSync(join(geminiDir, "chats"), { recursive: true });
   writeFileSync(join(geminiDir, ".project_root"), web.root);
   writeFileSync(join(GEMINI, "projects.json"), JSON.stringify({ projects: { [web.root]: web.name } }));
-  writeFileSync(join(geminiDir, "chats", "session-demo.json"), JSON.stringify({
+  writeFileSync(geminiRecord(), JSON.stringify({
     sessionId: GEMINI_SESSION.id, projectHash: createHash("sha256").update(web.root).digest("hex"), kind: "main", summary: GEMINI_SESSION.title,
     startTime: iso(geminiAt), lastUpdated: iso(geminiAt + 2 * MINUTE),
     messages: [
@@ -283,7 +268,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const diff = field(3, field(3, bytes(...lines.map((text) => field(3, bytes(field(1, text), field(2, 1)))))));
   const made = bytes(field(1, 1), field(2, legend), diff);
   const fileEdit = field(140, field(2, field(6, bytes(field(1, "type.googleapis.com/exa.cortex.core.tools.FileEdit"), field(2, made)))));
-  const app = new DatabaseSync(join(ANTIGRAVITY, "conversations", GEMINI_APP_SESSION.id + ".db"));
+  const app = new DatabaseSync(appRecord());
   app.exec("create table steps (idx integer primary key, step_type integer, status integer, step_payload blob)");
   const insert = app.prepare("insert into steps values (?, ?, 3, ?)");
   [
