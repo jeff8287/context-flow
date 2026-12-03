@@ -14,6 +14,7 @@ import { HOME } from "./home.ts";
 import { claudeHome, stoodBefore } from "./claude.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkPoint, ownRecords } from "./codex.ts";
+import { askCodexOfHooks } from "./hooks.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { freshPlan } from "./fresh.ts";
@@ -146,6 +147,8 @@ export function serve(port: number, webDir: string): Served {
       if (screen.interest.matters(change, made ? knownOf(made) : null)) nudge(screen);
     }
   };
+  // what Codex says of this tool's hook comes a moment after a map is read: the screens read it again when it differs
+  askCodexOfHooks(() => { for (const screen of screens) nudge(screen); });
   const watcher = watchRecords(heard);
   // A record that its client keeps open and adds to is not told of by the watch (watch.ts says why): the records the
   // screens know are looked at once a second for whether they have grown. Nobody listening, nothing is looked at.

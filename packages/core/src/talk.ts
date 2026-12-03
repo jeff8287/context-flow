@@ -660,33 +660,23 @@ export interface ModelChoice { id: string; name: string }
 let codexModels: { at: number; list: ModelChoice[] } | null = null;
 let agyModels: { at: number; list: ModelChoice[] } | null = null;
 
-/** The models a client offers, as far as it will say. Codex is asked (its app server lists them); Claude Code takes
- *  the short names of its newest models; the agy CLI is asked (agy models). What the sessions themselves were seen to
- *  run on is added by the screen. Never fails: a client that does not answer offers nothing. wait: how long the asker
- *  is kept waiting. Codex and the agy CLI are let answer for longer than that (they are slow the first time they are
- *  started), and what they say then is kept for the next asking. */
-export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
-  if (!talks(client)) return [];
-  if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
-  if (client === "agy") return agyModelList(wait);
-  if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
-  return new Promise<ModelChoice[]>((resolve) => {
+/** One request to a Codex app server started for it: the result it answers with, or undefined when Codex is not
+ *  there, answers with an error, or has not answered within wait. */
+export function askCodex(method: string, params: unknown, wait: number): Promise<any> {
+  return new Promise((resolve) => {
     const child = spawn(codexBin(), ["app-server"], { stdio: ["pipe", "pipe", "ignore"] });
     let ended = false;
-    const done = (found: ModelChoice[]) => {
+    const done = (result: unknown) => {
       if (ended) return;
       ended = true;
-      clearTimeout(late);
       clearTimeout(gone);
       child.kill();
-      if (found.length) codexModels = { at: Date.now(), list: found };
-      resolve(found); // (a promise answered already stays as it was answered)
+      resolve(result);
     };
-    const late = setTimeout(() => resolve([]), wait);
-    const gone = setTimeout(() => done([]), Math.max(wait, 40_000));
+    const gone = setTimeout(() => done(undefined), wait);
     const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n"); };
-    child.on("error", () => done([]));
-    child.on("exit", () => done([]));
+    child.on("error", () => done(undefined));
+    child.on("exit", () => done(undefined));
     send({ id: 0, method: "initialize", params: { clientInfo: { name: "context-flow", title: "context flow", version: "0.0.1" } } });
     createInterface({ input: child.stdout }).on("line", (line) => {
       let message: any;
@@ -697,11 +687,33 @@ export async function listModels(client: Client, wait = 8000): Promise<ModelChoi
       }
       if (message.id === 0) {
         send({ method: "initialized", params: {} });
-        send({ id: 1, method: "model/list", params: {} });
-      } else if (message.id === 1) {
-        const data = Array.isArray(message.result?.data) ? message.result.data : [];
-        done(data.filter((one: any) => one && typeof one.model === "string" && !one.hidden).map((one: any) => ({ id: one.model, name: typeof one.displayName === "string" && one.displayName ? one.displayName : one.model })));
-      }
+        send({ id: 1, method, params });
+      } else if (message.id === 1) done(message.result);
+    });
+  });
+}
+
+/** The models a client offers, as far as it will say. Codex is asked (its app server lists them); Claude Code takes
+ *  the short names of its newest models; the agy CLI is asked (agy models). What the sessions themselves were seen to
+ *  run on is added by the screen. Never fails: a client that does not answer offers nothing. wait: how long the asker
+ *  is kept waiting. Codex and the agy CLI are let answer for longer than that (they are slow the first time they are
+ *  started), and what they say then is kept for the next asking. */
+export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
+  if (!talks(client)) return [];
+  if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
+  if (client === "agy") return agyModelList(wait);
+  if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
+  const asked = askCodex("model/list", {}, Math.max(wait, 40_000)).then((result) => {
+    const data = Array.isArray(result?.data) ? result.data : [];
+    const found: ModelChoice[] = data.filter((one: any) => one && typeof one.model === "string" && !one.hidden).map((one: any) => ({ id: one.model, name: typeof one.displayName === "string" && one.displayName ? one.displayName : one.model }));
+    if (found.length) codexModels = { at: Date.now(), list: found };
+    return found;
+  });
+  return new Promise<ModelChoice[]>((resolve) => {
+    const late = setTimeout(() => resolve([]), wait);
+    void asked.then((found) => {
+      clearTimeout(late);
+      resolve(found); // (a promise answered already stays as it was answered)
     });
   });
 }

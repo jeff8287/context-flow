@@ -249,7 +249,7 @@ test("a waiting piece is marked missed when its session was spoken to afterwards
   assert.deepEqual(found.map((one) => [one.id, one.missed, one.chars]), [["w1", true, 2], ["w2", false, 2]]);
 });
 
-test("the hook is ready in Codex only once it is installed and approved", () => {
+test("the hook is ready in Codex only once it is installed and approved, and not once Codex holds it changed since", () => {
   const codex = join(scratchDir, "codex-home");
   const claude = join(scratchDir, "claude-home");
   assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" });
@@ -260,6 +260,9 @@ test("the hook is ready in Codex only once it is installed and approved", () => 
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
   assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" });
+  // what Codex itself says of the hook (the server asks it) stands over the approval kept in config.toml
+  const held = (trust: string | null) => hookStates(codex, claude, undefined, undefined, () => trust).codex;
+  assert.deepEqual([held("trusted"), held("managed"), held("modified"), held("untrusted"), held(null)], ["ready", "ready", "untrusted", "untrusted", "absent"]);
 });
 
 test("the hook is ready in Gemini CLI once its extension is installed or linked and not turned off, and in the Gemini app and its agy CLI once its plugin is installed and on", () => {

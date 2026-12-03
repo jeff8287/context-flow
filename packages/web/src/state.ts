@@ -156,7 +156,7 @@ export function flowLabel(flow: Flow): string {
 /** Why a piece set to wait for a session will not go, or did not go, in a line. Empty when nothing stands in its way. */
 export function hookTrouble(client: Client, hook: HookState, missed: boolean): string {
   if (hook === "absent") return CLIENT[client] + "에 context-flow " + HOOK_KIND[client] + "이 없어 조각이 실리지 않습니다. 설치해 주세요.";
-  if (hook === "untrusted") return "Codex에서 context-flow 훅을 아직 승인하지 않아 조각이 실리지 않습니다. 터미널에서 codex를 열어 훅을 승인해 주세요.";
+  if (hook === "untrusted") return "Codex가 context-flow 훅을 승인된 것으로 보지 않아 조각이 실리지 않습니다. 승인한 뒤 플러그인이 바뀌어도 그렇습니다. 터미널에서 codex를 열고 /hooks로 훅을 승인해 주세요.";
   const before = client === "codex" ? "훅을 승인하기" : HOOK_KIND[client] + "을 설치하기";
   if (missed) return "걸어 둔 뒤에 이 세션에 말을 했는데 조각이 실리지 않았습니다. " + before + " 전부터 열려 있던 세션이면 " + CLIENT[client] + (client === "antigravity" ? "을" : "를") + " 다시 켜 주세요.";
   return "";
