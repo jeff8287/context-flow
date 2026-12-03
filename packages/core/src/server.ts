@@ -548,7 +548,8 @@ export function serve(port: number, webDir: string): Served {
       }
       if (url.pathname === "/api/local-picture") {
         // Markdown images in a chat may point to a local project file. Only image files inside the project's real
-        // roots are served: a transcript cannot use this route to read arbitrary files from the machine.
+        // roots are served: a transcript cannot use this route to read arbitrary files from the machine. What is a
+        // picture is told by the file itself once its links are followed, so a link named like a picture serves nothing else.
         const projectId = url.searchParams.get("project") ?? "";
         const target = url.searchParams.get("path") ?? "";
         const type = LOCAL_PICTURE_TYPES[extname(target).toLowerCase()];
@@ -559,18 +560,19 @@ export function serve(port: number, webDir: string): Served {
           try { return [realpathSync(root)]; } catch { return []; }
         });
         const candidates = isAbsolute(target) ? [target] : roots.map((root) => resolve(root, target));
-        let image: string | null = null;
+        let image: { path: string; type: string } | null = null;
         for (const candidate of candidates) {
           try {
             const real = realpathSync(candidate);
+            const realType = LOCAL_PICTURE_TYPES[extname(real).toLowerCase()];
             const inside = roots.some((root) => real.startsWith(root + sep));
             const stat = statSync(real);
-            if (inside && stat.isFile() && stat.size <= 20 * 1024 * 1024) { image = real; break; }
+            if (inside && realType && stat.isFile() && stat.size <= 20 * 1024 * 1024) { image = { path: real, type: realType }; break; }
           } catch { /* missing, unreadable, or outside the project's folders */ }
         }
         if (!image) return send(404, { error: "그림을 프로젝트 폴더에서 찾을 수 없습니다" });
-        const bytes = readFileSync(image);
-        response.writeHead(200, { "content-type": type, "content-length": bytes.length, "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+        const bytes = readFileSync(image.path);
+        response.writeHead(200, { "content-type": image.type, "content-length": bytes.length, "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
         return response.end(bytes);
       }
       if (url.pathname === "/api/picture" || url.pathname === "/api/attached") {

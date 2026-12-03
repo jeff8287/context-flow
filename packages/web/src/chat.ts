@@ -16,6 +16,7 @@ import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { starts, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
+import { INLINE } from "./inline.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
 type Said = Item & { more?: number };
@@ -63,7 +64,6 @@ function run(text: string, at: number, stands?: number): HTMLSpanElement {
   if (stands !== undefined) made.dataset.n = String(stands);
   return made;
 }
-const INLINE = new RegExp("(" + TICK + "[^" + TICK + "\\n]+" + TICK + ")|(\\$\\$[^\\n]+?\\$\\$)|(?<!\\\\)(\\$(?!\\$)(?:\\\\.|[^$\\\\\\n])+(?<!\\\\)\\$(?!\\$))|(\\\\\\([^\\n]*?\\\\\\))|(\\*\\*[^*\\n]+\\*\\*)|(!\\[[^\\]]*\\]\\([^)]*\\))|(\\[[^\\]]+\\]\\([^)]+\\))", "g");
 function math(parent: HTMLElement, source: string, at: number, length: number, display = false) {
   const wrapper = h(display ? "div" : "span", display ? "math-display" : "math-inline");
   wrapper.dataset.o = String(at);
