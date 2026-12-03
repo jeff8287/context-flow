@@ -18,8 +18,11 @@ export interface Project {
    *  project found from the folders the sessions worked in has these (projects.ts); the screen is not told of them. */
   not?: string[];
   /** It is on the list only because a session was begun in its folder from the screen while that lay in no project
-   *  (store.ts keeps the folder): the screen may take it off the list again. */
+   *  (store.ts keeps the folder), or because its folder was put on the list there: the screen may drop it again. */
   kept?: boolean;
+  /** The person took it off the screen's list (store.ts keeps its id): the screen shows it apart, to be put back.
+   *  Only the screen is told of it; everything else reads the project as before. */
+  hidden?: boolean;
 }
 
 /** How a session came to be. */

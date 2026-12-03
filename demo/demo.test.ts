@@ -455,7 +455,7 @@ test("with no project to begin it in, a first session is begun in a folder the p
   }
 });
 
-test("from a map, a session is begun in a folder outside its projects, chosen from the disk: of the project that folder is in, or of a project of its own from then on", { skip }, async () => {
+test("from a map, a session is begun in a folder outside its projects, chosen from the disk: of the project that folder is in, or of a project of its own from then on; any project can be taken off the list, and a folder put on it", { skip }, async () => {
   useDemoHomes();
   useStandIns();
   const served = serve(0, join(ROOT, "packages", "web", "dist"));
@@ -503,11 +503,19 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     const session = both.sessions.find((one: { id: string }) => one.id === begun.body.session);
     assert.deepEqual([session?.projectId, session?.cwd], [begun.body.project.id, join(made, "src")]);
     assert.ok(both.links.some((link: { kind: string; from: { itemId: string }; to: { sessionId: string } }) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
-    // The screen may take it off the list again, and only it: not a project of the sidebar, nor one there is not.
-    // Only the note of it goes; the session's own record stays where its client wrote it.
+    // The screen may take any of them off its list. A project of the sidebar is set apart (hidden.json), and is read
+    // as before; it is put back on the list as it was.
     assert.deepEqual(listed.projects.map((one: { kept?: boolean }) => Boolean(one.kept)), [false, false, true]);
-    assert.equal((await post("/api/projects/forget", { project: PROJECTS.api.id })).status, 400);
+    const apart = await post("/api/projects/forget", { project: PROJECTS.api.id });
+    assert.equal(apart.status, 200, JSON.stringify(apart.body));
+    assert.deepEqual([apart.body.gone, apart.body.projects.map((one: { id: string; hidden?: boolean }) => one.id + (one.hidden ? " hidden" : ""))], [undefined, [PROJECTS.api.id + " hidden", PROJECTS.web.id, begun.body.project.id]]);
+    assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "hidden.json"), "utf8")), [PROJECTS.api.id]);
+    assert.equal((await get("/api/snapshot?project=" + PROJECTS.api.id)).project.id, PROJECTS.api.id);
+    const unhidden = await post("/api/projects/unhide", { project: PROJECTS.api.id });
+    assert.deepEqual(unhidden.body.projects.map((one: { hidden?: boolean }) => Boolean(one.hidden)), [false, false, false]);
+    assert.equal((await post("/api/projects/unhide", { project: "dir-000000000000" })).status, 404);
     assert.equal((await post("/api/projects/forget", { project: "dir-000000000000" })).status, 404);
+    // The one the screen put there goes: only the note of it, the session's own record stays where its client wrote it.
     const forgot = await post("/api/projects/forget", { project: begun.body.project.id });
     assert.equal(forgot.status, 200, JSON.stringify(forgot.body));
     assert.deepEqual(forgot.body.projects.map((one: { id: string }) => one.id), [PROJECTS.api.id, PROJECTS.web.id]);
@@ -521,8 +529,25 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), forgot.body.gone);
     // nothing to put back, the top folder, and a folder that is not there, are refused
     for (const folders of [[], [{ root: "/", at: 1 }], [{ root: join(made, "nowhere"), at: 1 }]]) assert.equal((await post("/api/projects/keep", { folders })).status, 400);
+    // A folder put on the list from the screen. One of a project of the sidebar is that project, put back on the list
+    // if it was set apart, and nothing is kept for it. One in no project is a project of its own, its work tree, kept
+    // as the newest of the screen's.
+    await post("/api/projects/forget", { project: PROJECTS.web.id });
+    const known = await post("/api/projects/add", { folder: PROJECTS.web.root });
+    assert.deepEqual([known.status, known.body.known, known.body.project.id, known.body.projects.some((one: { hidden?: boolean }) => one.hidden)], [200, true, PROJECTS.web.id, false]);
+    assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), forgot.body.gone);
+    const other = join(home, "work", "other-repo");
+    mkdirSync(join(other, ".git"), { recursive: true });
+    mkdirSync(join(other, "docs"), { recursive: true });
+    const added = await post("/api/projects/add", { folder: join(other, "docs") });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual([added.body.known, added.body.project.roots, added.body.project.kept], [false, [other], true]);
+    assert.deepEqual(added.body.projects.map((one: { id: string }) => one.id), [PROJECTS.api.id, PROJECTS.web.id, added.body.project.id, begun.body.project.id]);
+    // the top folder, and a folder that is not there, are refused
+    for (const folder of ["/", join(made, "nowhere")]) assert.equal((await post("/api/projects/add", { folder })).status, 400);
   } finally {
     rmSync(join(FLOW, "folders.json"), { force: true });
+    rmSync(join(FLOW, "hidden.json"), { force: true });
     await served.close();
   }
 });

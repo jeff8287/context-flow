@@ -39,7 +39,10 @@
       <input id="bundle-file" type="file" accept=".json,application/json" hidden>
     </div>
     <button id="project" aria-haspopup="true" aria-expanded="false" aria-label="프로젝트 고르기"></button>
-    <div id="project-menu" hidden></div>
+    <div id="project-menu" hidden>
+      <div class="proj-find"><input id="project-find" type="search" placeholder="프로젝트 찾기, ~/로 폴더 더하기" aria-label="프로젝트 찾기, 또는 더할 폴더의 경로" autocomplete="off" spellcheck="false"></div>
+      <div id="project-list"></div>
+    </div>
     <div id="frozen" hidden></div>
     <button id="new-session" title="이 프로젝트에 새 세션을 시작합니다. 담아 둔 조각을 붙여 시작할 수 있습니다"></button>
     <input id="find" type="search" placeholder="세션 찾기" aria-label="세션 찾기">

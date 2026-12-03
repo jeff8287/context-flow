@@ -22,10 +22,10 @@ import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
-import { forgetKept, FROM_FOLDERS, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
+import { addFolder, forgetKept, FROM_FOLDERS, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { oneLine, starts, talks, within } from "./util.ts";
@@ -349,16 +349,38 @@ export function serve(port: number, webDir: string): Served {
           }
         }
         if (url.pathname === "/api/projects/forget") {
-          // Take a project this screen put on the list (a folder a session was begun in from here while it lay in no
-          // project) off it again. Only the note of it goes: no record is touched, and the sessions there are on no
-          // map until a session is begun there from here again.
+          // Take a project off the screen's list. One this screen put there (a folder put on the list, or a session was
+          // begun in from here while it lay in no project) goes: only the note of it, no record is touched, and the
+          // sessions there are on no map until it is put there again. Any other (the Codex sidebar's, or one found
+          // from the folders) is not this tool's to drop: it is set apart, and the screen shows it apart to be put back.
           const project = readProjects().projects.find((one) => one.id === asked.project);
           if (!project) return send(404, { error: "그런 프로젝트가 없습니다" });
-          if (!project.kept) return send(400, { error: "이 화면에서 더한 프로젝트만 목록에서 뺄 수 있습니다" });
+          if (!project.kept) {
+            hideProject(project.id, true);
+            const { projects, from } = readProjects();
+            return send(200, { projects: listed(projects), from });
+          }
           // gone: the folders let go, each with when it was kept, for the screen to put back as they were
           const gone = forgetKept(project);
           const { projects, from } = readProjects();
-          return send(200, { projects: projects.map(shown), from, gone });
+          return send(200, { projects: listed(projects), from, gone });
+        }
+        if (url.pathname === "/api/projects/unhide") {
+          // Put a project that was set apart back on the screen's list.
+          const project = readProjects().projects.find((one) => one.id === asked.project);
+          if (!project) return send(404, { error: "그런 프로젝트가 없습니다" });
+          hideProject(project.id, false);
+          const { projects, from } = readProjects();
+          return send(200, { projects: listed(projects), from });
+        }
+        if (url.pathname === "/api/projects/add") {
+          // A folder put on the list from the screen: the project it is of already (known), or a project of its own.
+          const folder = folderNamed(asked.folder);
+          if (!folder) return send(400, { error: "그런 폴더가 없습니다: " + String(asked.folder ?? "") });
+          if (folder === "/") return send(400, { error: "맨 위 폴더는 프로젝트로 더하지 않습니다. 일할 폴더를 골라 주세요" });
+          const added = addFolder(folder);
+          const { projects, from } = readProjects();
+          return send(200, { project: shown(added.project), known: added.known, projects: listed(projects), from });
         }
         if (url.pathname === "/api/projects/keep") {
           // Put folders back on the list as they were kept (what /api/projects/forget said it let go): where a project
@@ -374,7 +396,7 @@ export function serve(port: number, webDir: string): Served {
           for (const one of folders) keepFolder(one.root, one.at);
           lookAgain();
           const { projects, from } = readProjects();
-          return send(200, { projects: projects.map(shown), from });
+          return send(200, { projects: listed(projects), from });
         }
         if (url.pathname === "/api/fork") {
           // A new request goes to a fork made before a request being edited, or after a selected answer.
@@ -525,7 +547,7 @@ export function serve(port: number, webDir: string): Served {
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
-        return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
+        return send(200, { projects: listed(projects), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {
