@@ -412,6 +412,14 @@ try {
   await press("#chat .allow");
   await page.wait(talkSays("NOTES.md에 한 줄을 적었습니다"), "허용한 뒤 agy CLI의 답이 끝나지 않았습니다", 20_000);
 
+  // Its agent sums up the conversation, asked on a copy of it apart from everything else, into the basket as a piece
+  // to hand the work on with.
+  await press("#chat .sum-act");
+  await page.wait("[...document.querySelectorAll('#chat .basket .piece-body')].some((one) => one.textContent.startsWith('요약 · '))", "agy CLI 대화의 요약이 바구니에 담기지 않았습니다", 20_000);
+  await press("#chat .tab.t-context");
+  await page.wait("[...document.querySelectorAll('#chat .ctx-card .ctx-meta span')].some((one) => one.textContent === '요약')", "맥락 탭에 요약 카드가 없습니다");
+  await shot("41-agy-summary", 900);
+
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");
 } catch (error) {
