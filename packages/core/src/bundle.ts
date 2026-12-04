@@ -4,6 +4,7 @@
 // Nothing of Node in here: the screen opens a bundle by itself, with no server.
 import type { Item, Link, Session, Snapshot } from "./model.ts";
 import { findIn, talkOf } from "./read.ts";
+import { colourHistory, type ColourHistory } from "./session-colours.ts";
 import { tracePiece } from "./trace.ts";
 
 export interface Bundle {
@@ -11,6 +12,8 @@ export interface Bundle {
   version: 1;
   madeAt: number;
   snapshot: Snapshot;
+  /** The anonymous start order and relationships needed to replay the colours of a selection. */
+  colourHistory?: ColourHistory;
   /** Every item of the sessions in it, with its text. */
   items: Item[];
   /** How the screen stands when the bundle is opened, so that everyone starts from the same view.
@@ -86,6 +89,7 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
         .filter((overlap) => new Set(overlap.touches.map((touch) => touch.sessionId)).size > 1),
       notes,
     },
+    ...(chosen.size < all.size ? { colourHistory: colourHistory(snapshot, chosen) } : {}),
     items: [...bodies.values()].filter((item) => chosen.has(item.sessionId)),
     view: { on, theme: options.theme === "dark" ? "dark" : "light", ...(spots.length ? { spots } : {}) },
   };
@@ -124,6 +128,17 @@ export function readBundle(value: unknown): Bundle {
   if (bundle.version !== 1) throw new Error("이 도구가 읽지 못하는 판의 묶음 파일입니다 (판 " + String(bundle.version) + ")");
   const snapshot = bundle.snapshot;
   if (!snapshot || !Array.isArray(snapshot.sessions) || !Array.isArray(snapshot.items) || !Array.isArray(snapshot.links) || !Array.isArray(bundle.items) || !snapshot.project?.id) throw new Error("묶음 파일이 온전하지 않습니다");
+  const history = bundle.colourHistory;
+  if (history !== undefined) {
+    const earlier = (index: number, before: number) => Number.isInteger(index) && index >= 0 && index < before;
+    const ids = new Set(snapshot.sessions.map((session) => session.id));
+    if (!Array.isArray(history?.starts) || !Array.isArray(history?.shown)
+      || !history.starts.every((one, index) => one && Array.isArray(one.inUse) && one.inUse.every((ref) => earlier(ref, index))
+        && (one.parent === undefined || earlier(one.parent, index)))
+      || !history.shown.every((one) => Array.isArray(one) && ids.has(one[0]) && earlier(one[1], history.starts.length))) {
+      throw new Error("묶음 파일의 세션 색을 읽을 수 없습니다");
+    }
+  }
   return {
     ...bundle,
     snapshot: { ...snapshot, waiting: [], hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" }, overlaps: snapshot.overlaps ?? [], notes: snapshot.notes ?? [] },

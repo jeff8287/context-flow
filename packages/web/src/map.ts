@@ -739,6 +739,29 @@ export function drawMap() {
     tile.style.left = spot.x + "px";
     tile.style.top = spot.y + "px";
     tile.style.setProperty("--c", colorOf(session.id));
+    const received = state.graph.received.get(session.id);
+    if (received?.length) {
+      const bands = h("span", "tile-received");
+      const labels: string[] = [];
+      for (const { from, recorded, inferred } of received) {
+        const band = h("span", "received-band");
+        const count = recorded + inferred;
+        const sources = [recorded ? "전달 " + recorded : "", inferred ? "붙여넣기 추정 " + inferred : ""].filter(Boolean);
+        band.title = (state.sessions.get(from)?.title ?? "") + " · " + sources.join(" · ");
+        band.style.setProperty("--c", colorOf(from));
+        band.style.width = 16 + 10 * (count - 1) + "px";
+        if (recorded) {
+          const fill = h("i", "received-fill");
+          fill.style.width = recorded / count * 100 + "%";
+          band.append(fill);
+        }
+        bands.append(band);
+        labels.push(band.title);
+      }
+      bands.setAttribute("role", "img");
+      bands.setAttribute("aria-label", "받은 맥락 · " + labels.join(", "));
+      tile.append(bands);
+    }
     tile.append(h("span", "tile-title", session.title));
     const ask = asked.get(session.id);
     if (ask && ask.slice(0, 30) !== session.title.slice(0, 30)) tile.append(h("span", "tile-ask", ask)); // a session asked one thing is named after it already

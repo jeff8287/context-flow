@@ -34,6 +34,7 @@ const NEW_ERROR = "같은 좌석·시간대에 예약이 이미 있으면 `POST 
 const FIXED = "고쳤습니다.\n\n- `reservations`에 `(seat_id, slot)` 유일 제약을 거는 마이그레이션 `0007_unique_seat_slot.sql`을 만들었습니다.\n- `reserve()`는 이제 행을 바로 넣고, 제약에 걸리면 예외를 잡아 실패로 돌려줍니다.\n\n" + NEW_ERROR + "\n\n기존 데이터에 이미 중복이 있으면 마이그레이션이 실패합니다. 먼저 중복 행을 정리해야 합니다.";
 /** The part of the tests' answer that is sent to the web project: it repeats a sentence of the cause, which is how the piece can be followed back to where that was first said. */
 const FOR_THE_SCREEN = "두 요청이 거의 동시에 들어오면 둘 다 `status == 'free'`를 읽고, 둘 다 예약 행을 넣습니다. 고치기 전 코드에서는 스무 번 중 일곱 번 중복이 났고, 유일 제약을 건 뒤에는 한 번도 나지 않았습니다.\n\n화면 쪽에서 알아야 할 것: 좌석이 방금 다른 사람에게 예약되면 서버가 `409`와 `SEAT_TAKEN`을 돌려줍니다. 화면은 \"방금 다른 분이 예약했습니다\"라고 알리고 좌석 목록을 새로 고쳐야 합니다.";
+const COUNTED = "스무 번 중 일곱 번 중복이 났습니다.";
 const TESTED = "재현 테스트 `test_double_booking`을 추가했습니다.\n\n원인은 분석 그대로였습니다. " + FOR_THE_SCREEN + "\n\n테스트에서 시각을 고정하려고 `reserve()`가 `now` 인자를 받도록 한 줄 고쳤습니다.";
 
 // ---------- writers for the two clients' formats ----------
@@ -216,7 +217,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     { at: now - 5 * HOUR + 8 * MINUTE, text: TESTED, end: true },
   ], { name: "count", said: [
     { at: now - 5 * HOUR + 2 * MINUTE, user: "tests/test_reserve.py의 재현 코드를 스무 번 돌려 중복이 몇 번 나는지 세어줘." },
-    { at: now - 5 * HOUR + 3 * MINUTE, text: "스무 번 중 일곱 번 중복이 났습니다.", end: true },
+    { at: now - 5 * HOUR + 3 * MINUTE, text: COUNTED, end: true },
   ] });
   // at work right now, and stopped until the person allows something: what the live files written by run.ts say
   claudeSession({ id: S.batch.id, cwd: api.root, title: S.batch.title }, [
@@ -353,10 +354,20 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     transfers.push(sent);
     return { at: sent.at, prompt: withBlocks(one.ask, [pieceBlock({ id: sent.id, from: sources[one.source].from, kind: "답변", text: one.text })]), steps: [{ say: one.said, last: true }] };
   });
+  const helper = first.snapshot.sessions.find((one) => one.origin === "subagent" && one.parentId === S.tests.id)!;
+  const counted = cut(helper.id, COUNTED);
+  const helperPiece: Transfer = {
+    id: "cfdemo000012", at: now - 3 * HOUR,
+    from: { sessionId: helper.id, itemId: counted.id, start: counted.start, end: counted.start + COUNTED.length },
+    to: { sessionId: S.docs.id }, text: COUNTED,
+  };
+  transfers.push(helperPiece);
   writeFileSync(join(FLOW, "transfers.jsonl"), transfers.map(line).join(""));
   const again = new DatabaseSync(join(CODEX, "state_5.sqlite"));
   codexThread(again, { id: S.docs.id, cwd: api.root, title: S.docs.title, at: now - 3 * HOUR }, [{
-    at: now - 3 * HOUR, prompt: withBlocks("예약 API 문서에 새 오류 응답을 추가해줘.", [pieceBlock({ id: transfers[0].id, from: "‘" + S.fix.title + "’ (Codex)", kind: "답변", text: NEW_ERROR })]),
+    at: now - 3 * HOUR, prompt: withBlocks("예약 API 문서에 새 오류 응답을 추가해줘.", [pieceBlock({ id: transfers[0].id, from: "‘" + S.fix.title + "’ (Codex)", kind: "답변", text: NEW_ERROR }),
+      pieceBlock({ id: helperPiece.id, from: "‘" + helper.title + "’ (Claude Code)", kind: "답변", text: COUNTED }),
+    ]),
     steps: [{ change: { path: join(api.root, "docs", "api.md"), diff: "@@ -41,2 +41,3 @@ POST /reservations\n | 201 | 예약됨 |\n | 400 | 요청 형식 오류 |\n+| 409 | SEAT_TAKEN: 같은 좌석·시간대에 예약이 이미 있음. 좌석 목록을 다시 불러올 것 |" } }, { say: "`docs/api.md`의 `POST /reservations` 응답 표에 `409 SEAT_TAKEN`을 추가했습니다.", last: true }],
   }]);
   codexThread(again, { id: S.guide.id, cwd: web.root, title: S.guide.title, at: guideAt }, guideTurns);
@@ -382,7 +393,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const whole = await buildSnapshot(projects, assigned, now, transfers, [], noLive);
   const links: Record<string, number> = {};
   for (const link of whole.snapshot.links) links[link.kind] = (links[link.kind] ?? 0) + 1;
-  const wanted = { fork: 2, paste: 1, transfer: 11, subagent: 1 };
+  const wanted = { fork: 2, paste: 1, transfer: 12, subagent: 1 };
   for (const [kind, count] of Object.entries(wanted)) if (links[kind] !== count) throw new Error("the demo's records should give " + count + " " + kind + " link(s), and give " + (links[kind] ?? 0) + ": " + JSON.stringify(links));
   // each of the nine turns of the session that gathered the help came in with a piece of its own
   const into = new Set(whole.snapshot.links.filter((link) => link.kind === "transfer" && link.to.sessionId === S.guide.id).map((link) => link.to.itemId));

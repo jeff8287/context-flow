@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findChrome, launch, sleep } from "./chrome.ts";
+import type { Snapshot } from "../packages/core/src/model.ts";
+import { assignColours, colourHistory, paint } from "../packages/core/src/session-colours.ts";
 
 process.removeAllListeners("warning"); // node:sqlite still announces itself as experimental
 // Records of its own, beside the demo's, so that a demo running at the time is not disturbed. (Not in the system's
@@ -555,6 +557,52 @@ try {
   await note("프로젝트 목록", "[...document.querySelectorAll('#project-list .proj-beside, #project-list .proj-row .proj-title')].map((one) => one.textContent.trim()).join(', ')");
   await shot("44-projects-beside");
   await page.key("Escape", 27);
+
+  // 18. both themes: a family's colours, the bands while a sender is off, and a subagent's own talk and piece
+  await putOn(["cause", "fix", "repro", "tests", "docs"].map((name) => SESSIONS[name].id));
+  const snap = await page.eval<Snapshot>("fetch('/api/snapshot?project=demo-seat-api').then((r) => r.json())");
+  const colours = assignColours(colourHistory(snap));
+  const family = ["cause", "fix", "repro"].map((name) => colours.get(SESSIONS[name].id)!);
+  if (family.some((one) => one.root !== family[0].root) || new Set(family.map((one) => one.hue)).size !== 3
+    || family[0].step === family[1].step) throw new Error("데모에서 부모와 갈라진 세션의 색 단계가 구별되지 않습니다");
+  const band = (name: string) => tile(name) + " .received-band";
+  const row = (name: string) => '#list .row[data-id="' + SESSIONS[name].id + '"]';
+  const css = (selector: string, property: string) => "getComputedStyle(document.querySelector(" + quoted(selector) + "))." + property;
+  const is = (expression: string, wanted: string) => expression + " === " + quoted(wanted);
+  for (const theme of ["light", "dark"] as const) {
+    if (await page.eval("document.documentElement.dataset.theme") !== theme) await press("#theme");
+    const swatch = (name: string) => {
+      const { hue, step } = colours.get(SESSIONS[name].id)!;
+      const hex = paint(theme, hue, step);
+      return "rgb(" + [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)).join(", ") + ")";
+    };
+    for (const name of ["cause", "fix", "repro"]) {
+      await page.wait(is(css(row(name) + " .sw", "backgroundColor"), swatch(name)), "계보 색이 목록에 없습니다: " + name);
+    }
+    await page.wait(is(css(band("tests"), "borderTopColor"), swatch("cause"))
+      + " && document.querySelector(" + quoted(band("tests")) + ").offsetWidth === 16"
+      + " && !document.querySelector(" + quoted(band("tests") + " .received-fill") + ")", "붙여넣기 띠의 길이나 테두리가 맞지 않습니다");
+    await press(row("fix"));
+    await page.wait("!document.querySelector(" + quoted(tile("fix")) + ") && " + is(css(band("docs") + " .received-fill", "backgroundColor"), swatch("fix")), "보낸 세션을 끄자 받은 조각 띠가 사라졌습니다");
+    await press(row("fix"));
+    if (theme === "dark") await shot("50-session-colours-dark");
+
+    await press(line("tests", "docs"));
+    await page.wait("document.querySelector('#chat .ctx-card') !== null", "서브에이전트가 보낸 조각을 열 수 없습니다");
+    const helper = "스무 번 중 일곱 번";
+    await page.eval("(() => { const card = [...document.querySelectorAll('#chat .ctx-card')].find((one) => one.textContent.includes(" + quoted(helper) + ")); const button = [...card.querySelectorAll('button')].find((one) => one.textContent === '나온 자리'); button.click(); return true; })()");
+    await page.wait(talkSays("스무 번 중 일곱 번") + " && " + is(css("#chat .chat-head .sw", "backgroundColor"), swatch("tests")), "서브에이전트 대화창 머리에 주인의 색이 없습니다");
+    await selectParagraph("스무 번 중 일곱 번");
+    await page.wait(is(css("#pick", "backgroundColor"), swatch("tests")), "고른 자리의 단추에 주인의 색이 없습니다");
+    if (theme === "dark") await shot("51-subagent-colour-dark");
+    await press("#pick-hold");
+    await press(closer);
+    await open("docs");
+    const ownerPiece = "Array.from(document.querySelectorAll('#chat .basket .piece')).some((one) => one.querySelector('.piece-body').title.includes("
+      + quoted(helper) + ") && getComputedStyle(one).borderLeftColor === " + quoted(swatch("tests")) + ")";
+    await page.wait(ownerPiece, "담은 서브에이전트 조각에 주인의 색이 없습니다");
+    await press(closer);
+  }
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");

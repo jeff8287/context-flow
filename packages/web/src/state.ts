@@ -1,6 +1,9 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
+import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
 import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+
+import { receivedBands, type ReceivedBand } from "./received.ts";
 
 export const KIND = { prompt: "지시", answer: "답변", change: "변경" } as const;
 export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" } as const;
@@ -13,8 +16,6 @@ export const stateWord = (session: Session) => (session.activity === "running" &
 export const quietFor = (session: Session, now: number) => (session.activity === "running" ? Math.max(0, Math.floor((now - session.updatedAt) / 60_000)) : 0);
 /** A link's kind in a word, for the label on its line. */
 export const LINK: Record<LinkKind, string> = { fork: "갈라짐", spawn: "새로 만듦", subagent: "서브에이전트", side: "곁가지", import: "가져옴", transfer: "전달", paste: "붙여넣기" };
-/** The colours a session on the map can take. Each is dark enough for white text on it. */
-export const PALETTE = ["#4F5BD5", "#08857A", "#C2570C", "#C2357A", "#1A73E8", "#2B8A3E", "#8B46D6", "#9A6700", "#0E7C9B", "#D0453F"];
 export const MINUTE = 60_000;
 
 /** Context that moved from one session to another: every recorded link between the two, in that direction. One line on the map.
@@ -34,6 +35,7 @@ export interface Held extends Piece {
 export interface Share { a: string; b: string; files: string[] }
 export interface Graph {
   flows: Flow[];
+  received: Map<string, ReceivedBand[]>;
   shares: Share[];
   /** Subagents and side talks, by the session they hang off. */
   kids: Map<string, Session[]>;
@@ -57,10 +59,9 @@ export const state = {
   /** Which clients the server can start: one that is not on this computer is not offered for a new session. */
   clients: { codex: true, claude: true, gemini: true, agy: true } as Record<StartingClient, boolean>,
   sessions: new Map<string, Session>(),
-  graph: { flows: [], shares: [], kids: new Map(), near: new Map() } as Graph,
+  graph: { flows: [], received: new Map(), shares: [], kids: new Map(), near: new Map() } as Graph,
   /** The sessions switched on in the sidebar: the ones the map shows. */
   on: new Set<string>(),
-  colors: new Map<string, string>(),
   /** The session whose talk is open. */
   open: null as string | null,
   query: "",
@@ -287,30 +288,25 @@ export async function post<T>(path: string, payload: unknown): Promise<T> {
   return body as T;
 }
 
-export const top = (session: Session) => session.origin !== "subagent" && session.origin !== "side";
-/** A session in which nothing was ever said is not listed. */
-export const empty = (session: Session) => session.counts.prompts + session.counts.answers + session.counts.changes === 0;
+export { top, empty };
 export const tops = () => state.snap!.sessions.filter((session) => top(session) && !empty(session));
 /** The session a subagent or side talk hangs off, however deep. */
-export function owner(id: string): Session | undefined {
-  let session = state.sessions.get(id);
-  for (let guard = 0; session && !top(session) && session.parentId && guard < 8; guard += 1) session = state.sessions.get(session.parentId);
-  return session;
-}
+export const owner = (id: string) => sessionOwner(state.sessions, id);
 
-/** A session's colour: given the first time it is asked for, the one least used among the sessions now on, and kept. */
+// A derived view of the current snapshot. CSS selects the paint at use time, including in an open talk.
+const sessionPaint = new WeakMap<Snapshot, Map<string, string>>();
 export function colorOf(id: string): string {
-  let color = state.colors.get(id);
-  if (!color) {
-    const used = new Map<string, number>();
-    for (const other of state.on) {
-      const taken = state.colors.get(other);
-      if (taken) used.set(taken, (used.get(taken) ?? 0) + 1);
+  const snap = state.snap;
+  if (!snap) return "var(--muted)";
+  let palette = sessionPaint.get(snap);
+  if (!palette) {
+    palette = new Map();
+    for (const [id, { hue, step }] of assignColours(state.bundle?.colourHistory ?? colourHistory(snap))) {
+      palette.set(id, "light-dark(" + paint("light", hue, step) + ", " + paint("dark", hue, step) + ")");
     }
-    color = [...PALETTE].sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0))[0];
-    state.colors.set(id, color);
+    sessionPaint.set(snap, palette);
   }
-  return color;
+  return palette.get(owner(id)?.id ?? id) ?? "var(--muted)";
 }
 
 const two = (value: number) => String(value).padStart(2, "0");
@@ -388,5 +384,5 @@ export function buildGraph(snap: Snapshot): Graph {
     const id = owner(session.id)?.id;
     if (id && id !== session.id) kids.set(id, [...(kids.get(id) ?? []), session]);
   }
-  return { flows, shares: [...pairs.values()], kids, near };
+  return { flows, received: receivedBands(flows), shares: [...pairs.values()], kids, near };
 }

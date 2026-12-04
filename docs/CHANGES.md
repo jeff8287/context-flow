@@ -19,6 +19,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 | 무엇 | 어디서 | 자세히 | PR |
 |---|---|---|---|
+| 세션 색을 기록의 계보에서 계산하고, 받은 조각과 붙여넣기 추정을 타일 위에 표시합니다. 두 테마에서 세션색 위 글자와 표시의 대비를 맞췄습니다 | 세션 목록, 지도, 대화 | [DESIGN.md](DESIGN.md#화면), [DEMO.md](DEMO.md#18-어두운-테마에서-계보-색과-받은-조각을-본다) | [#111](https://github.com/jeff8287/context-flow/issues/111) |
 | 다른 창에서 나눈 대화가 1~2초 안에 화면에 따라옵니다. 세션이 끝나거나 나를 기다리기 시작하면 카드와 탭 제목, 시스템 알림으로 알려 줍니다 | 왼쪽 위 종 단추 | [USAGE.md](USAGE.md) 2절 '알림과 빠른 반영' | [#8](https://github.com/jeff8287/context-flow/pull/8), [#10](https://github.com/jeff8287/context-flow/pull/10) |
 | 말에 그림과 파일을 붙이고, 그 말만 다른 모델로 보냅니다 | 입력칸의 클립 단추와 '모델' | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 11절 | [#11](https://github.com/jeff8287/context-flow/pull/11) |
 | 보낸 요청을 고쳐 다시 보냅니다. 원래 세션은 그대로 두고 그 요청 앞에서 새 세션이 갈라져 나옵니다. 마지막 답은 '다시 받기'로 한 번 더 받습니다 | 요청 말풍선에 마우스를 올리면 뜨는 '고쳐 보내기' | [DEMO.md](DEMO.md) 9절 | [#12](https://github.com/jeff8287/context-flow/pull/12) |

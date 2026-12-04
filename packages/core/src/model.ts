@@ -47,6 +47,8 @@ export interface Session {
   title: string;
   model: string | null;
   startedAt: number;
+  /** When this copy was made, if the import record says. Its inherited turns can be older. */
+  importedAt?: number;
   updatedAt: number;
   origin: Origin;
   parentId: string | null;
