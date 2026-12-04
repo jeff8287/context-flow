@@ -65,6 +65,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 작업 중인 세션의 '지금 고치는 파일' | 새 턴에서 아직 아무 파일도 고치지 않았거나 첫 변경의 승인을 기다리는 동안, 지난 턴에 고친 파일이 나왔습니다 | 이번 턴에 고친 파일만 나오고, 없으면 비어 있습니다 | [#82](https://github.com/jeff8287/context-flow/issues/82) |
 | Claude 앱 Code 탭에서 worktree로 연 세션(Codex 사이드바가 없을 때) | worktree(`.claude/worktrees/<이름>`)마다 따로 프로젝트가 됐습니다 | 본 저장소 프로젝트에 나옵니다 | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 | Codex의 승인 검토 스레드만 일한 폴더(사이드바가 없을 때) | 세션이 하나도 없는 프로젝트로 목록에 나왔습니다 | 프로젝트로 치지 않습니다 | [#101](https://github.com/jeff8287/context-flow/issues/101) |
+| 다른 창(Gemini 앱, 터미널의 agy CLI)에서 허락을 기다리거나 오래 걸리는 명령을 돌리는 대화 | 2분 조용하면 '답 기다림'으로 떨어졌고, 이 화면에서 말을 보낼 수 있었습니다 | 그 클라이언트가 살아 있는 동안 '작업 중'이고, 허락을 기다리면 '!'와 '허용 기다림', 알림이 나옵니다. 그 턴이 끝날 때까지 보내기는 막힙니다. Gemini CLI는 전과 같습니다 | [#109](https://github.com/jeff8287/context-flow/issues/109) |
 
 ## 알아 둘 것
 

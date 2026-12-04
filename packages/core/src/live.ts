@@ -5,6 +5,10 @@
 //   says whether it is idle, busy, or waiting for the person (and for what).
 //   Codex keeps a thread's record open for as long as a process has the thread loaded. A turn that is open in the
 //   record is still under way if such a process was already there when the turn began.
+//   The Gemini app and the agy CLI say in their own lists that a conversation is at work, and a client that dies leaves
+//   that standing. A process of theirs that has a conversation loaded keeps that conversation's own folder open
+//   (brain/<id>, beside conversations/<id>.db) for as long as it lives; the record itself it lets go of after half a
+//   minute with nothing to write, a turn under way or not.
 // Nothing is written and no client is asked anything: files are read and the process table is looked at.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -18,6 +22,9 @@ export interface Live {
   claude: Map<string, ClaudeLive>;
   /** When each live Codex process that holds this record open was started. Asked for only when it is needed. */
   codexHolders(recordPath: string | null): number[];
+  /** Whether a live process of the conversation's own client (the Gemini app, or the agy CLI) has the conversation of
+   *  this record loaded. Asked for only when it is needed. */
+  agyHolds(recordPath: string | null, client: "antigravity" | "agy"): boolean;
 }
 
 const QUIET = 2 * 60 * 1000;
@@ -56,41 +63,86 @@ export function readClaudeLive(home = claudeHome(), now = Date.now()): Map<strin
   return out;
 }
 
+/** The files, of those wanted, that each live process of a command has open. */
+function openFiles(command: string, wanted: (path: string) => boolean): Map<number, Set<string>> {
+  const lsof = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
+  const listed = spawnSync(lsof, ["-c", command, "-Fpn"], { encoding: "utf8", timeout: 4000 });
+  const files = new Map<number, Set<string>>();
+  let pid = 0;
+  for (const line of String(listed.stdout ?? "").split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n") && wanted(line.slice(1))) files.set(pid, (files.get(pid) ?? new Set()).add(line.slice(1)));
+  }
+  return files;
+}
+
+/** A column of the process table for each of some processes, as ps says it. */
+function processColumn(pids: Iterable<number>, column: string): Map<number, string> {
+  const said = spawnSync(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-o", "pid=," + column + "=", "-p", [...pids].join(",")], { encoding: "utf8", timeout: 4000 });
+  const out = new Map<number, string>();
+  for (const line of String(said.stdout ?? "").split("\n")) {
+    const found = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    if (found) out.set(Number(found[1]), found[2]);
+  }
+  return out;
+}
+
 let held: { at: number; byPath: Map<string, number[]> } | null = null;
 /** The thread records that live Codex processes hold open, each with when its processes were started. */
 export function readCodexHolders(now = Date.now()): Map<string, number[]> {
   if (held && now - held.at < 4000) return held.byPath;
   const byPath = new Map<string, number[]>();
-  const lsof = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
-  const listed = spawnSync(lsof, ["-c", "codex", "-Fpn"], { encoding: "utf8", timeout: 4000 });
-  const files = new Map<number, string[]>();
-  let pid = 0;
-  for (const line of String(listed.stdout ?? "").split("\n")) {
-    if (line.startsWith("p")) pid = Number(line.slice(1));
-    else if (line.startsWith("n") && line.endsWith(".jsonl") && line.includes("/rollout-")) files.set(pid, [...(files.get(pid) ?? []), line.slice(1)]);
-  }
+  const files = openFiles("codex", (path) => path.endsWith(".jsonl") && path.includes("/rollout-"));
   if (files.size) {
-    const started = spawnSync(existsSync("/bin/ps") ? "/bin/ps" : "ps", ["-o", "pid=,lstart=", "-p", [...files.keys()].join(",")], { encoding: "utf8", timeout: 4000 });
-    const when = new Map<number, number>();
-    for (const line of String(started.stdout ?? "").split("\n")) {
-      const found = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
-      if (found) when.set(Number(found[1]), Date.parse(found[2]) || 0);
-    }
-    for (const [id, paths] of files) for (const path of paths) byPath.set(path, [...(byPath.get(path) ?? []), when.get(id) ?? 0]);
+    const started = processColumn(files.keys(), "lstart");
+    for (const [id, paths] of files) for (const path of paths) byPath.set(path, [...(byPath.get(path) ?? []), Date.parse(started.get(id) ?? "") || 0]);
   }
   held = { at: now, byPath };
   return byPath;
 }
 
+export interface AgyHolders { app: Set<string>; cli: Set<string> }
+/** The record of the conversation that a file a process has open is of: the record itself, or the conversation's own
+ *  folder or something in it. */
+export function agyRecordOf(path: string): string | null {
+  if (/\/conversations\/[^/]+\.db$/.test(path)) return path;
+  const own = /^(.*)\/brain\/([^/]+)(\/.*)?$/.exec(path);
+  return own ? own[1] + "/conversations/" + own[2] + ".db" : null;
+}
+let agyHeld: { at: number; holders: AgyHolders } | null = null;
+/** The records of the conversations that live agy processes have loaded: those of the Gemini app's hub (it is started
+ *  with --hub), and those of a process of the agy CLI. The hub keeps the CLI's records open as well, whether they are
+ *  at work or not, so which process it is matters: a conversation is at work when its own client's has it. */
+export function readAgyHolders(now = Date.now()): AgyHolders {
+  if (agyHeld && now - agyHeld.at < 4000) return agyHeld.holders;
+  const holders: AgyHolders = { app: new Set(), cli: new Set() };
+  const files = openFiles("agy", (path) => agyRecordOf(path) !== null);
+  if (files.size) {
+    const commands = processColumn(files.keys(), "command");
+    for (const [id, paths] of files) {
+      const into = /\s--hub(\s|$)/.test(commands.get(id) ?? "") ? holders.app : holders.cli;
+      for (const path of paths) into.add(agyRecordOf(path)!);
+    }
+  }
+  agyHeld = { at: now, holders };
+  return holders;
+}
+
 export function readLive(now = Date.now()): Live {
-  return { claude: readClaudeLive(undefined, now), codexHolders: (recordPath) => (recordPath ? readCodexHolders(now).get(recordPath) ?? [] : []) };
+  return {
+    claude: readClaudeLive(undefined, now),
+    codexHolders: (recordPath) => (recordPath ? readCodexHolders(now).get(recordPath) ?? [] : []),
+    agyHolds: (recordPath, client) => Boolean(recordPath) && readAgyHolders(now)[client === "agy" ? "cli" : "app"].has(recordPath!),
+  };
 }
 /** Nothing known of any live process: what the records say stands. */
-export const noLive: Live = { claude: new Map(), codexHolders: () => [] };
+export const noLive: Live = { claude: new Map(), codexHolders: () => [], agyHolds: () => false };
 
 /** What a session is doing, settled from its record and from its client's live processes.
- *  turn.open: the record has a turn that was begun and not ended. turn.since: when that turn began. */
-export function settleActivity(session: Session, turn: { open: boolean; since: number }, live: Live, now = Date.now()): void {
+ *  turn.open: the record has a turn that was begun and not ended. turn.since: when that turn began. turn.listed (the
+ *  Gemini app and the agy CLI): the client's own list says the conversation is at work. turn.asks: the record has a
+ *  call of a tool that waits to be allowed. */
+export function settleActivity(session: Session, turn: { open: boolean; since: number; listed?: boolean; asks?: boolean }, live: Live, now = Date.now()): void {
   if (session.activity === "archived") return;
   const recent = now - session.updatedAt < QUIET;
   let running = turn.open && recent;
@@ -103,7 +155,12 @@ export function settleActivity(session: Session, turn: { open: boolean; since: n
   } else if (session.client === "codex" && turn.open && !recent && now - session.updatedAt < 3 * DAY) {
     // quiet with its turn open: at work still if a process that was there when the turn began has its record open
     running = live.codexHolders(session.recordPath).some((started) => started <= turn.since + 5000);
+  } else if ((session.client === "antigravity" || session.client === "agy") && turn.open && !recent && now - session.updatedAt < 3 * DAY) {
+    // quiet with its turn open: at work still if its client's list says so and a process of that client has it loaded.
+    // A client that died at work left its list saying so, and holds nothing.
+    running = Boolean(turn.listed) && live.agyHolds(session.recordPath, session.client);
   }
+  if (running && turn.asks) needs = "approval"; // quiet because it waits to be allowed what its record says it asked for
   session.activity = running ? "running" : now - session.updatedAt < DAY ? "waiting" : "idle";
   if (needs) session.needs = needs;
   else delete session.needs;
