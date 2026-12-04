@@ -81,5 +81,9 @@ gemini extensions uninstall context-flow
 - 같은 날 이 `context-flow` 폴더를 확인용 저장소의 `.agents/plugins/`에 두고 조각 하나를 걸어 둔 뒤 앱에서 말을 쳤습니다. 앱을 다시 켜지 않아도 훅이 불려 조각이 실렸고, 모델이 조각의 글을 되짚었고, 받은 대화의 기록에서 표식을 찾아 실선이 생겼습니다. 이때 앱의 훅 프로세스에는 환경 변수를 넘길 수 없어 `hooks.json`의 명령 앞에 `CONTEXT_FLOW_HOME`을 붙인 사본을 썼습니다. `agy plugin install`이 `~/.gemini/config/plugins/context-flow`에 복사하는 것은 홈을 바꾼 시험 폴더에서만 확인했습니다.
 - 2026-12-03, agy CLI 1.5.5. 확인용 저장소의 `.agents/hooks.json`에 둔 PreInvocation 훅을 CLI 대화에서도 불렀습니다. 넘어오는 값은 앱과 같은 `conversationId`, `invocationNum`에 `rootConversationId`가 더 있습니다. 사용자 범위로 설치한 플러그인이 CLI 대화에 조각을 싣는 것은 확인하지 못했습니다.
 - 2026-12-03, Gemini CLI 0.72.0. 개인 Google 계정 로그인이 거절되고 API 키가 없어, 모델이 조각을 받아 답하는 것까지는 확인하지 못했습니다. 따로 만든 `GEMINI_CLI_HOME`에 이 폴더를 확장으로 연결하거나 설치하고 가짜 API 키로 돌려, BeforeAgent 훅이 불려 조각을 가져가고 세션 기록의 사용자 메시지에 `<hook_context>`로 남는 것까지 확인했습니다.
+- 2026-12-04, 이 컴퓨터의 실제 홈에 위의 명령대로 설치하고, 서비스로 띄운 서버에서 조각을 걸어 둔 뒤 그 클라이언트에서 말을 쳤습니다([#115](https://github.com/jeff8287/context-flow/issues/115)).
+  - agy CLI 1.5.24. `agy plugin install`로 설치한 플러그인이 터미널의 `agy --conversation <id> -p …`(print 모드)에도 불려 조각이 실렸습니다. 받은 대화의 기록에 표식이 남았고, 화면의 그 대화에 실선이 생겼고, 모델이 조각의 글(Gemini 앱 대화의 답 한 줄)을 그대로 답했습니다.
+  - Gemini 앱 1.150.3. 같은 플러그인으로, 앱 창에서 친 말에 조각이 실렸습니다. 앱은 그 턴에 'Hook Json PreInvocation' 단계를 보였고, 기록에 표식이 남아 실선이 생겼습니다. agy CLI 대화의 요청 한 줄(한국어)을 조각으로 걸었을 때 모델이 그 글을 글자 그대로 답했습니다. 사본에 `CONTEXT_FLOW_HOME`을 붙이지 않아도, 서비스로 띄운 서버의 저장소(`~/.context-flow`)를 그대로 썼습니다.
+  - Gemini CLI 0.72.0. `gemini extensions install … --consent`로 설치하니 화면이 확장을 '준비됨'으로 읽었습니다. 이 컴퓨터의 설정은 개인 계정 로그인이라 모델을 부르기 전에 거절되고 BeforeAgent 훅도 불리지 않았습니다. 같은 명령으로 따로 만든 `GEMINI_CLI_HOME`에 설치하고 가짜 API 키로 돌리면, 훅이 조각을 가져가고 기록에 `<hook_context>`로 남은 뒤 API 오류로 그 요청이 되감겼습니다.
 
 저장소의 데모(`npm run demo`)는 클라이언트를 대역으로 바꾸되 이 훅 스크립트는 그대로 부릅니다.
