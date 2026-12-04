@@ -246,7 +246,7 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
     assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
     // A conversation of the agy CLI is begun from here: the CLI opens it and gives it its id, the model chosen is asked
     // for, and the piece attached goes with its first request. It runs like no session: its client's own way.
-    assert.deepEqual((await (await fetch(at + "/api/projects")).json()).clients, { codex: true, claude: true, agy: true });
+    assert.deepEqual((await (await fetch(at + "/api/projects")).json()).clients, { codex: true, claude: true, gemini: true, agy: true });
     const answer = [...bodies.values()].find((item) => item.sessionId === SESSIONS.message.id && item.kind === "answer")!;
     const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
     const begun = await post("/api/new", { project, client: "agy", text: "이 안내를 확인 메일에도 넣을지 봐줘", pieces: [piece], model: "demo-agy-mini" });
@@ -278,6 +278,109 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
     assert.match(said(await hear(plain.body.turn, true)), /이번 답의 모델: demo-agy-default/);
     // a session of the agy CLI is nothing to run like
     assert.equal((await post("/api/new", { project, client: "agy", text: "x", like: AGY_SESSION.id })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
+
+test("a Gemini CLI session is carried on and begun over ACP like one of the agy CLI: it answers with the model the CLI is set to unless one is chosen, asks on the screen before it changes a file, and is not forked nor summed up", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  /** The events of a turn as the screen hears them, answering each request for approval as it comes. */
+  const hear = async (turn: string, allow: boolean) => {
+    const heard: Record<string, any>[] = [];
+    const stream = await fetch(at + "/api/turn/stream?turn=" + turn);
+    let rest = "";
+    for await (const chunk of stream.body!) {
+      rest += Buffer.from(chunk).toString("utf8");
+      for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+        const event = JSON.parse(rest.slice(0, end).replace(/^data: /, ""));
+        rest = rest.slice(end + 2);
+        heard.push(event);
+        if (event.t === "ask") assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+      }
+    }
+    return heard;
+  };
+  const said = (heard: Record<string, any>[]) => heard.filter((event) => event.t === "text").map((event) => event.d).join("");
+  const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const project = PROJECTS.web.id;
+  const of = (snapshot: Snapshot, id: string) => snapshot.sessions.find((one) => one.id === id)!;
+  try {
+    assert.deepEqual((await (await fetch(at + "/api/models?client=gemini")).json()).models.map((one: { id: string }) => one.id), ["auto", MODEL.gemini, "gemini-2.5-pro"]);
+    const before = of((await read()).snapshot, GEMINI_SESSION.id).counts;
+    // Carried on: the session is loaded and goes on with the model the CLI is set to (the one its last turn ran on is
+    // not asked for again), a picture goes along, and what it asks to be allowed is answered here.
+    const sent = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "안내 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const heard = await hear(sent.body.turn, true);
+    const ask = heard.find((event) => event.t === "ask");
+    assert.equal(ask?.title, "파일을 고쳐도 될까요?");
+    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 안내 문구를 고쳐줘$/);
+    assert.ok(heard.some((event) => event.t === "step" && event.kind === "change" && event.label === "NOTES.md"));
+    assert.deepEqual(heard.at(-1), { t: "done", ok: true });
+    assert.match(said(heard), /함께 받은 그림 1개: image\/png/);
+    assert.doesNotMatch(said(heard), /이번 답의 모델/);
+    assert.match(said(heard), /NOTES\.md에 한 줄을 적었습니다/);
+    let { snapshot, bodies } = await read();
+    assert.equal([...bodies.values()].filter((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "prompt").at(-1)?.text, "안내 문구를 고쳐줘");
+    assert.deepEqual([of(snapshot, GEMINI_SESSION.id).counts, of(snapshot, GEMINI_SESSION.id).model], [{ prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 }, MODEL.gemini]);
+    // refused, it changes nothing and no change is read; a model chosen is asked for
+    const refused = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "다시 고쳐줘", model: "gemini-2.5-pro" });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    const heardAgain = await hear(refused.body.turn, false);
+    assert.ok(heardAgain.some((event) => event.t === "answered" && event.allow === false));
+    assert.match(said(heardAgain), /허락을 받지 못해 NOTES\.md는 고치지 않았습니다/);
+    assert.match(said(heardAgain), /이번 답의 모델: gemini-2\.5-pro/);
+    ({ snapshot, bodies } = await read());
+    assert.deepEqual([of(snapshot, GEMINI_SESSION.id).counts.changes, of(snapshot, GEMINI_SESSION.id).model, of(snapshot, GEMINI_SESSION.id).activity === "running"], [before.changes + 1, "gemini-2.5-pro", false]);
+    // what is said next goes with what the CLI is set to again: the model of the last turn is not the session's own
+    const next = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "한 줄로 줄여줘" });
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.doesNotMatch(said(await hear(next.body.turn, true)), /이번 답의 모델/);
+    // a Gemini CLI session is not forked from here
+    const first = [...bodies.values()].find((one) => one.sessionId === GEMINI_SESSION.id && one.kind === "prompt")!;
+    assert.equal((await post("/api/fork", { project, session: GEMINI_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+    // Begun from here: the CLI opens the session and gives it its id, the model chosen is asked for, and the piece
+    // attached goes with its first request. It runs like no session: the CLI's own way.
+    const answer = [...bodies.values()].find((item) => item.sessionId === SESSIONS.message.id && item.kind === "answer")!;
+    const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
+    const begun = await post("/api/new", { project, client: "gemini", text: "이 안내가 도움말과 맞는지 봐줘", pieces: [piece], model: "gemini-2.5-pro" });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    assert.deepEqual([begun.body.client, begun.body.cwd, begun.body.model, begun.body.session === GEMINI_SESSION.id], ["gemini", PROJECTS.web.root, "gemini-2.5-pro", false]);
+    const heardNew = await hear(begun.body.turn, true);
+    assert.deepEqual(heardNew.at(-1), { t: "done", ok: true });
+    assert.match(said(heardNew), /요청: “이 안내가 도움말과 맞는지 봐줘”/);
+    assert.match(said(heardNew), /함께 받은 조각 1개/);
+    assert.match(said(heardNew), /이번 답의 모델: gemini-2\.5-pro/);
+    // it is read as a session of Gemini CLI in the project its folder is in, with the line of the piece it was given
+    ({ snapshot, bodies } = await read());
+    const fresh = of(snapshot, begun.body.session);
+    assert.deepEqual([fresh.client, fresh.projectId, fresh.cwd, fresh.model, fresh.title, fresh.counts], ["gemini", project, PROJECTS.web.root, "gemini-2.5-pro", "이 안내가 도움말과 맞는지 봐줘", { prompts: 1, answers: 1, changes: 0 }]);
+    assert.ok(snapshot.links.some((link) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
+    // and is carried on like the other; it is neither forked nor summed up, and no session is one to run like
+    const more = await post("/api/send", { project, session: begun.body.session, text: "한 줄로 줄여줘" });
+    assert.equal(more.status, 200, JSON.stringify(more.body));
+    assert.deepEqual((await hear(more.body.turn, true)).at(-1), { t: "done", ok: true });
+    ({ snapshot, bodies } = await read());
+    assert.equal(of(snapshot, begun.body.session).counts.prompts, 2);
+    assert.equal((await post("/api/summary", { project, session: begun.body.session })).status, 400);
+    assert.equal((await post("/api/new", { project, client: "gemini", text: "x", like: GEMINI_SESSION.id })).status, 400);
+    // with no model chosen it is begun with what the CLI is set to
+    const plain = await post("/api/new", { project, client: "gemini", text: "설정대로 시작" });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal(plain.body.model, null);
+    assert.doesNotMatch(said(await hear(plain.body.turn, true)), /이번 답의 모델/);
+    // typed in its own terminal (demo:say), a session begun here is found by the beginning of its id
+    assert.match(say(begun.body.session.slice(0, 8), "터미널에서 이어서 물어볼게"), /세션의 창에서 말을 쳤습니다/);
+    assert.equal(of((await read()).snapshot, begun.body.session).counts.prompts, 3);
   } finally {
     await served.close();
   }
@@ -472,7 +575,7 @@ test("with no project to begin it in, a first session is begun in a folder the p
       assert.equal((await post("/api/new", { client: "claude", text: "x", cwd, pieces })).status, 400);
     }
     // each with a model chosen in the window, for a session of any client one is begun with
-    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"], ["agy", folder, "demo-agy-mini"]] as const) {
+    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"], ["agy", folder, "demo-agy-mini"], ["gemini", join(folder, "src"), "gemini-2.5-pro"]] as const) {
       const begun = await post("/api/new", { client, text: "첫 세션 시험", cwd, model });
       assert.equal(begun.status, 200, JSON.stringify(begun.body));
       assert.deepEqual([begun.body.cwd, begun.body.model], [cwd, model]);

@@ -52,7 +52,7 @@ export const OUTSIDE = { name: "seat-ops", root: join(WORK, "seat-ops") };
 /** The Claude Code session that worked there. */
 export const OUTSIDE_SESSION = { id: id(17), title: "예약 실패 건수 뽑기" };
 
-export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1", agy: "demo-agy-1" };
+export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1", gemini: "gemini-2.5-flash-lite", agy: "demo-agy-1" };
 
 /** Point this process, and whatever it starts, at the demo's records instead of the person's own. */
 export function useDemoHomes(): void {
@@ -66,11 +66,11 @@ export function useDemoHomes(): void {
 }
 
 /** Put the demo's stand-ins (demo/agent.ts) where the tool looks for the clients it starts: it then starts them the
- *  way it starts Codex, Claude Code and the agy CLI. */
+ *  way it starts Codex, Claude Code, Gemini CLI and the agy CLI. */
 export function useStandIns(): void {
   const bin = join(HOME, "bin");
   mkdirSync(bin, { recursive: true });
-  for (const client of ["claude", "codex", "agy"]) {
+  for (const client of ["claude", "codex", "gemini", "agy"]) {
     const path = join(bin, client);
     writeFileSync(path, "#!/bin/sh\nexec \"" + process.execPath + "\" --disable-warning=ExperimentalWarning \"" + join(ROOT, "demo", "agent.ts") + "\" " + client + " \"$@\"\n");
     chmodSync(path, 0o755);

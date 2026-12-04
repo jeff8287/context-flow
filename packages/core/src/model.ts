@@ -4,12 +4,12 @@
 /** antigravity: the Code Mode of the Gemini desktop app, shown as "Gemini 앱". agy: the CLI that comes with that app
  *  (agy), which keeps its conversations apart from the app's: shown as "agy CLI". */
 export type Client = "codex" | "claude" | "gemini" | "antigravity" | "agy";
-/** The clients whose sessions this tool carries on. The sessions of the others are read here and carried on where they were begun. */
-export type TalkingClient = "codex" | "claude" | "agy";
+/** The clients whose sessions this tool carries on. The sessions of the other (the Gemini app) are read here and carried on where they were begun. */
+export type TalkingClient = "codex" | "claude" | "gemini" | "agy";
 /** The clients this tool also begins sessions of. */
-export type StartingClient = "codex" | "claude" | "agy";
+export type StartingClient = "codex" | "claude" | "gemini" | "agy";
 /** The clients a session of which this tool forks: to say a request of it again, to go on from one of its answers, or
- *  to have it summed up on a copy that is not kept. The agy CLI offers no way to fork a conversation. */
+ *  to have it summed up on a copy that is not kept. Gemini CLI and the agy CLI offer no way to fork a conversation. */
 export type ForkingClient = "codex" | "claude";
 
 /** A project as the Codex sidebar has it: a name and the folders it covers. A Claude Code or Gemini CLI session belongs by its folder. */

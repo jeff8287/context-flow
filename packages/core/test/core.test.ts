@@ -26,9 +26,9 @@ import { LABEL, servicePath, servicePlist } from "../src/service.ts";
 import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
 import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
-import { startNew, type Turn } from "../src/talk.ts";
+import { acpFailure, startNew, type Turn } from "../src/talk.ts";
 import { update, updateState } from "../src/update.ts";
-import { forks, starts, typed } from "../src/util.ts";
+import { forks, keepsModel, runsLike, starts, talks, typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
@@ -644,12 +644,25 @@ test("a session begun from here works where its first piece came from and runs l
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", cwd: "/elsewhere" }), { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" });
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", like: "claude" }), { error: "따를 세션을 찾지 못했습니다" }); // a session of the other client is nothing to go by
   assert.equal(plan({ client: "claude", cwd: "/work/app/sub/deeper" }).cwd, "/work/app/sub/deeper");
-  // a conversation of the agy CLI works where its piece came from too, and runs like none: the CLI's own way
+  // a session of Gemini CLI or the agy CLI works where its piece came from too, and runs like none: the CLI's own way
+  assert.deepEqual([plan({ client: "gemini", from: "sub" }).cwd, plan({ client: "gemini", from: "sub" }).like, plan({ client: "gemini" }).likes], ["/work/app/sub", null, []]);
   const agy = plan({ client: "agy", from: "sub" });
   assert.deepEqual([agy.cwd, agy.like, agy.likes], ["/work/app/sub", null, []]);
   assert.deepEqual(freshPlan(project, sessions, { client: "agy", like: "agy" }), { error: "따를 세션을 찾지 못했습니다" });
-  // a session is begun with Codex, Claude Code or the agy CLI; only the first two fork one
-  assert.deepEqual((["codex", "claude", "agy", "gemini", "antigravity"] as const).map((client) => [starts(client), forks(client)]), [[true, true], [true, true], [true, false], [false, false], [false, false]]);
+  // a session is begun with Codex, Claude Code, Gemini CLI or the agy CLI, and carried on; only the first two fork
+  // one, and only they have a session run like another; a Gemini CLI session alone does not keep the model of its last turn
+  assert.deepEqual((["codex", "claude", "gemini", "agy", "antigravity"] as const).map((client) => [starts(client), talks(client), forks(client), runsLike(client), keepsModel(client)].map(Number).join("")),
+    ["11111", "11111", "11000", "11001", "00001"]);
+  // What the two CLIs say when they refuse is said so that the person knows what to do. Gemini CLI hands on what the
+  // API said as JSON within JSON, and says why a session was not found beside "Internal error".
+  assert.match(acpFailure("gemini", { code: -32000, message: "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google" }, "가 새 대화를 열지 못했습니다: "), /^개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없습니다.*agy CLI로 시작해 주세요$/);
+  assert.match(acpFailure("gemini", { code: -32000, message: "Gemini API key is missing or not configured." }, "가 새 대화를 열지 못했습니다: "), /^Gemini CLI에 로그인돼 있지 않습니다/);
+  const fromApi = JSON.stringify({ error: { message: JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), code: 400, status: "Bad Request" } });
+  assert.match(acpFailure("gemini", { code: 400, message: fromApi }, "가 말을 받지 않았습니다: "), /^Gemini API 키가 맞지 않습니다/);
+  assert.equal(acpFailure("gemini", { code: 429, message: JSON.stringify({ error: { message: "Quota exceeded for this model." } }) }, "가 말을 받지 않았습니다: "), "Gemini CLI가 말을 받지 않았습니다: Quota exceeded for this model.");
+  assert.equal(acpFailure("gemini", { code: -32603, message: "Internal error", data: { details: "Invalid session identifier \"abc\".\n  Searched for sessions in /x/chats." } }, "가 이 대화를 불러오지 못했습니다: "), "Gemini CLI가 이 대화를 불러오지 못했습니다: Invalid session identifier \"abc\".");
+  assert.match(acpFailure("agy", { code: -32000, message: "Authentication required" }, "가 시작하지 못했습니다: "), /^agy CLI에 로그인돼 있지 않습니다/);
+  assert.equal(acpFailure("agy", { code: -32603, message: "trajectory not found: abc" }, "가 이 대화를 불러오지 못했습니다: "), "agy CLI가 이 대화를 불러오지 못했습니다: trajectory not found: abc");
 });
 
 test("a turn that has gone quiet is still at work when its client's live process says so, and not when that process is gone", () => {

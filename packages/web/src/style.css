@@ -536,8 +536,8 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 #app.side-off #new-float { display: inline-grid; }
 #app.frozen #new-session, #app.frozen #new-float { display: none; }
 .talk.fresh { gap: 10px; }
-.client-pick { flex: none; display: flex; flex-wrap: wrap; gap: 8px; }
-.client { flex: 1 1 auto; min-width: max-content; display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 12px; border: 1.5px solid var(--edge); border-radius: 12px; background: var(--surface); color: var(--muted); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.client-pick { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.client { min-width: 0; display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 12px; border: 1.5px solid var(--edge); border-radius: 12px; background: var(--surface); color: var(--muted); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .client:hover { border-color: var(--edge-strong); }
 .client.on { border-color: var(--ink); color: var(--ink); }
 .client.on .sw { border-color: var(--ink); background: var(--ink); }
