@@ -706,7 +706,7 @@ function widen(added?: string) {
     if ([...picks].filter((id) => mine.has(id)).length >= 3) break;
     picks.add(session.id);
   }
-  for (const id of picks) { colorOf(id); state.on.add(id); }
+  for (const id of picks) state.on.add(id);
 }
 
 /** The pane in which a new session is begun. Which client it was begun with last is kept. */
@@ -757,7 +757,6 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
   if (how === "widen") widen(added);
   if (how === "fresh") {
     state.on = new Set();
-    state.colors = new Map();
     state.open = null;
     state.edge = null;
     state.trace = null;
@@ -771,7 +770,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
     el<HTMLElement>("chat").hidden = true;
     // an exported record opens the way it was when it was exported, the same for everyone who opens it
     const set = (state.bundle?.view.on ?? []).filter((one) => state.sessions.has(one));
-    for (const one of set.length ? set : defaults()) { colorOf(one); state.on.add(one); }
+    for (const one of set.length ? set : defaults()) state.on.add(one);
   }
   render();
   if (state.trace?.shown) drawTrace();
@@ -871,7 +870,7 @@ function announce(list: Notice[]) {
   for (const notice of list) {
     if (!gone && state.open === notice.sessionId) continue; // the person is looking at that very talk
     const open = () => act.openChat(notice.sessionId);
-    if (tells.page) card(notice.title, noticeLine(notice), { tone: notice.kind, color: state.colors.get(notice.sessionId), open });
+    if (tells.page) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
     if (!gone) continue;
     unseen += 1;
     if (!tells.system || !allowed()) continue;

@@ -136,7 +136,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
     });
     const sources = items.filter((item) => item.kind !== "prompt");
     const hits: { s: number; p: number; window: string }[] = [];
-    const spread = new Map<string, Set<string>>(); // for a window that is in some prompt: the sessions whose items hold it
+    const spread = new Map<string, Map<string, number>>(); // when each session first said a window
     sources.forEach((source, s) => {
       const text = flatOf(source);
       for (let p = 0; p + K <= text.length; p += 1) {
@@ -144,16 +144,21 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
         const window = text.substr(p, K);
         if (!index.has(window)) continue;
         hits.push({ s, p, window });
-        const where = spread.get(window);
-        if (where) where.add(topOf(source.sessionId));
-        else spread.set(window, new Set([topOf(source.sessionId)]));
+        const where = spread.get(window) ?? new Map<string, number>();
+        const id = topOf(source.sessionId);
+        where.set(id, Math.min(where.get(id) ?? Infinity, source.at));
+        spread.set(window, where);
       }
     });
+    // Words become common when enough sessions have said them. Later answers cannot erase an earlier paste.
+    const commonSince = new Map<string, number>();
+    for (const [window, where] of spread) {
+      if (where.size >= COMMON) commonSince.set(window, [...where.values()].sort((a, b) => a - b)[COMMON - 1]);
+    }
     const found = new Map<number, Map<number, Seg[]>>(); // prompt -> source -> the stretches they share
     const had = new Map<number, Set<number>>(); // prompt -> the sources its session was given when it was made
     const up = new Map<string, Map<string, number>>();
     for (const hit of hits) {
-      if (spread.get(hit.window)!.size >= COMMON) continue;
       const source = sources[hit.s];
       const list = index.get(hit.window)!;
       // typed by a person before the agent said it: the agent was saying it back, and the words are the person's
@@ -165,7 +170,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
         const t = list[at];
         const q = list[at + 1];
         const prompt = prompts[t];
-        if (!fresh.has(prompt.id) || source.at >= prompt.at || from === prompt.sessionId) continue;
+        if (!fresh.has(prompt.id) || source.at >= prompt.at || from === prompt.sessionId || (commonSince.get(hit.window) ?? Infinity) < prompt.at) continue;
         let above = up.get(prompt.sessionId);
         if (!above) up.set(prompt.sessionId, (above = inherits(prompt.sessionId)));
         // What the session was given is looked at like anything else, so that a stretch it accounts for is not

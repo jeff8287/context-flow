@@ -651,6 +651,7 @@ function watchSelection() {
       if (item && start !== null && end !== null && end > start && item.text.slice(start, end).trim()) {
         chosen = { itemId: item.id, start, end: Math.min(end, item.text.length) };
         const box = range.getBoundingClientRect();
+        pick.style.setProperty("--c", colorOf(item.sessionId));
         pick.hidden = false;
         pick.style.left = Math.max(8, Math.min(window.innerWidth - pick.offsetWidth - 8, box.right - pick.offsetWidth)) + "px";
         pick.style.top = Math.min(window.innerHeight - pick.offsetHeight - 8, box.bottom + 6) + "px";
@@ -1952,7 +1953,7 @@ const follow_ = (link: Link) => act.openTrace({ sessionId: link.from.sessionId, 
 function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   const found = link.grade === "paste"; // not in any record: found by matching text
   const card = h("div", "ctx-card" + (found ? " found" : ""));
-  card.style.setProperty("--c", colorOf(owner(link.from.sessionId)?.id ?? link.from.sessionId));
+  card.style.setProperty("--c", colorOf(link.from.sessionId));
   const other = owner(facing === "to" ? link.to.sessionId : link.from.sessionId)?.id ?? link.from.sessionId;
   const head = h("div", "ctx-meta");
   const kind = LINK[link.kind] + (found ? " 흔적" : "") + (link.summary ? " · 요약" : "");

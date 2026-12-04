@@ -13,6 +13,8 @@
 
 화면에서 내보낼 세션만 지도에 켜고, 왼쪽 위의 내보내기 단추를 눌러 '화면 파일로 내보내기' 또는 '묶음 파일로 내보내기'를 고릅니다. 켠 세션과 거기 딸린 서브에이전트·곁가지 대화가 들어갑니다. 타일을 손으로 옮겨 두었으면 그 자리도 함께 갑니다. 프로젝트 여럿을 함께 올린 지도도 그대로 내보냅니다.
 
+세션색은 파일을 열 때 다시 계산합니다. 지도의 일부 세션만 내보내도 같은 색을 낼 수 있도록, 파일에는 앞선 세션의 순서와 관계를 익명 번호로 담습니다. 이 정보에서 앞선 세션의 개수와 관계를 알 수 있습니다. 양쪽 세션이 함께 들어간 연결만 파일에서 보이므로 받은 조각 띠도 그 연결로 그립니다.
+
 같은 메뉴의 '내 이름 가리고 내보내기'를 켜면 이 컴퓨터 사용자의 이름(홈 폴더 이름)이 가려집니다. 그 아래 칸에 더 가릴 낱말을 쉼표로 적습니다. 화면에 보이는 기록은 바뀌지 않고 내보내는 파일만 가려집니다.
 
 명령줄에서도 됩니다.
@@ -52,12 +54,14 @@ npm run export -- <프로젝트> --out 가림.html --mask --mask-words 낱말,�
 ```
 { "kind": "context-flow-bundle", "version": 1, "madeAt": <ms>,
   "snapshot": { "project", "sessions": [...], "items": [글 없는 항목 목록], "links": [...], "overlaps": [...], "notes": [...] },
+  "colourHistory"?: { "starts": [...], "shown": [[세션 id, 시작 번호], …] },
   "items": [ { "id": "<세션 id>:<번호>", "sessionId", "kind": "prompt|answer|change", "at": <ms>, "text", "path"?, "added"? } ],
   "view": { "on": [처음 켜질 세션 id], "theme": "light|dark", "spots": [[세션 id, x, y], …] } }
 ```
 
 - `links[].grade`는 `recorded`(기록에 남은 것) 또는 `paste`(글자를 견줘 찾은 것)입니다. `kind`는 fork, spawn, subagent, side, import, transfer, paste 가운데 하나입니다.
 - `links[].from`과 `to`는 세션, 항목, 글자 범위(`start`, `end`)입니다. 붙여넣기는 `parts`에 맞은 구간들이 있습니다.
+- `colourHistory`는 일부 세션을 내보낼 때 들어갑니다. `starts`는 색을 계산하는 순서대로 익명 번호를 부여하고, 각 시작의 부모·사본 여부와 당시 사용 중이던 앞선 세션을 담습니다. `shown`은 그 번호와 실제로 내보낸 세션을 잇습니다.
 - `view.spots`는 손으로 옮긴 타일의 자리(지도 좌표)입니다. 옮긴 것이 없으면 없습니다.
 - `snapshot.projects`는 여러 프로젝트의 지도에서 내보냈을 때만 있습니다. 그때 `sessions[].projectId`가 그 가운데 하나를 가리킵니다. 한 프로젝트의 묶음에서는 모든 세션의 `projectId`가 묶음의 id(`bundle:…`)입니다.
 - 꼴의 정의는 `packages/core/src/bundle.ts`와 `model.ts`에 있습니다.

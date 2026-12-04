@@ -185,6 +185,7 @@ export function readCodexThreads(project: Project, assigned: Map<string, string>
         title: oneLine(row.name || withoutPieces(typed(row.title ?? "")) || withoutPieces(typed(row.first_user_message ?? "")) || "(제목 없음)", 80),
         model: row.model,
         startedAt: row.created_at_ms ?? 0,
+        ...(copied && Number.isFinite(copied.at) && copied.at > 0 ? { importedAt: copied.at } : {}),
         updatedAt: row.updated_at_ms ?? 0,
         origin,
         parentId,
