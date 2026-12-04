@@ -209,6 +209,8 @@ const EDGE = 1.5;
  *  under the room between two dots (DOT_PX), so that heads that meet one tile at different heights stand apart. */
 const TIP_PX = 10;
 const WING = 0.6;
+/** Close up, how many lines besides its own a label of a line may lie on before it comes down a size. */
+const CROWD = 1;
 /** How many dots a tile's column holds at zoom k: none from further off than NEAR. */
 const dotsAt = (k: number) => (k < NEAR ? 0 : Math.floor((COLUMN.room * k) / DOT_PX) + 1);
 /** How wide the list in a label may be, close up: it must fit in the room between two columns. */
@@ -526,6 +528,15 @@ export function drawMap() {
   }
   const fan = d3.group(flows, (flow) => flow.from + " " + flowLabel(flow));
   const said = new Set<string>();
+  // The labels are put on once every line is drawn: close up, where a label goes depends on where all the lines run.
+  const runs = new Map<Strand, [number, number][]>();
+  const labels: (() => void)[] = [];
+  /** How many lines other than this one run through a label put there. */
+  const crowd = ([x, y]: [number, number], room: { w: number; h: number }, self: Strand) => {
+    let count = 0;
+    for (const [other, along] of runs) if (other !== self && along.some(([px, py]) => Math.abs(px - x) < room.w / 2 + 2 && Math.abs(py - y) < room.h / 2 + 2)) count += 1;
+    return count;
+  };
   for (const strand of strands) {
     const { flow } = strand;
     const a = at(flow.from);
@@ -626,52 +637,78 @@ export function drawMap() {
     // Drawn so, the line may still run behind a tile (a tile that was moved; a session of another project; a row that
     // has no gap where the line needs one), or through the part of a project it has nothing to do with. It is then
     // led round the tiles, at right angles, and its label sits on it.
-    if (astray(sampled(curves.length ? curves : [bend]), flow.from, flow.to)) {
+    let along = sampled(curves.length ? curves : [bend]); // where the line runs, close enough together that no label fits between
+    if (astray(along, flow.from, flow.to)) {
       const way = route(grid(), a, b, { lift, head: headSize, home: homeOf(flow.from, flow.to), fromY: strand.fromY, toY: strand.toY });
       if (way) {
         d = rounded(way.points);
         head = headOf(way, b);
         places = restsOn(way.points);
+        along = sampled(way.points.slice(1).map((point, at) => [...way.points[at], ...point]));
       }
     }
-    if (!places.length) places = [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78].map((t) => onCurve(bend, t)); // along the curve: its middle first, then further and further towards either end
+    // along the curve: its middle first, then further and further towards either end (close up, nearer the ends too:
+    // where the lines come together at a tile, a label may have to go further from it)
+    if (!places.length) places = [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78, ...(close ? [0.14, 0.86] : [])].map((t) => onCurve(bend, t));
+    runs.set(strand, along);
     const group = svg.append("g").attr("class", "link" + look).attr("data-a", flow.from).attr("data-b", flow.to).style("--c", color);
     group.append("path").attr("class", "pipe").attr("d", d);
     if (!look) group.append("path").attr("class", "beads").attr("d", d);
     group.append("path").attr("class", "head").attr("d", head);
     group.append("path").attr("class", "press").attr("d", d).on("click", () => act.openEdge(flow.from, flow.to)).append("title").text(tip);
     if (!strand.labelled) continue; // close up, a flow drawn as several lines has its label on the first
-    // Several sessions that came out of the same one the same way share one label, where the lines leave it. (Close up,
-    // only while they all leave by one dot: lines that leave by different dots have a label each, on its own line.)
-    const together = fan.get(flow.from + " " + label)!;
-    const plain = together.every((one) => !one.waiting.length && one.links.every((link) => link.kind !== "transfer" && link.kind !== "paste") && at(one.to).x > a.x + 1);
-    const heights = new Set(strands.filter((one) => together.includes(one.flow)).map((one) => one.fromY ?? a.cy));
-    if (together.length > 1 && plain && heights.size === 1) {
-      if (said.has(flow.from + " " + label)) continue;
-      said.add(flow.from + " " + label);
-      taken.push({ x: a.r + 36, y: y1, ...size(label) });
-      pill(a.r + 36, y1, "flow", color, label, "‘" + name(flow.from) + "’에서 " + together.length + "개 세션으로 · " + label, flow.from, together.map((one) => one.to).join(" "), "", () => act.openEdge(flow.from, null));
-    } else {
-      const went = [...flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").map((link) => link.excerpt ?? ""), ...flow.waiting.map((piece) => piece.excerpt)].filter(Boolean);
-      // A label stays on its own line (off it, nobody could tell whose it is) and keeps off the other labels and off
-      // the tiles. Where there is no room for that, what it lists gives way first; then the label comes down to a
-      // mark (how many pieces went, or a bare dot) that says the rest when the pointer is on it. Only a mark may
-      // touch a tile, and it is put on another label only when its line has no free place at all.
-      const full = size(label, went.length);
-      const bare = size(label, 0);
-      const count = flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").length + flow.waiting.length;
-      const brief = count ? String(count) : "";
-      const small = tiny(brief);
-      const fits = (room: { w: number; h: number }, strict: boolean) => places.find(([x, y]) => open(x, y, room) && (!strict || clear(x, y, room)));
-      let room = full;
-      let spot = fits(full, true);
-      if (!spot) { room = bare; spot = fits(bare, true); }
-      if (!spot) { room = small; spot = fits(small, true) ?? fits(small, false) ?? places[0]; }
-      const [px, py] = spot;
-      taken.push({ x: px, y: py, ...room });
-      pill(px, py, "flow" + look, color, label, tip, flow.from, flow.to, "", () => act.openEdge(flow.from, flow.to), room === full ? went.map((text) => "“" + short(text, 24) + "”") : [], room === small ? brief : undefined);
-    }
+    labels.push(() => {
+      // Several sessions that came out of the same one the same way share one label, where the lines leave it. (Close up,
+      // only while they all leave by one dot: lines that leave by different dots have a label each, on its own line.)
+      const together = fan.get(flow.from + " " + label)!;
+      const plain = together.every((one) => !one.waiting.length && one.links.every((link) => link.kind !== "transfer" && link.kind !== "paste") && at(one.to).x > a.x + 1);
+      const heights = new Set(strands.filter((one) => together.includes(one.flow)).map((one) => one.fromY ?? a.cy));
+      if (together.length > 1 && plain && heights.size === 1) {
+        if (said.has(flow.from + " " + label)) return;
+        said.add(flow.from + " " + label);
+        taken.push({ x: a.r + 36, y: y1, ...size(label) });
+        pill(a.r + 36, y1, "flow", color, label, "‘" + name(flow.from) + "’에서 " + together.length + "개 세션으로 · " + label, flow.from, together.map((one) => one.to).join(" "), "", () => act.openEdge(flow.from, null));
+      } else {
+        const went = [...flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").map((link) => link.excerpt ?? ""), ...flow.waiting.map((piece) => piece.excerpt)].filter(Boolean);
+        // A label stays on its own line (off it, nobody could tell whose it is) and keeps off the other labels and off
+        // the tiles. Where there is no room for that, what it lists gives way first; then the label comes down to a
+        // mark (how many pieces went, or a bare dot) that says the rest when the pointer is on it. Only a mark may
+        // touch a tile, and it is put on another label only when its line has no free place at all.
+        const full = size(label, went.length);
+        const bare = size(label, 0);
+        const count = flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").length + flow.waiting.length;
+        const brief = count ? String(count) : "";
+        const small = tiny(brief);
+        // Close up, of the places where it fits, the one that the fewest other lines run through: in front of a tile that
+        // many lines come into, a label would hide which line goes where.
+        const fits = (room: { w: number; h: number }, strict: boolean) => {
+          const free = places.filter(([x, y]) => open(x, y, room) && (!strict || clear(x, y, room)));
+          if (!close) return free[0];
+          return free.reduce<[number, number] | undefined>((best, spot) => (best === undefined || crowd(spot, room, strand) < crowd(best, room, strand) ? spot : best), undefined);
+        };
+        let room = full;
+        let spot: [number, number] | undefined;
+        if (close) {
+          // Close up, the label comes down a size rather than lie on more than CROWD lines besides its own (a short line
+          // between two tiles that many lines come into has no place off them); where none does, the size and place
+          // with the fewest lines under it.
+          const tries = [full, bare, small].map((one) => ({ room: one, spot: fits(one, true) }));
+          const under = (one: (typeof tries)[number]) => (one.spot ? crowd(one.spot, one.room, strand) : Infinity);
+          const pick = tries.find((one) => under(one) <= CROWD) ?? tries.reduce((best, one) => (under(one) < under(best) ? one : best));
+          room = pick.spot ? pick.room : small;
+          spot = pick.spot ?? fits(small, false) ?? places[0];
+        } else {
+          spot = fits(full, true);
+          if (!spot) { room = bare; spot = fits(bare, true); }
+          if (!spot) { room = small; spot = fits(small, true) ?? fits(small, false) ?? places[0]; }
+        }
+        const [px, py] = spot;
+        taken.push({ x: px, y: py, ...room });
+        pill(px, py, "flow" + look, color, label, tip, flow.from, flow.to, "", () => act.openEdge(flow.from, flow.to), room === full ? went.map((text) => "“" + short(text, 24) + "”") : [], room === small ? brief : undefined);
+      }
+    });
   }
+  for (const place of labels) place();
   for (const tie of ties) {
     svg.append("path").attr("class", "link tieline").attr("data-a", tie.share.a).attr("data-b", tie.share.b).attr("d", tie.d);
     pill(tie.mx, tie.my, "share", "", tie.label, "둘 다 고친 파일: " + tie.share.files.join(", "), tie.share.a, tie.share.b, ICON.file, undefined, tie.share.files.length > 1 && tie.brief === undefined ? tie.share.files : [], tie.brief);
