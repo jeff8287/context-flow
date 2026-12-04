@@ -126,13 +126,15 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
   const antigravity = readAntigravitySessions(project);
   const agy = readAntigravitySessions(project, agyHome(), "agy");
   notes.push(...gemini.notes, ...antigravity.notes, ...agy.notes);
-  for (const transcript of [...gemini.transcripts, ...antigravity.transcripts, ...agy.transcripts]) {
+  const settled = (transcript: { session: Session; items: Item[] }, turn: Parameters<typeof settleActivity>[1]) => {
     const session = { ...transcript.session, projectId: project.id };
-    settleActivity(session, { open: transcript.open, since: 0 }, live, now);
+    settleActivity(session, turn, live, now);
     session.nowFile = session.activity === "running" ? fileBeingChanged(transcript.items) : null;
     sessions.push(session);
     items.push(...transcript.items);
-  }
+  };
+  for (const transcript of gemini.transcripts) settled(transcript, { open: transcript.open, since: 0 });
+  for (const transcript of [...antigravity.transcripts, ...agy.transcripts]) settled(transcript, { open: transcript.open, since: 0, listed: transcript.listed, asks: transcript.asks });
   // A copy Codex made of a Claude Code session, never talked to since, is the same conversation twice: keep the original.
   const have = new Set(sessions.map((session) => session.id));
   const copies = new Set(sessions.filter((session) => session.origin === "imported" && session.parentId && have.has(session.parentId) && session.counts.prompts <= (sessions.find((other) => other.id === session.parentId)?.counts.prompts ?? 0)).map((session) => session.id));

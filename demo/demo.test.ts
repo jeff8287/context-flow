@@ -13,7 +13,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -38,10 +38,10 @@ function say(session: string, text: string): string {
   return run.stdout;
 }
 
-test("the demo's records tell its story: a fork, a pasted finding, two pieces sent (one to another project), two files changed by two sessions", { skip }, async () => {
+test("the demo's records tell its story: two forks from different turns of one session, a pasted finding, two pieces sent (one to another project), two files changed by two sessions", { skip }, async () => {
   useDemoHomes();
   const made = await make();
-  assert.deepEqual(made.links, { fork: 1, subagent: 1, transfer: 2, paste: 1 });
+  assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 11, paste: 1 });
   const { snapshot } = await read();
   const paste = snapshot.links.find((link) => link.kind === "paste");
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
@@ -185,7 +185,119 @@ test("a message from the screen takes pictures, other files and another model al
   }
 });
 
-test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; it is not forked from here", { skip }, async () => {
+test("an agy CLI session is carried on over ACP: with its own model, a picture, and an approval asked on the screen; one is begun from here, with a piece and a model chosen; it is not forked nor summed up from here", { skip }, async () => {
+  useDemoHomes();
+  useStandIns();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  /** The events of a turn as the screen hears them, answering each request for approval as it comes (after a look
+   *  at whatever is to be seen while it waits). */
+  const hear = async (turn: string, allow: boolean, whileAsked?: () => Promise<void>) => {
+    const heard: Record<string, any>[] = [];
+    const stream = await fetch(at + "/api/turn/stream?turn=" + turn);
+    let rest = "";
+    for await (const chunk of stream.body!) {
+      rest += Buffer.from(chunk).toString("utf8");
+      for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+        const event = JSON.parse(rest.slice(0, end).replace(/^data: /, ""));
+        rest = rest.slice(end + 2);
+        heard.push(event);
+        if (event.t === "ask") {
+          await whileAsked?.();
+          assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+        }
+      }
+    }
+    return heard;
+  };
+  const said = (heard: Record<string, any>[]) => heard.filter((event) => event.t === "text").map((event) => event.d).join("");
+  const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const project = PROJECTS.web.id;
+  try {
+    assert.deepEqual((await (await fetch(at + "/api/models?client=agy")).json()).models.map((one: { id: string }) => one.id), ["demo-agy-default", MODEL.agy, "demo-agy-mini"]);
+    const before = (await read()).snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!.counts;
+    const sent = await post("/api/send", { project, session: AGY_SESSION.id, text: "메일 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    // While it waits to be allowed, its record alone says so, as the real CLI's does: read with nothing known of this
+    // server's turns, as a session waiting in a terminal is read, it is at work and waits for approval.
+    const state = async () => {
+      const one = (await read()).snapshot.sessions.find((session) => session.id === AGY_SESSION.id)!;
+      return [one.activity, one.needs];
+    };
+    let whileAsked: unknown;
+    const heard = await hear(sent.body.turn, true, async () => { whileAsked = await state(); });
+    assert.deepEqual(whileAsked, ["running", "approval"]);
+    assert.deepEqual(await state(), ["waiting", undefined]); // allowed: the step is done, and the list says the turn ended
+    const ask = heard.find((event) => event.t === "ask");
+    assert.equal(ask?.title, "파일을 고쳐도 될까요?");
+    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 메일 문구를 고쳐줘$/); // the line it is put after, and the line put
+    assert.ok(heard.some((event) => event.t === "step" && event.kind === "change" && event.label === "NOTES.md"));
+    assert.deepEqual(heard.at(-1), { t: "done", ok: true });
+    assert.match(said(heard), /함께 받은 그림 1개: image\/png/);
+    assert.doesNotMatch(said(heard), /이번 답의 모델/); // it went on with the model it ran on, though it was loaded with the CLI's own
+    assert.match(said(heard), /NOTES\.md에 한 줄을 적었습니다/);
+    assert.match(readFileSync(join(PROJECTS.web.root, "NOTES.md"), "utf8"), /- 메일 문구를 고쳐줘/);
+    let { snapshot, bodies } = await read();
+    assert.equal([...bodies.values()].filter((item) => item.sessionId === AGY_SESSION.id && item.kind === "prompt").at(-1)?.text, "메일 문구를 고쳐줘");
+    assert.deepEqual(snapshot.sessions.find((one) => one.id === AGY_SESSION.id)?.counts, { prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 });
+    // refused, it changes nothing and no change is read; the model asked for is the session's from then on
+    const refused = await post("/api/send", { project, session: AGY_SESSION.id, text: "다시 고쳐줘", model: "demo-agy-mini" });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    const heardAgain = await hear(refused.body.turn, false);
+    assert.ok(heardAgain.some((event) => event.t === "answered" && event.allow === false));
+    assert.match(said(heardAgain), /허락을 받지 못해 NOTES\.md는 고치지 않았습니다/);
+    assert.match(said(heardAgain), /이번 답의 모델: demo-agy-mini/);
+    ({ snapshot, bodies } = await read());
+    const now = snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!;
+    assert.deepEqual([now.counts.changes, now.model, now.activity === "running"], [before.changes + 1, "demo-agy-mini", false]);
+    // an agy CLI session is not forked from here
+    const first = [...bodies.values()].find((one) => one.sessionId === AGY_SESSION.id && one.kind === "prompt")!;
+    assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+    // A conversation of the agy CLI is begun from here: the CLI opens it and gives it its id, the model chosen is asked
+    // for, and the piece attached goes with its first request. It runs like no session: its client's own way.
+    assert.deepEqual((await (await fetch(at + "/api/projects")).json()).clients, { codex: true, claude: true, gemini: true, agy: true });
+    const answer = [...bodies.values()].find((item) => item.sessionId === SESSIONS.message.id && item.kind === "answer")!;
+    const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
+    const begun = await post("/api/new", { project, client: "agy", text: "이 안내를 확인 메일에도 넣을지 봐줘", pieces: [piece], model: "demo-agy-mini" });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    assert.deepEqual([begun.body.client, begun.body.cwd, begun.body.model, begun.body.session === AGY_SESSION.id], ["agy", PROJECTS.web.root, "demo-agy-mini", false]);
+    const heardNew = await hear(begun.body.turn, true);
+    assert.deepEqual(heardNew.at(-1), { t: "done", ok: true });
+    assert.match(said(heardNew), /요청: “이 안내를 확인 메일에도 넣을지 봐줘”/);
+    assert.match(said(heardNew), /함께 받은 조각 1개/);
+    assert.match(said(heardNew), /이번 답의 모델: demo-agy-mini/);
+    // it is read as a session of the agy CLI in the project its folder is in, with the line of the piece it was given
+    ({ snapshot, bodies } = await read());
+    const fresh = snapshot.sessions.find((one) => one.id === begun.body.session);
+    assert.deepEqual([fresh?.client, fresh?.projectId, fresh?.cwd, fresh?.model, fresh?.title, fresh?.counts], ["agy", project, PROJECTS.web.root, "demo-agy-mini", "이 안내를 확인 메일에도 넣을지 봐줘", { prompts: 1, answers: 1, changes: 0 }]);
+    assert.ok(snapshot.links.some((link) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
+    // and is carried on like the other, with the model it was begun with; it is neither forked nor summed up
+    const more = await post("/api/send", { project, session: begun.body.session, text: "한 줄로 줄여줘" });
+    assert.equal(more.status, 200, JSON.stringify(more.body));
+    const heardMore = await hear(more.body.turn, true);
+    assert.deepEqual(heardMore.at(-1), { t: "done", ok: true });
+    assert.match(said(heardMore), /이번 답의 모델: demo-agy-mini/);
+    ({ snapshot, bodies } = await read());
+    assert.equal(snapshot.sessions.find((one) => one.id === begun.body.session)?.counts.prompts, 2);
+    assert.equal((await post("/api/summary", { project, session: begun.body.session })).status, 400);
+    // with no model chosen it is begun with the CLI's own
+    const plain = await post("/api/new", { project, client: "agy", text: "기본 모델로 시작" });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal(plain.body.model, null);
+    assert.match(said(await hear(plain.body.turn, true)), /이번 답의 모델: demo-agy-default/);
+    // a session of the agy CLI is nothing to run like
+    assert.equal((await post("/api/new", { project, client: "agy", text: "x", like: AGY_SESSION.id })).status, 400);
+  } finally {
+    await served.close();
+  }
+});
+
+
+test("a Gemini CLI session is carried on and begun over ACP like one of the agy CLI: it answers with the model the CLI is set to unless one is chosen, asks on the screen before it changes a file, and is not forked nor summed up", { skip }, async () => {
   useDemoHomes();
   useStandIns();
   const served = serve(0, join(ROOT, "packages", "web", "dist"));
@@ -213,37 +325,75 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
   const said = (heard: Record<string, any>[]) => heard.filter((event) => event.t === "text").map((event) => event.d).join("");
   const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   const project = PROJECTS.web.id;
+  const of = (snapshot: Snapshot, id: string) => snapshot.sessions.find((one) => one.id === id)!;
   try {
-    assert.deepEqual((await (await fetch(at + "/api/models?client=agy")).json()).models.map((one: { id: string }) => one.id), ["demo-agy-default", MODEL.agy, "demo-agy-mini"]);
-    const before = (await read()).snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!.counts;
-    const sent = await post("/api/send", { project, session: AGY_SESSION.id, text: "메일 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
+    assert.deepEqual((await (await fetch(at + "/api/models?client=gemini")).json()).models.map((one: { id: string }) => one.id), ["auto", MODEL.gemini, "gemini-2.5-pro"]);
+    const before = of((await read()).snapshot, GEMINI_SESSION.id).counts;
+    // Carried on: the session is loaded and goes on with the model the CLI is set to (the one its last turn ran on is
+    // not asked for again), a picture goes along, and what it asks to be allowed is answered here.
+    const sent = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "안내 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
     const heard = await hear(sent.body.turn, true);
     const ask = heard.find((event) => event.t === "ask");
     assert.equal(ask?.title, "파일을 고쳐도 될까요?");
-    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 메일 문구를 고쳐줘$/); // the line it is put after, and the line put
+    assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 안내 문구를 고쳐줘$/);
     assert.ok(heard.some((event) => event.t === "step" && event.kind === "change" && event.label === "NOTES.md"));
     assert.deepEqual(heard.at(-1), { t: "done", ok: true });
     assert.match(said(heard), /함께 받은 그림 1개: image\/png/);
-    assert.doesNotMatch(said(heard), /이번 답의 모델/); // it went on with the model it ran on, though it was loaded with the CLI's own
+    assert.doesNotMatch(said(heard), /이번 답의 모델/);
     assert.match(said(heard), /NOTES\.md에 한 줄을 적었습니다/);
-    assert.match(readFileSync(join(PROJECTS.web.root, "NOTES.md"), "utf8"), /- 메일 문구를 고쳐줘/);
     let { snapshot, bodies } = await read();
-    assert.equal([...bodies.values()].filter((item) => item.sessionId === AGY_SESSION.id && item.kind === "prompt").at(-1)?.text, "메일 문구를 고쳐줘");
-    assert.deepEqual(snapshot.sessions.find((one) => one.id === AGY_SESSION.id)?.counts, { prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 });
-    // refused, it changes nothing and no change is read; the model asked for is the session's from then on
-    const refused = await post("/api/send", { project, session: AGY_SESSION.id, text: "다시 고쳐줘", model: "demo-agy-mini" });
+    assert.equal([...bodies.values()].filter((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "prompt").at(-1)?.text, "안내 문구를 고쳐줘");
+    assert.deepEqual([of(snapshot, GEMINI_SESSION.id).counts, of(snapshot, GEMINI_SESSION.id).model], [{ prompts: before.prompts + 1, answers: before.answers + 1, changes: before.changes + 1 }, MODEL.gemini]);
+    // refused, it changes nothing and no change is read; a model chosen is asked for
+    const refused = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "다시 고쳐줘", model: "gemini-2.5-pro" });
     assert.equal(refused.status, 200, JSON.stringify(refused.body));
     const heardAgain = await hear(refused.body.turn, false);
     assert.ok(heardAgain.some((event) => event.t === "answered" && event.allow === false));
     assert.match(said(heardAgain), /허락을 받지 못해 NOTES\.md는 고치지 않았습니다/);
-    assert.match(said(heardAgain), /이번 답의 모델: demo-agy-mini/);
+    assert.match(said(heardAgain), /이번 답의 모델: gemini-2\.5-pro/);
     ({ snapshot, bodies } = await read());
-    const now = snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!;
-    assert.deepEqual([now.counts.changes, now.model, now.activity === "running"], [before.changes + 1, "demo-agy-mini", false]);
-    // an agy CLI session is not forked from here
-    const first = [...bodies.values()].find((one) => one.sessionId === AGY_SESSION.id && one.kind === "prompt")!;
-    assert.equal((await post("/api/fork", { project, session: AGY_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+    assert.deepEqual([of(snapshot, GEMINI_SESSION.id).counts.changes, of(snapshot, GEMINI_SESSION.id).model, of(snapshot, GEMINI_SESSION.id).activity === "running"], [before.changes + 1, "gemini-2.5-pro", false]);
+    // what is said next goes with what the CLI is set to again: the model of the last turn is not the session's own
+    const next = await post("/api/send", { project, session: GEMINI_SESSION.id, text: "한 줄로 줄여줘" });
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.doesNotMatch(said(await hear(next.body.turn, true)), /이번 답의 모델/);
+    // a Gemini CLI session is not forked from here
+    const first = [...bodies.values()].find((one) => one.sessionId === GEMINI_SESSION.id && one.kind === "prompt")!;
+    assert.equal((await post("/api/fork", { project, session: GEMINI_SESSION.id, item: first.id, text: "고쳐 보내기" })).status, 400);
+    // Begun from here: the CLI opens the session and gives it its id, the model chosen is asked for, and the piece
+    // attached goes with its first request. It runs like no session: the CLI's own way.
+    const answer = [...bodies.values()].find((item) => item.sessionId === SESSIONS.message.id && item.kind === "answer")!;
+    const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
+    const begun = await post("/api/new", { project, client: "gemini", text: "이 안내가 도움말과 맞는지 봐줘", pieces: [piece], model: "gemini-2.5-pro" });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    assert.deepEqual([begun.body.client, begun.body.cwd, begun.body.model, begun.body.session === GEMINI_SESSION.id], ["gemini", PROJECTS.web.root, "gemini-2.5-pro", false]);
+    const heardNew = await hear(begun.body.turn, true);
+    assert.deepEqual(heardNew.at(-1), { t: "done", ok: true });
+    assert.match(said(heardNew), /요청: “이 안내가 도움말과 맞는지 봐줘”/);
+    assert.match(said(heardNew), /함께 받은 조각 1개/);
+    assert.match(said(heardNew), /이번 답의 모델: gemini-2\.5-pro/);
+    // it is read as a session of Gemini CLI in the project its folder is in, with the line of the piece it was given
+    ({ snapshot, bodies } = await read());
+    const fresh = of(snapshot, begun.body.session);
+    assert.deepEqual([fresh.client, fresh.projectId, fresh.cwd, fresh.model, fresh.title, fresh.counts], ["gemini", project, PROJECTS.web.root, "gemini-2.5-pro", "이 안내가 도움말과 맞는지 봐줘", { prompts: 1, answers: 1, changes: 0 }]);
+    assert.ok(snapshot.links.some((link) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
+    // and is carried on like the other; it is neither forked nor summed up, and no session is one to run like
+    const more = await post("/api/send", { project, session: begun.body.session, text: "한 줄로 줄여줘" });
+    assert.equal(more.status, 200, JSON.stringify(more.body));
+    assert.deepEqual((await hear(more.body.turn, true)).at(-1), { t: "done", ok: true });
+    ({ snapshot, bodies } = await read());
+    assert.equal(of(snapshot, begun.body.session).counts.prompts, 2);
+    assert.equal((await post("/api/summary", { project, session: begun.body.session })).status, 400);
+    assert.equal((await post("/api/new", { project, client: "gemini", text: "x", like: GEMINI_SESSION.id })).status, 400);
+    // with no model chosen it is begun with what the CLI is set to
+    const plain = await post("/api/new", { project, client: "gemini", text: "설정대로 시작" });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal(plain.body.model, null);
+    assert.doesNotMatch(said(await hear(plain.body.turn, true)), /이번 답의 모델/);
+    // typed in its own terminal (demo:say), a session begun here is found by the beginning of its id
+    assert.match(say(begun.body.session.slice(0, 8), "터미널에서 이어서 물어볼게"), /세션의 창에서 말을 쳤습니다/);
+    assert.equal(of((await read()).snapshot, begun.body.session).counts.prompts, 3);
   } finally {
     await served.close();
   }
@@ -437,8 +587,8 @@ test("with no project to begin it in, a first session is begun in a folder the p
     for (const [cwd, pieces] of [["/", []], [join(folder, "nowhere"), []], [folder, [{ sessionId: SESSIONS.tests.id, itemId: "x", start: 0, end: 1 }]]] as const) {
       assert.equal((await post("/api/new", { client: "claude", text: "x", cwd, pieces })).status, 400);
     }
-    // each with a model chosen in the window, for a session of either client
-    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"]] as const) {
+    // each with a model chosen in the window, for a session of any client one is begun with
+    for (const [client, cwd, model] of [["claude", folder, "haiku"], ["codex", join(folder, "src"), "demo-codex-mini"], ["agy", folder, "demo-agy-mini"], ["gemini", join(folder, "src"), "gemini-2.5-pro"]] as const) {
       const begun = await post("/api/new", { client, text: "첫 세션 시험", cwd, model });
       assert.equal(begun.status, 200, JSON.stringify(begun.body));
       assert.deepEqual([begun.body.cwd, begun.body.model], [cwd, model]);
@@ -455,7 +605,7 @@ test("with no project to begin it in, a first session is begun in a folder the p
   }
 });
 
-test("from a map, a session is begun in a folder outside its projects, chosen from the disk: of the project that folder is in, or of a project of its own from then on", { skip }, async () => {
+test("from a map, a session is begun in a folder outside its projects, chosen from the disk: of the project that folder is in, or of a project of its own from then on; any project can be taken off the list, and a folder put on it", { skip }, async () => {
   useDemoHomes();
   useStandIns();
   const served = serve(0, join(ROOT, "packages", "web", "dist"));
@@ -497,32 +647,78 @@ test("from a map, a session is begun in a folder outside its projects, chosen fr
     // it is kept, and is a project beside the sidebar's from then on
     assert.deepEqual((JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")) as { root: string }[]).map((one) => one.root), [made]);
     const listed = await get("/api/projects");
-    assert.deepEqual([listed.from, listed.projects.map((one: { id: string }) => one.id)], ["sidebar", [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id]]);
+    // (the ones found from the folders come after those: told apart here, since the tests before this one left
+    // sessions of their own in folders the sidebar does not have)
+    const arranged = (projects: { id: string; found?: boolean }[]) => projects.filter((one) => !one.found).map((one) => one.id);
+    assert.deepEqual([listed.from, arranged(listed.projects)], ["sidebar", [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id]]);
+    // The folder of the demo that the sidebar does not have is on the list for the session that worked there: found
+    // from the folders, after the others, and on a map like any project, which says where it was found.
+    const found = listed.projects.filter((one: { found?: boolean }) => one.found) as { id: string; name: string; roots: string[]; kept?: boolean }[];
+    assert.deepEqual(listed.projects.slice(-found.length), found);
+    const outside = found.find((one) => one.name === OUTSIDE.name);
+    assert.deepEqual([outside?.roots, outside?.kept], [[OUTSIDE.root], undefined]);
+    const ops = await get("/api/snapshot?project=" + outside!.id);
+    assert.deepEqual(ops.sessions.map((one: { id: string; client: string }) => [one.id, one.client]), [[OUTSIDE_SESSION.id, "claude"]]);
+    assert.ok(ops.notes.some((note: string) => note.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘" + OUTSIDE.name + "’)")));
+    assert.ok(!(await get("/api/snapshot?project=" + PROJECTS.api.id)).notes.some((note: string) => note.includes("사이드바에 없는 폴더")));
     // put on the map beside the one it was begun from, the session is in it, with the line of the piece it was given
     const both = await get("/api/snapshot?project=" + PROJECTS.api.id + "," + begun.body.project.id);
     const session = both.sessions.find((one: { id: string }) => one.id === begun.body.session);
     assert.deepEqual([session?.projectId, session?.cwd], [begun.body.project.id, join(made, "src")]);
     assert.ok(both.links.some((link: { kind: string; from: { itemId: string }; to: { sessionId: string } }) => link.kind === "transfer" && link.from.itemId === answer.id && link.to.sessionId === begun.body.session));
-    // The screen may take it off the list again, and only it: not a project of the sidebar, nor one there is not.
-    // Only the note of it goes; the session's own record stays where its client wrote it.
-    assert.deepEqual(listed.projects.map((one: { kept?: boolean }) => Boolean(one.kept)), [false, false, true]);
-    assert.equal((await post("/api/projects/forget", { project: PROJECTS.api.id })).status, 400);
+    // The screen may take any of them off its list. A project of the sidebar is set apart (hidden.json), and is read
+    // as before; it is put back on the list as it was.
+    assert.deepEqual(listed.projects.filter((one: { found?: boolean }) => !one.found).map((one: { kept?: boolean }) => Boolean(one.kept)), [false, false, true]);
+    const apart = await post("/api/projects/forget", { project: PROJECTS.api.id });
+    assert.equal(apart.status, 200, JSON.stringify(apart.body));
+    assert.deepEqual([apart.body.gone, apart.body.projects.filter((one: { found?: boolean }) => !one.found).map((one: { id: string; hidden?: boolean }) => one.id + (one.hidden ? " hidden" : ""))], [undefined, [PROJECTS.api.id + " hidden", PROJECTS.web.id, begun.body.project.id]]);
+    assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "hidden.json"), "utf8")), [PROJECTS.api.id]);
+    assert.equal((await get("/api/snapshot?project=" + PROJECTS.api.id)).project.id, PROJECTS.api.id);
+    const unhidden = await post("/api/projects/unhide", { project: PROJECTS.api.id });
+    assert.ok(unhidden.body.projects.every((one: { hidden?: boolean }) => !one.hidden));
+    assert.equal((await post("/api/projects/unhide", { project: "dir-000000000000" })).status, 404);
     assert.equal((await post("/api/projects/forget", { project: "dir-000000000000" })).status, 404);
+    // One found from the folders is set apart the same way, and put back.
+    const aside = await post("/api/projects/forget", { project: outside!.id });
+    assert.deepEqual([aside.status, aside.body.gone, aside.body.projects.find((one: { id: string }) => one.id === outside!.id)?.hidden], [200, undefined, true]);
+    assert.ok(!(await post("/api/projects/unhide", { project: outside!.id })).body.projects.some((one: { hidden?: boolean }) => one.hidden));
+    // The one the screen put there goes: only the note of it, the session's own record stays where its client wrote
+    // it. A session worked in its folder, so the folder is on the list for that still, found from the folders: taken
+    // off the list, it is set apart there.
     const forgot = await post("/api/projects/forget", { project: begun.body.project.id });
     assert.equal(forgot.status, 200, JSON.stringify(forgot.body));
-    assert.deepEqual(forgot.body.projects.map((one: { id: string }) => one.id), [PROJECTS.api.id, PROJECTS.web.id]);
+    assert.deepEqual(arranged(forgot.body.projects), [PROJECTS.api.id, PROJECTS.web.id]);
+    const left = forgot.body.projects.find((one: { id: string }) => one.id === begun.body.project.id);
+    assert.deepEqual([left?.found, left?.hidden, left?.kept], [true, true, undefined]);
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), []);
     assert.ok(session.recordPath && existsSync(session.recordPath), "the session's record is still there");
-    // What was let go is said, and can be put back as it was: the same project, kept at the same time
+    // What was let go is said, and can be put back as it was: the same project, kept at the same time, and on the list
     assert.deepEqual(forgot.body.gone.map((one: { root: string }) => one.root), [made]);
     const back = await post("/api/projects/keep", { folders: forgot.body.gone });
     assert.equal(back.status, 200, JSON.stringify(back.body));
-    assert.deepEqual(back.body.projects.map((one: { id: string; kept?: boolean }) => one.id + (one.kept ? " kept" : "")), [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id + " kept"]);
+    assert.deepEqual(back.body.projects.filter((one: { found?: boolean }) => !one.found).map((one: { id: string; kept?: boolean; hidden?: boolean }) => one.id + (one.kept ? " kept" : "") + (one.hidden ? " hidden" : "")), [PROJECTS.api.id, PROJECTS.web.id, begun.body.project.id + " kept"]);
     assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), forgot.body.gone);
     // nothing to put back, the top folder, and a folder that is not there, are refused
     for (const folders of [[], [{ root: "/", at: 1 }], [{ root: join(made, "nowhere"), at: 1 }]]) assert.equal((await post("/api/projects/keep", { folders })).status, 400);
+    // A folder put on the list from the screen. One of a project of the sidebar is that project, put back on the list
+    // if it was set apart, and nothing is kept for it. One in no project is a project of its own, its work tree, kept
+    // as the newest of the screen's.
+    await post("/api/projects/forget", { project: PROJECTS.web.id });
+    const known = await post("/api/projects/add", { folder: PROJECTS.web.root });
+    assert.deepEqual([known.status, known.body.known, known.body.project.id, known.body.projects.some((one: { hidden?: boolean }) => one.hidden)], [200, true, PROJECTS.web.id, false]);
+    assert.deepEqual(JSON.parse(readFileSync(join(FLOW, "folders.json"), "utf8")), forgot.body.gone);
+    const other = join(home, "work", "other-repo");
+    mkdirSync(join(other, ".git"), { recursive: true });
+    mkdirSync(join(other, "docs"), { recursive: true });
+    const added = await post("/api/projects/add", { folder: join(other, "docs") });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual([added.body.known, added.body.project.roots, added.body.project.kept], [false, [other], true]);
+    assert.deepEqual(arranged(added.body.projects), [PROJECTS.api.id, PROJECTS.web.id, added.body.project.id, begun.body.project.id]);
+    // the top folder, and a folder that is not there, are refused
+    for (const folder of ["/", join(made, "nowhere")]) assert.equal((await post("/api/projects/add", { folder })).status, 400);
   } finally {
     rmSync(join(FLOW, "folders.json"), { force: true });
+    rmSync(join(FLOW, "hidden.json"), { force: true });
     await served.close();
   }
 });

@@ -18,7 +18,7 @@ import { HOME } from "./home.ts";
 import { serve } from "./server.ts";
 import { installService, plistPath, restartService, serviceStatus, uninstallService } from "./service.ts";
 import { standalonePage } from "./standalone.ts";
-import { FROM_FOLDERS, readProjects } from "./projects.ts";
+import { foldersNote, readProjects } from "./projects.ts";
 import { buildSnapshot, findProject, findProjects } from "./snapshot.ts";
 
 process.removeAllListeners("warning"); // node:sqlite still announces itself as experimental on every start
@@ -36,7 +36,8 @@ if (command === "scan") {
   }
   const began = Date.now();
   const { snapshot } = await buildSnapshot(project, assigned);
-  if (from === "folders") snapshot.notes.push(FROM_FOLDERS);
+  const note = foldersNote(from, [project]);
+  if (note) snapshot.notes.push(note);
   const count = <T>(list: T[], key: (item: T) => string) => Object.fromEntries([...Map.groupBy(list, key)].map(([name, group]) => [name, group.length]));
   console.log(JSON.stringify({
     project: project.name,
@@ -81,7 +82,7 @@ if (command === "scan") {
   console.log(JSON.stringify({ out, bytes: Buffer.byteLength(text), ...(masked ? { covered: masked.covered } : {}), sessions: bundle.snapshot.sessions.length, items: bundle.items.length, chars: bundle.items.reduce((sum, item) => sum + item.text.length, 0), links: kinds, titles: bundle.snapshot.sessions.filter((session) => session.origin !== "subagent" && session.origin !== "side").map((session) => session.title) }, null, 1));
 } else if (command === "serve") {
   const here = dirname(fileURLToPath(import.meta.url));
-  serve(Number(flag("--port") ?? 8801), join(here, "..", "..", "web", "dist"));
+  serve(Number(flag("--port") ?? 8801), join(here, "..", "..", "web", "dist"), join(here, "..", "..", ".."));
 } else if (command === "service") {
   const port = Number(flag("--port") ?? 8801);
   const up = async () => {

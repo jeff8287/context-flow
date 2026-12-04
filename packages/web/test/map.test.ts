@@ -142,6 +142,13 @@ test("a line that would run behind a tile is led round it; lines along the same 
   // a tile walled in on every side: no way, and the line is left as it was
   const walls = [rect({ x: 0, y: 0 }), rect({ x: 0, y: -H - 8 }), rect({ x: 0, y: H + 8 }), rect({ x: -W - 8, y: 0 }), rect({ x: W + 8, y: 0 }), rect({ x: 900, y: 0 })];
   assert.equal(route(field(walls, [W / 2, 900 + W / 2], [38]), walls[0], walls[5]), null);
+  // close up, a line leaves at the height of the turn it left and enters at the height of the turn it came into
+  {
+    const [from, mid2, to] = [0, 1, 2].map((at) => rect({ x: at * (W + GX), y: 0 }));
+    const way = route(field([from, mid2, to], [W / 2, 2 * (W + GX) + W / 2], [38, 20, 60]), from, to, { head: true, fromY: 20, toY: 60 })!;
+    assert.deepEqual([way.points[0], way.points.at(-1), way.into], [[W + 2, 20], [2 * (W + GX) - 10, 60], "left"]);
+    assert.ok(!behind(sampled(corners(way.points)), [from, mid2, to], from, to));
+  }
 });
 
 test("whatever is on the map, no line is left behind a tile when there is a way round", () => {

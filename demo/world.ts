@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 /** Where the demo keeps everything. Another folder can be named (the demo's own test does), so that two never meet. */
@@ -34,6 +34,8 @@ export const SESSIONS: Record<string, { id: string; client: "codex" | "claude"; 
   dedupe: { id: id(6), client: "claude", project: "api", title: "기존 중복 예약 정리" },
   ci: { id: id(7), client: "codex", project: "api", title: "CI 캐시 설정" },
   logs: { id: id(8), client: "codex", project: "api", title: "로깅 형식 정리" },
+  repro: { id: id(9), client: "codex", project: "api", title: "예약 중복 원인 찾기 (3)" },
+  guide: { id: id(10), client: "codex", project: "web", title: "좌석 화면 도움말 모으기" },
   message: { id: id(11), client: "claude", project: "web", title: "예약 실패 안내 문구" },
   map: { id: id(12), client: "codex", project: "web", title: "좌석 배치도 컴포넌트" },
   form: { id: id(13), client: "claude", project: "web", title: "예약 폼 접근성 점검" },
@@ -44,8 +46,13 @@ export const GEMINI_SESSION = { id: id(14), title: "좌석 안내 문구 검토"
 export const GEMINI_APP_SESSION = { id: id(15), title: "좌석 범례 문서" };
 /** A conversation of the agy CLI, carried on from the screen like a Codex or Claude Code session. */
 export const AGY_SESSION = { id: id(16), title: "예약 확인 메일 문구" };
+/** A folder the Codex sidebar does not have. A session worked there, so the folder is on the project list all the
+ *  same, found from the folders, after the sidebar's projects. */
+export const OUTSIDE = { name: "seat-ops", root: join(WORK, "seat-ops") };
+/** The Claude Code session that worked there. */
+export const OUTSIDE_SESSION = { id: id(17), title: "예약 실패 건수 뽑기" };
 
-export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1", agy: "demo-agy-1" };
+export const MODEL = { codex: "demo-codex-1", claude: "claude-demo-1", gemini: "gemini-2.5-flash-lite", agy: "demo-agy-1" };
 
 /** Point this process, and whatever it starts, at the demo's records instead of the person's own. */
 export function useDemoHomes(): void {
@@ -59,11 +66,11 @@ export function useDemoHomes(): void {
 }
 
 /** Put the demo's stand-ins (demo/agent.ts) where the tool looks for the clients it starts: it then starts them the
- *  way it starts Codex, Claude Code and the agy CLI. */
+ *  way it starts Codex, Claude Code, Gemini CLI and the agy CLI. */
 export function useStandIns(): void {
   const bin = join(HOME, "bin");
   mkdirSync(bin, { recursive: true });
-  for (const client of ["claude", "codex", "agy"]) {
+  for (const client of ["claude", "codex", "gemini", "agy"]) {
     const path = join(bin, client);
     writeFileSync(path, "#!/bin/sh\nexec \"" + process.execPath + "\" --disable-warning=ExperimentalWarning \"" + join(ROOT, "demo", "agent.ts") + "\" " + client + " \"$@\"\n");
     chmodSync(path, 0o755);
@@ -82,7 +89,8 @@ export const transcriptPath = (cwd: string, session: string) => join(CLAUDE, "pr
  *  Gemini app's conversation. */
 export const geminiRecord = () => join(GEMINI, "tmp", PROJECTS.web.name, "chats", "session-demo.json");
 export const appRecord = () => join(ANTIGRAVITY, "conversations", GEMINI_APP_SESSION.id + ".db");
-export const agyRecord = () => join(AGY, "conversations", AGY_SESSION.id + ".db");
+/** The steps of a conversation of the agy CLI: the demo's own, or one begun since. */
+export const agyRecord = (conversation = AGY_SESSION.id) => join(AGY, "conversations", conversation + ".db");
 
 // ---------- the Gemini app's steps, as protocol buffers ----------
 
@@ -99,7 +107,7 @@ export function field(number: number, value: number | string | Uint8Array): Buff
   return bytes(varint(number * 8 + 2), varint(body.length), body);
 }
 /** A step of type 14 (what was typed), 15 (what the agent said), 101 (a system message a hook put in) or 132 (a tool
- *  call), with its id and time; done (3) unless it failed (7). */
+ *  call), with its id and time; done (3) unless it failed (7), or waits to be allowed (9). */
 export interface AppStep { type: number; status: number; payload: Buffer }
 export function appStep(type: number, id: string, at: number, body: Uint8Array, status = 3): AppStep {
   const when = field(1, bytes(field(1, Math.floor(at / 1000)), field(2, (at % 1000) * 1e6)));
@@ -119,13 +127,26 @@ export const SUMMARIES = "create table if not exists conversation_summaries (con
 /** A time as the conversation lists keep it. */
 export const listTime = (at: number) => iso(at).replace("T", " ").replace("Z", "000+00:00");
 
+/** Put a conversation on the list of the Gemini app or of the agy CLI (home): its title, the folder it works in, and
+ *  when it was last touched. */
+export function listConversation(home: string, row: { id: string; title: string; cwd: string; at: number }): void {
+  mkdirSync(join(home, "conversations"), { recursive: true });
+  const list = new DatabaseSync(join(home, "conversation_summaries.db"), { timeout: 5000 });
+  list.exec(SUMMARIES);
+  list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)").run(row.id, row.title, JSON.stringify([pathToFileURL(row.cwd).href]), listTime(row.at));
+  list.close();
+}
+
 /** Add steps at the end of a conversation of the Gemini app or the agy CLI, with the model the turn ran on, and say in
- *  its list that it was touched then. */
-export function addSteps(record: string, conversation: string, steps: AppStep[], model?: string, at = Date.now()): void {
+ *  its list that it was touched then. asked: the last step there is a tool call that waited to be allowed, and the
+ *  first of these is what became of it, in its place. atWork: the turn goes on after these, and the list says so, as
+ *  the real clients' lists do for as long as a turn is under way. */
+export function addSteps(record: string, conversation: string, steps: AppStep[], model?: string, at = Date.now(), more: { asked?: boolean; atWork?: boolean } = {}): void {
   const db = new DatabaseSync(record, { timeout: 5000 });
   db.exec(STEPS);
-  const { next } = db.prepare("select coalesce(max(idx), -1) + 1 as next from steps").get() as { next: number };
-  const insert = db.prepare("insert into steps values (?, ?, ?, ?)");
+  const { end } = db.prepare("select coalesce(max(idx), -1) + 1 as end from steps").get() as { end: number };
+  const next = more.asked ? end - 1 : end;
+  const insert = db.prepare("insert or replace into steps values (?, ?, ?, ?)");
   steps.forEach((step, n) => insert.run(next + n, step.type, step.status, step.payload));
   if (model) {
     const { turn } = db.prepare("select coalesce(max(idx), -1) + 1 as turn from executor_metadata").get() as { turn: number };
@@ -133,7 +154,7 @@ export function addSteps(record: string, conversation: string, steps: AppStep[],
   }
   db.close();
   const list = new DatabaseSync(join(dirname(dirname(record)), "conversation_summaries.db"), { timeout: 5000 });
-  list.prepare("update conversation_summaries set last_modified_time = ?, status = 'CASCADE_RUN_STATUS_IDLE' where conversation_id = ?").run(listTime(at), conversation);
+  list.prepare("update conversation_summaries set last_modified_time = ?, status = ?, not_fully_idle = ? where conversation_id = ?").run(listTime(at), more.atWork ? "CASCADE_RUN_STATUS_RUNNING" : "CASCADE_RUN_STATUS_IDLE", more.atWork ? 1 : 0, conversation);
   list.close();
 }
 

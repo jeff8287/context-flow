@@ -3,8 +3,8 @@
 // a session of the same client that is already in the project.
 //   Codex: its app server, JSON-RPC over stdio (thread/resume or thread/start, then turn/start).
 //   Claude Code: headless, stream-json in both directions (--resume, or --session-id for a new one).
-//   agy CLI: the Agent Client Protocol over stdio (agy acp: session/load, then session/prompt). It carries on its own
-//   conversations only; it is not begun or forked from here.
+//   Gemini CLI, agy CLI: the Agent Client Protocol over stdio (gemini --acp, agy acp: session/load, or session/new
+//   for a new one, then session/prompt). A session of theirs is carried on and begun from here; it is not forked.
 // All are turned into one stream of small events for the screen. A request for approval is passed to the screen
 // and waits there; nothing is approved here.
 // A Codex or Claude Code session can also be asked for a summary of its talk, to be handed on to another session:
@@ -12,11 +12,11 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, claudePlugins, findClaude } from "./claude-client.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
-import { starts, talks } from "./util.ts";
+import { forks, keepsModel, talks } from "./util.ts";
 
 /** A session to be begun: by which client, in which folder, and like which session of that client (its model and
  *  what it may do without asking); with none to go by, the client's own defaults. */
@@ -27,15 +27,16 @@ export interface Fresh { client: StartingClient; cwd: string; like: Session | nu
  *  when it is not to be the session's own; the session goes on with it afterwards. title: an optional name for a new session. */
 export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; title?: string }
 
-/** Where a turn runs. id: the session's, or null for a Codex thread that is yet to be given one. fork: the session
- *  is to be begun as another one stood after one of its turns (from: that session; at: the last turn of it that is
- *  kept, as its client knows it). apart: the turn is asked of a copy of the session that its client does not keep,
- *  and that has nothing to change anything with and nobody to ask leave of: the session itself is not touched. */
+/** Where a turn runs. id: the session's, or null for a Codex thread or a session of Gemini CLI or the agy CLI that is
+ *  yet to be given one. fork: the session is to be begun as another one stood after one of its turns (from: that
+ *  session; at: the last turn of it that is kept, as its client knows it). apart: the turn is asked of a copy of the
+ *  session that its client does not keep, and that has nothing to change anything with and nobody to ask leave of:
+ *  the session itself is not touched. */
 interface Where { id: string | null; fresh: boolean; cwd: string; recordPath: string | null; model: string | null; fork?: { from: string; at: string }; apart?: boolean }
 
 export interface Turn {
   id: string;
-  /** Empty while a new Codex thread has not been given its id yet. */
+  /** Empty while a new Codex thread, or a new session of Gemini CLI or the agy CLI, has not been given its id yet. */
   sessionId: string;
   /** Everything so far, so that a screen that joins late can catch up. */
   events: TurnEvent[];
@@ -70,13 +71,23 @@ function agyBin(): string {
   return process.env.CONTEXT_FLOW_AGY ?? "/Applications/Gemini.app/Contents/Helpers/agy";
 }
 
+/** Whether a program is in a folder on the PATH. */
+const onPath = (program: string) => (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, program)));
+
+/** Gemini CLI is installed with npm: it is on the PATH, or beside the node this server runs on (a server started as a
+ *  service has a short PATH, and npm puts what it installs for everyone beside its node). */
+function geminiBin(): string {
+  if (process.env.CONTEXT_FLOW_GEMINI) return process.env.CONTEXT_FLOW_GEMINI;
+  const beside = join(dirname(process.execPath), "gemini");
+  return !onPath("gemini") && existsSync(beside) ? beside : "gemini";
+}
+
 /** Whether a client can be started here: its program is where it is said to be, or in a folder on the PATH. */
 export function canStart(client: Client): boolean {
   if (!talks(client)) return false;
   if (client === "claude") return Boolean(findClaude());
-  const program = client === "codex" ? codexBin() : agyBin();
-  if (program.includes("/")) return existsSync(program);
-  return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, program)));
+  const program = client === "codex" ? codexBin() : ACP[client].bin();
+  return program.includes("/") ? existsSync(program) : onPath(program);
 }
 
 /** What the thread's last turn ran with, read from its record, so that the next turn runs the same way. */
@@ -358,8 +369,9 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   };
 }
 
-/** A tool call of the agy CLI, said in a line: by the kind the protocol gives it, and the title the CLI gives it. */
-function agyStep(call: Record<string, any>, cwd: string): Extract<TurnEvent, { t: "step" }> {
+/** A tool call of a CLI spoken to over ACP, said in a line: by the kind the protocol gives it, and the title the CLI
+ *  gives it. */
+function acpStep(call: Record<string, any>, cwd: string): Extract<TurnEvent, { t: "step" }> {
   const kind = ["edit", "delete", "move"].includes(call.kind) ? "change" : call.kind === "execute" ? "command" : "tool";
   const path = Array.isArray(call.locations) ? call.locations[0]?.path : undefined;
   return { t: "step", kind, label: cut(kind === "change" && path ? within(path, cwd) : call.title ?? call.kind ?? "", 300) };
@@ -383,9 +395,9 @@ function changedLines(before: unknown, after: unknown): string {
   ].join("\n");
 }
 
-/** What a tool call of the agy CLI would do, for the person who is asked to allow it: for a change the file with the
- *  lines that go and the lines that come, for a command the command, else what the call is called. */
-function agyAsk(call: Record<string, any>, cwd: string): string {
+/** What such a tool call would do, for the person who is asked to allow it: for a change the file with the lines that
+ *  go and the lines that come, for a command the command, else what the call is called. */
+function acpAsk(call: Record<string, any>, cwd: string): string {
   const parts: string[] = [];
   for (const one of Array.isArray(call.content) ? call.content : []) {
     if (one?.type === "diff") parts.push([within(one.path, cwd), changedLines(one.oldText, one.newText)].filter(Boolean).join("\n"));
@@ -395,9 +407,74 @@ function agyAsk(call: Record<string, any>, cwd: string): string {
   return (parts.length ? parts : [String(call.title ?? "")]).join("\n");
 }
 
-function runAgy(session: Where & { id: string }, prompt: string, along: Along, emit: Emit): Runner {
-  const child = spawn(agyBin(), ["acp"], { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
+/** What a CLI's answer to a request says went wrong. Gemini CLI hands on what the API said as JSON within JSON, and
+ *  says why a session was not found beside the word "Internal error". */
+function acpError(error: any): string {
+  let said: unknown = error?.message;
+  for (let depth = 0; depth < 4 && typeof said === "string" && said.trim().startsWith("{"); depth += 1) {
+    try {
+      const inner = JSON.parse(said);
+      said = inner?.error?.message ?? inner?.message ?? said;
+      if (said === inner) break;
+    } catch {
+      break;
+    }
+  }
+  if (said === "Internal error" && typeof error?.data?.details === "string") said = error.data.details.split("\n")[0];
+  return typeof said === "string" && said ? said : JSON.stringify(error);
+}
+
+/** What is said of a request one of the two CLIs would not do: what to do about it where that is known, else what
+ *  was asked (what) and what the CLI said. */
+export function acpFailure(client: "gemini" | "agy", error: unknown, what: string): string {
+  const why = cut(acpError(error), 300);
+  return ACP[client].trouble(why) ?? ACP[client].name + what + why;
+}
+
+/** The two clients spoken to over the Agent Client Protocol, and what differs between them. name: what the person is
+ *  told it is. run: how its ACP server is started. models: how it is asked which models it offers, and what a line of
+ *  its answer that names one looks like (the model's id, then its name). missing: what is said when its program is
+ *  not there. trouble: a failure of it said so that the person knows what to do, where that is known. */
+interface AcpCli {
+  name: string;
+  bin(): string;
+  run: { args: string[]; env?(): NodeJS.ProcessEnv };
+  models: { args: string[]; line: RegExp };
+  missing: string;
+  trouble(why: string): string | undefined;
+}
+const ACP: Record<"gemini" | "agy", AcpCli> = {
+  gemini: {
+    name: "Gemini CLI",
+    bin: geminiBin,
+    // (it is a script run by node: the node this server runs on is put on its PATH, where a service has none)
+    run: { args: ["--acp"], env: () => ({ ...process.env, PATH: dirname(process.execPath) + delimiter + (process.env.PATH ?? "") }) },
+    models: { args: ["--list-models"], line: /^([\w.:@-]+) \((.+)\)$/ },
+    missing: "Gemini CLI를 찾지 못했습니다. npm install -g @google/gemini-cli 로 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_GEMINI로 알려 줍니다",
+    trouble(why) {
+      if (/no longer supported for Gemini Code Assist for individuals/i.test(why)) return "개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없습니다(Google이 개인 계정을 agy CLI로 옮겼습니다). API 키(GEMINI_API_KEY)나 조직 계정으로 Gemini CLI에 로그인하거나, agy CLI로 시작해 주세요";
+      if (/API key not valid|API_KEY_INVALID/i.test(why)) return "Gemini API 키가 맞지 않습니다. Gemini CLI가 쓰는 GEMINI_API_KEY를 확인해 주세요";
+      if (/API key is missing|not configured|auth|log ?in|sign ?in/i.test(why)) return "Gemini CLI에 로그인돼 있지 않습니다. 터미널에서 gemini를 한 번 실행해 로그인하거나 API 키(GEMINI_API_KEY)를 설정한 뒤 다시 보내 주세요";
+      return undefined;
+    },
+  },
+  agy: {
+    name: "agy CLI",
+    bin: agyBin,
+    run: { args: ["acp"] },
+    models: { args: ["models"], line: /^([\w.:@-]+)\t(.+)$/ },
+    missing: "agy CLI를 찾지 못했습니다. Gemini 앱이 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_AGY로 알려 줍니다",
+    trouble: (why) => (/auth|log ?in|sign ?in/i.test(why) ? "agy CLI에 로그인돼 있지 않습니다. 터미널에서 agy를 한 번 실행해 로그인한 뒤 다시 보내 주세요" : undefined),
+  },
+};
+
+/** A turn of Gemini CLI or the agy CLI, over ACP. A session there is already is loaded (session/load); one to be begun
+ *  is opened by the CLI (session/new), which gives it its id (named). */
+function runAcp(client: "gemini" | "agy", session: Where, prompt: string, along: Along, emit: Emit, named: (id: string) => void): Runner {
+  const cli = ACP[client];
+  const child = spawn(cli.bin(), cli.run.args, { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"], ...(cli.run.env ? { env: cli.run.env() } : {}) });
   const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n"); };
+  let conversation = session.id ?? ""; // (one to be begun has no id until the CLI has opened it)
   let next = 1;
   const answers = new Map<number, (message: any) => void>(); // what to do with the answer to each request of ours
   const request = (method: string, params: unknown, then: (message: any) => void) => {
@@ -424,18 +501,15 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
     child.stdin.end();
     setTimeout(() => child.kill(), 3000);
   };
-  const failed = (message: any, what: string) => {
-    const why = cut(message.error?.message ?? JSON.stringify(message.error), 300);
-    finish(false, /auth|log ?in|sign ?in/i.test(why) ? "agy CLI에 로그인돼 있지 않습니다. 터미널에서 agy를 한 번 실행해 로그인한 뒤 다시 보내 주세요" : what + why);
-  };
+  const failed = (message: any, what: string) => finish(false, acpFailure(client, message.error, what));
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
   child.on("error", (error) => {
     gone = true;
-    finish(false, notThere(error) ? "agy CLI를 찾지 못했습니다. Gemini 앱이 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_AGY로 알려 줍니다" : "agy CLI를 실행하지 못했습니다: " + error.message);
+    finish(false, notThere(error) ? cli.missing : cli.name + "를 실행하지 못했습니다: " + error.message);
   });
   child.on("exit", (code) => {
     gone = true;
-    finish(false, stopped ? "멈췄습니다" : "agy CLI가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr));
+    finish(false, stopped ? "멈췄습니다" : cli.name + "가 답을 끝내기 전에 닫혔습니다 (" + code + ") " + tail(stderr));
   });
   child.stdin.on("error", () => { /* the exit reports it */ });
   const ask = () => {
@@ -446,8 +520,8 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
         pictures.push({ type: "image", mimeType: image.type, data: readFileSync(image.path).toString("base64") });
       } catch { /* it went away since it was kept: the words go without it */ }
     }
-    request("session/prompt", { sessionId: session.id, prompt: [...pictures, { type: "text", text: prompt }] }, (message) => {
-      if (message.error) return failed(message, "agy CLI가 말을 받지 않았습니다: ");
+    request("session/prompt", { sessionId: conversation, prompt: [...pictures, { type: "text", text: prompt }] }, (message) => {
+      if (message.error) return failed(message, "가 말을 받지 않았습니다: ");
       const reason = message.result?.stopReason;
       if (stopped || reason === "cancelled") finish(false, "멈췄습니다");
       else if (reason === "end_turn") finish(true);
@@ -455,15 +529,23 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
     });
   };
   request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, (started) => {
-    if (started.error) return failed(started, "agy CLI가 시작하지 못했습니다: ");
-    request("session/load", { sessionId: session.id, cwd: session.cwd, mcpServers: [] }, (opened) => {
-      if (opened.error) return failed(opened, "agy CLI가 이 대화를 불러오지 못했습니다: ");
+    if (started.error) return failed(started, "가 시작하지 못했습니다: ");
+    const open = session.fresh ? { method: "session/new", params: { cwd: session.cwd, mcpServers: [] } } : { method: "session/load", params: { sessionId: conversation, cwd: session.cwd, mcpServers: [] } };
+    request(open.method, open.params, (opened) => {
+      if (opened.error) return failed(opened, session.fresh ? "가 새 대화를 열지 못했습니다: " : "가 이 대화를 불러오지 못했습니다: ");
+      if (session.fresh) {
+        conversation = typeof opened.result?.sessionId === "string" ? opened.result.sessionId : "";
+        if (!conversation) return finish(false, cli.name + "가 새 대화의 id를 주지 않았습니다");
+        named(conversation);
+      }
       loaded = true;
-      // a conversation is loaded with the CLI's own model, not the one it ran on: that one is asked for again
-      const model = along.model ?? session.model;
+      // A session is opened with the model the CLI is set to, not the one asked for nor the one it ran on. The one
+      // asked for is asked for again; so is the one a conversation of the agy CLI ran on, while a Gemini CLI session
+      // goes on with what the CLI is set to (util.ts keepsModel).
+      const model = along.model ?? (keepsModel(client) ? session.model : null);
       if (!model || opened.result?.models?.currentModelId === model) return ask();
-      request("session/set_model", { sessionId: session.id, modelId: model }, (set) => {
-        if (set.error && along.model) return failed(set, "agy CLI가 모델을 바꾸지 못했습니다: ");
+      request("session/set_model", { sessionId: conversation, modelId: model }, (set) => {
+        if (set.error && along.model) return failed(set, "가 모델을 바꾸지 못했습니다: ");
         ask(); // the session's own model is no longer offered: it goes on with the CLI's own
       });
     });
@@ -486,9 +568,9 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
       const call = { ...kinds.get(message.params?.toolCall?.toolCallId), ...message.params?.toolCall };
       const id = randomUUID();
       waiting.set(id, { request: message.id, allow: options.find((one) => one?.kind === "allow_once")?.optionId, reject: options.find((one) => one?.kind === "reject_once")?.optionId });
-      const step = agyStep(call, session.cwd);
+      const step = acpStep(call, session.cwd);
       const title = step.kind === "change" ? "파일을 고쳐도 될까요?" : step.kind === "command" ? "이 명령을 실행해도 될까요?" : "이 도구를 써도 될까요?";
-      emit({ t: "ask", id, title, detail: cut(agyAsk(call, session.cwd), 1500) });
+      emit({ t: "ask", id, title, detail: cut(acpAsk(call, session.cwd), 1500) });
       return;
     }
     if (message.id !== undefined) return send({ id: message.id, error: { code: -32601, message: "this client does not answer that" } });
@@ -501,7 +583,7 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
     } else if (update.sessionUpdate === "tool_call") {
       speaking = false;
       kinds.set(update.toolCallId, update);
-      emit(agyStep(update, session.cwd));
+      emit(acpStep(update, session.cwd));
     }
   });
   const choose = (asking: number | string, optionId: string | undefined) => send({ id: asking, result: { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } } });
@@ -518,7 +600,7 @@ function runAgy(session: Where & { id: string }, prompt: string, along: Along, e
       stopped = true;
       for (const held of waiting.values()) choose(held.request, undefined);
       waiting.clear();
-      send({ method: "session/cancel", params: { sessionId: session.id } });
+      send({ method: "session/cancel", params: { sessionId: conversation } });
       setTimeout(() => finish(false, "멈췄습니다"), 2500);
     },
   };
@@ -543,7 +625,7 @@ export const SUMMARY_PROMPT = [
  *  servers, plugins, skills, commands or hooks, plan mode, and whatever would ask refused). A request for approval
  *  that comes all the same is refused here. wait: how long it may take. */
 export function summarize(session: Session, wait = 180_000): Promise<string> {
-  if (!starts(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
+  if (!forks(session.client)) return Promise.reject(new Error("Codex와 Claude Code 세션만 요약합니다"));
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model, apart: true };
   return new Promise<string>((resolve, reject) => {
     const said: string[] = [];
@@ -577,12 +659,13 @@ export function startTurn(session: Session, prompt: string, along: Along = {}): 
   return begin(session.id, prompt, (emit) => {
     if (client === "codex") return runCodex(where, prompt, along, emit, () => {});
     if (client === "claude") return runClaude(where, prompt, along, emit);
-    return runAgy(where, prompt, along, emit);
+    return runAcp(client, where, prompt, along, emit, () => {});
   });
 }
 
 /** Begin a new session with a first request. ready: the new session's id, once the client has given it one; it fails
- *  with the reason when the client would not begin. */
+ *  with the reason when the client would not begin. Claude Code takes the id it is given; Codex, Gemini CLI and the
+ *  agy CLI give a new session its id once they have opened it. */
 export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
   const like = fresh.like?.client === fresh.client ? fresh.like : null;
   const where = { fresh: true, cwd: fresh.cwd, recordPath: like?.recordPath ?? null, model: like?.model ?? null };
@@ -595,7 +678,11 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
   let fail: (error: Error) => void = () => {};
   const ready = new Promise<string>((resolve, reject) => { name = resolve; fail = reject; });
   ready.catch(() => {}); // whoever waits for it hears of the failure; nobody waiting is no error
-  const turn: Turn = begin("", prompt, (emit) => runCodex({ ...where, id: null }, prompt, along, emit, (id) => { turn.sessionId = id; name(id); }));
+  const client = fresh.client;
+  const turn: Turn = begin("", prompt, (emit) => {
+    const named = (id: string) => { turn.sessionId = id; name(id); };
+    return client === "codex" ? runCodex({ ...where, id: null }, prompt, along, emit, named) : runAcp(client, { ...where, id: null }, prompt, along, emit, named);
+  });
   const quit = turn.listen((event) => {
     if (event.t !== "done") return;
     quit();
@@ -609,7 +696,7 @@ export function startNew(fresh: Fresh, prompt: string, along: Along = {}): { tur
  *  Codex thread that is itself a fork it may name the thread that one came from. Null when nothing is kept: the new
  *  session is then simply one that runs like the other. */
 export function startFork(session: Session, point: { from: string; at: string } | null, prompt: string, along: Along = {}): { turn: Turn; ready: Promise<string> } {
-  if (!starts(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
+  if (!forks(session.client)) throw new Error("이 세션은 아직 이 화면에서 갈라 낼 수 없습니다");
   if (point === null) return startNew({ client: session.client, cwd: session.cwd, like: session }, prompt, along);
   const where = { fresh: true, cwd: session.cwd, recordPath: session.recordPath, model: session.model, fork: point };
   if (session.client === "claude") {
@@ -664,7 +751,7 @@ function begin(sessionId: string, prompt: string, run: (emit: Emit) => Runner): 
 export interface ModelChoice { id: string; name: string }
 
 let codexModels: { at: number; list: ModelChoice[] } | null = null;
-let agyModels: { at: number; list: ModelChoice[] } | null = null;
+const cliModelLists = new Map<"gemini" | "agy", { at: number; list: ModelChoice[] }>();
 
 /** One request to a Codex app server started for it: the result it answers with, or undefined when Codex is not
  *  there, answers with an error, or has not answered within wait. */
@@ -700,14 +787,14 @@ export function askCodex(method: string, params: unknown, wait: number): Promise
 }
 
 /** The models a client offers, as far as it will say. Codex is asked (its app server lists them); Claude Code takes
- *  the short names of its newest models; the agy CLI is asked (agy models). What the sessions themselves were seen to
- *  run on is added by the screen. Never fails: a client that does not answer offers nothing. wait: how long the asker
- *  is kept waiting. Codex and the agy CLI are let answer for longer than that (they are slow the first time they are
- *  started), and what they say then is kept for the next asking. */
+ *  the short names of its newest models; Gemini CLI and the agy CLI are asked (gemini --list-models, agy models). What
+ *  the sessions themselves were seen to run on is added by the screen. Never fails: a client that does not answer
+ *  offers nothing. wait: how long the asker is kept waiting. Codex and the two CLIs are let answer for longer than
+ *  that (they are slow the first time they are started), and what they say then is kept for the next asking. */
 export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
   if (!talks(client)) return [];
   if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
-  if (client === "agy") return agyModelList(wait);
+  if (client !== "codex") return cliModels(client, wait);
   if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
   const asked = askCodex("model/list", {}, Math.max(wait, 40_000)).then((result) => {
     const data = Array.isArray(result?.data) ? result.data : [];
@@ -724,11 +811,13 @@ export async function listModels(client: Client, wait = 8000): Promise<ModelChoi
   });
 }
 
-/** The models agy models lists, a line each: the model's id, a tab, and its name. */
-function agyModelList(wait: number): Promise<ModelChoice[]> {
-  if (agyModels && Date.now() - agyModels.at < 10 * 60_000) return Promise.resolve(agyModels.list);
+/** The models Gemini CLI or the agy CLI lists when asked, a line each. */
+function cliModels(client: "gemini" | "agy", wait: number): Promise<ModelChoice[]> {
+  const kept = cliModelLists.get(client);
+  if (kept && Date.now() - kept.at < 10 * 60_000) return Promise.resolve(kept.list);
+  const cli = ACP[client];
   return new Promise<ModelChoice[]>((resolve) => {
-    const child = spawn(agyBin(), ["models"], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(cli.bin(), cli.models.args, { stdio: ["ignore", "pipe", "ignore"], ...(cli.run.env ? { env: cli.run.env() } : {}) });
     let out = "";
     const late = setTimeout(() => resolve([]), wait);
     const gone = setTimeout(() => child.kill(), Math.max(wait, 40_000));
@@ -738,10 +827,10 @@ function agyModelList(wait: number): Promise<ModelChoice[]> {
       clearTimeout(late);
       clearTimeout(gone);
       const list = out.split("\n").flatMap((line) => {
-        const found = /^([\w.:@-]+)\t(.+)$/.exec(line.trim());
+        const found = cli.models.line.exec(line.trim());
         return found ? [{ id: found[1], name: found[2].trim() }] : [];
       });
-      if (list.length) agyModels = { at: Date.now(), list };
+      if (list.length) cliModelLists.set(client, { at: Date.now(), list });
       resolve(list); // (a promise answered already stays as it was answered)
     });
   });

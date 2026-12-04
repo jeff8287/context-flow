@@ -16,6 +16,7 @@ import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
 import { turn } from "./playhead.ts";
 import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
+import { endPlace, turnsBySession } from "./turns.ts";
 
 const PITCH = 32;
 /** Marks or stretches of work nearer than this on the screen are drawn as one. */
@@ -311,14 +312,16 @@ export function drawLanes() {
   // under the marks, so that a mark on a line of context that moved can still be pressed: where the lines are pressed
   const presses = plot.append("g");
 
-  // where context went to or came from another session, by session: the places a lane zoomed out keeps
+  // where context went to or came from another session, by session: the places a lane zoomed out keeps. Each is at the
+  // turn the map's dot for it is at (turns.ts): a fork made later from an earlier answer stands at the end of that answer's turn.
+  const turns = turnsBySession(snap.items);
   const moves = new Map<string, { at: number; item?: string; link: Link; other: string; out: boolean }[]>();
   for (const link of snap.links) {
     const from = owner(link.from.sessionId);
     const to = owner(link.to.sessionId);
     if (!from || !to || from.id === to.id) continue;
-    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { at: link.from.at, item: link.from.itemId, link, other: to.id, out: true }]);
-    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { at: link.to.at, item: link.to.itemId, link, other: from.id, out: false }]);
+    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { ...endPlace(link, "from", turns.get(from.id) ?? []), link, other: to.id, out: true }]);
+    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { ...endPlace(link, "to", turns.get(to.id) ?? []), link, other: from.id, out: false }]);
   }
   const levels = new Map<string, Level>();
 
