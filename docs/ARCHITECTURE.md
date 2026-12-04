@@ -37,8 +37,8 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다. Codex는 서버가 앱 서버의 `hooks/list`로 묻고(승인한 뒤 바뀐 훅은 `modified`), 답하기 전과 일회성 명령에서는 `config.toml`의 승인 기록을 봅니다 |
 | `pictures.ts` | 요청에 붙어 간 그림을 클라이언트의 기록에서 꺼냅니다. 그림이 든 줄이 어디 있는지만 한 번 찾아 두고, 달라고 할 때 그 줄만 읽습니다 |
 | `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 목록에서 뺀 프로젝트, 받은 요약, 남은 것 치우기 |
-| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션은 Codex, Claude Code, agy CLI로 시작하고(`util.ts`의 `starts`), 갈라 내기와 요약은 Codex와 Claude Code만 됩니다(`forks`). 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다. Codex와 Claude Code 세션은 저장하지 않는 갈래에서 요약을 받습니다(`summarize`) |
-| `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다. agy CLI는 따를 세션 없이 CLI의 기본 방식으로 시작합니다 |
+| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션은 Codex, Claude Code, Gemini CLI, agy CLI로 시작하고(`util.ts`의 `starts`), 갈라 내기와 요약은 Codex와 Claude Code만 됩니다(`forks`). Gemini CLI와 agy CLI는 같은 ACP 러너(`runAcp`)를 씁니다. 네 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다. Codex와 Claude Code 세션은 저장하지 않는 갈래에서 요약을 받습니다(`summarize`) |
+| `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다. Gemini CLI와 agy CLI는 따를 세션 없이 CLI의 기본 방식으로 시작합니다(`util.ts`의 `runsLike`) |
 | `folders.ts` | 첫 세션이나 프로젝트 밖의 세션을 시작할 폴더 고르기. 폴더 안의 폴더 이름, git 저장소인지, 그 폴더에서 시작하면 어느 폴더가 프로젝트가 되는지, 홈 근처의 git 저장소. 파일의 내용은 읽지 않습니다 |
 | `read.ts` | 항목 묶음에 묻는 것(대화, 찾기). 서버와 내보낸 묶음이 같은 함수로 답합니다 |
 | `bundle.ts` | 내보내기. 묶음 만들기, 이름 가리기, 묶음 읽기 |
@@ -267,6 +267,14 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 | 갈라 내기 | `thread/fork`에 `lastTurnId`(남길 마지막 턴) | `--resume <원래 세션> --fork-session --session-id <새 id> --resume-session-at <남길 마지막 답의 레코드 uuid>` | 없음 |
 | 턴의 끝 | `turn/completed` | `result` | `session/prompt`의 답. 그 뒤 CLI가 닫히며 대화 목록에 쉬는 중이라고 적을 때까지 기다림 |
 
+Gemini CLI는 agy CLI와 같은 러너를 쓰고, 표의 agy CLI 열과 다음이 다릅니다(Gemini CLI 0.72.0).
+
+- 붙는 법: `gemini --acp`. 실행 파일은 `CONTEXT_FLOW_GEMINI`, PATH의 `gemini`, 서버가 도는 node 옆의 `gemini` 차례로 찾습니다. node로 도는 스크립트라서, 띄울 때 서버의 node가 든 폴더를 PATH 앞에 둡니다.
+- 새 세션의 id: `session/new`의 답으로 오고, 그때 바로 기록 파일(`~/.gemini/tmp/<프로젝트>/chats/session-….jsonl`)이 생깁니다. 요청이 하나도 없는 기록은 세션으로 읽지 않습니다. `gemini --acp`는 뜰 때마다 요청 없는 기록 파일을 하나 더 만드는데, 같은 까닭으로 지도에 나오지 않습니다.
+- 모델: 불러온 세션은 CLI에 설정된 모델(흔히 `auto`)로 잡힙니다. 기록의 마지막 턴이 쓴 모델을 다시 고르지 않습니다(`util.ts`의 `keepsModel`). `auto`는 요청마다 모델을 고르고 기록에는 고른 모델이 남으므로, 그것을 다시 고르면 세션이 한 모델에 묶이기 때문입니다. 고른 모델은 `session/set_model`로 주는데, Gemini CLI는 없는 모델 이름도 받고 다음 요청에서 실패합니다. 모델 목록은 `gemini --list-models`에서 읽습니다.
+- 실패한 요청: `session/prompt`가 실패하면 CLI가 그 요청을 기록에서 되감아 뺍니다. API의 오류는 JSON 안의 JSON으로 오고, 세션을 찾지 못한 까닭은 `Internal error`의 `data.details`에 옵니다. `acpFailure`가 이것을 풀고, 개인 계정 거절, API 키 없음, 잘못된 API 키는 무엇을 하면 되는지로 바꿔 말합니다.
+- 갈라 내기: `session/fork`가 프로토콜에는 있지만 구현돼 있지 않습니다.
+
 ### 세션을 요약해서 넘기기 (`/api/summary`)
 
 요약은 원본 세션의 갈래에서 받습니다. 그 갈래는 클라이언트가 저장하지 않으므로, 원본 기록에 요약 턴이 남지 않고 지도에 새 세션도 생기지 않습니다. 갈래에서 에이전트가 무엇도 바꿀 수 없게 하는 것은 각 클라이언트의 설정입니다. `summarize`는 그래도 오는 승인 요청을 거절합니다.
@@ -312,12 +320,12 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 |---|---|
 | `world.ts` | 데모의 가짜 세계. 폴더, 프로젝트, 세션의 이름. 도구가 `demo/home`만 보게 하는 환경 변수 |
 | `make.ts` | 두 클라이언트의 실제 형식으로 기록을 씁니다. 다 쓴 뒤 도구로 다시 읽어 이야기대로 연결이 나오는지 스스로 확인합니다 |
-| `agent.ts` | 클라이언트의 대역. Codex·Claude Code·agy CLI와는 같은 프로토콜로 말하고, 다섯 클라이언트 모두 같은 훅을 같은 이벤트로 부르고 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
+| `agent.ts` | 클라이언트의 대역. Codex·Claude Code·Gemini CLI·agy CLI와는 같은 프로토콜로 말하고, 다섯 클라이언트 모두 같은 훅을 같은 이벤트로 부르고 같은 형식으로 기록합니다. 모델 대신 받은 것을 되짚어 답합니다 |
 | `stage.ts` | `npm run demo`와 `demo:shots`가 함께 쓰는 준비. 기록을 만들고, 대역을 클라이언트 자리에 걸고, 작업 중인 두 세션의 상태 파일을 씁니다 |
 | `run.ts` | `npm run demo`. `stage.ts`로 준비하고 서버를 띄웁니다 |
 | `shots.ts` | `npm run demo:shots`. 데모를 자기 기록 폴더로 띄우고, DEMO.md의 단계를 헤드리스 Chrome으로 눌러 가며 `docs/img`의 그림을 찍습니다. 단계가 문서대로 나오지 않으면 멈춥니다 |
 | `chrome.ts` | `shots.ts`가 쓰는 작은 Chrome 드라이버. 의존성 없이 디버깅 포트(CDP)로 열고, 누르고, 치고, 끌고, 찍습니다 |
-| `demo.test.ts` | 데모의 기록이 이야기대로 읽히는지, 걸어 둔 조각이 두 클라이언트의 세션에 실리는지, agy CLI 대화를 이어 쓰고 새로 시작하는지 |
+| `demo.test.ts` | 데모의 기록이 이야기대로 읽히는지, 걸어 둔 조각이 두 클라이언트의 세션에 실리는지, Gemini CLI와 agy CLI 세션을 이어 쓰고 새로 시작하는지 |
 
 ## 시험
 

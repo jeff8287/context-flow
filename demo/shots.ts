@@ -382,7 +382,9 @@ try {
   await page.wait(showing(GEMINI_SESSION.title) + " && document.querySelector('#chat .talk .work') !== null", "Gemini CLI 대화가 열리지 않았습니다");
   // (the work is left folded: opened, it shows where the demo keeps its records on this computer)
   await page.wait("document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-help.md')", "Gemini CLI가 만든 파일이 작업 과정에 없습니다");
-  await page.wait("document.querySelector('#chat .composer.waits .waits-note')?.textContent.includes('Gemini CLI 터미널') && !document.querySelector('#chat .composer textarea, #chat .redo')", "Gemini CLI 대화에 실행 기능이 표시됩니다");
+  // it is carried on here, with the model the CLI is set to unless another is chosen; it is not said again or forked
+  await page.wait("document.querySelector('#chat .composer textarea') !== null && !document.querySelector('#chat .redo, #chat .fork-end')", "Gemini CLI 대화에 입력칸이 없거나 고쳐 보내기가 보입니다");
+  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector('#chat .composer-foot select option')?.textContent === 'Gemini CLI 설정대로'", "Gemini CLI 세션의 모델 칸이 CLI의 설정을 말하지 않습니다");
   await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + geminiId + " .lane-sw.gemini") + ") !== null", "Gemini CLI의 시간 흐름 표식이 없습니다");
   await shot("37-gemini-history", 900);
@@ -403,6 +405,15 @@ try {
   await sleep(1500);
   await scrollTalk("end");
   await shot("39-gemini-piece");
+
+  // The same session is carried on from here, over ACP: what it asks to be allowed is answered on this screen.
+  await write(composer, "도움말 끝에 문의처를 한 줄 적어줘");
+  await press("#chat .composer .go");
+  await page.wait("document.querySelector('#chat .allow') !== null", "Gemini CLI 세션의 승인 카드가 뜨지 않았습니다", 20_000);
+  await shot("49-gemini-talk");
+  await press("#chat .allow");
+  await page.wait(talkSays("NOTES.md에 한 줄을 적었습니다"), "허용한 뒤 Gemini CLI의 답이 끝나지 않았습니다", 20_000);
+  await sleep(3500);
 
   // So is a conversation of the Gemini app's Code Mode, with its own shape.
   await goto("seat-web", 2);

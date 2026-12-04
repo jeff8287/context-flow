@@ -271,10 +271,10 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     startTime: iso(geminiAt), lastUpdated: iso(geminiAt + 2 * MINUTE),
     messages: [
       { id: "user-1", type: "user", timestamp: iso(geminiAt), content: [{ text: "예약 화면에서 회색 좌석은 고를 수 없다는 안내를 적어줘." }] },
-      { id: "gemini-1", type: "gemini", timestamp: iso(geminiAt + MINUTE), content: "", model: "gemini-2.5-flash-lite",
+      { id: "gemini-1", type: "gemini", timestamp: iso(geminiAt + MINUTE), content: "", model: MODEL.gemini,
         toolCalls: [{ id: "write-1", name: "write_file", status: "success", timestamp: iso(geminiAt + MINUTE), args: { file_path: geminiFile },
           resultDisplay: { filePath: geminiFile, isNewFile: true, fileDiff: "@@ -0,0 +1 @@\n+회색 좌석은 이미 예약되어 선택할 수 없습니다." } }] },
-      { id: "gemini-2", type: "gemini", timestamp: iso(geminiAt + 2 * MINUTE), model: "gemini-2.5-flash-lite", content: [{ text: "좌석 도움말을 만들었습니다. 회색 좌석은 이미 예약된 좌석이라고 적었습니다." }] },
+      { id: "gemini-2", type: "gemini", timestamp: iso(geminiAt + 2 * MINUTE), model: MODEL.gemini, content: [{ text: "좌석 도움말을 만들었습니다. 회색 좌석은 이미 예약된 좌석이라고 적었습니다." }] },
     ],
   }));
 

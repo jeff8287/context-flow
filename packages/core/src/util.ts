@@ -3,11 +3,11 @@ import type { Client, ForkingClient, StartingClient, TalkingClient } from "./mod
 
 /** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own. */
 export function talks(client: Client): client is TalkingClient {
-  return client === "codex" || client === "claude" || client === "agy";
+  return client === "codex" || client === "claude" || client === "gemini" || client === "agy";
 }
 
 /** The clients this tool begins sessions of, in the order they are offered for a new session. */
-export const STARTING: readonly StartingClient[] = ["codex", "claude", "agy"];
+export const STARTING: readonly StartingClient[] = ["codex", "claude", "gemini", "agy"];
 
 /** Whether this tool can also begin a session of the client. */
 export function starts(client: Client): client is StartingClient {
@@ -19,6 +19,16 @@ export function starts(client: Client): client is StartingClient {
 export function forks(client: Client): client is ForkingClient {
   return client === "codex" || client === "claude";
 }
+
+/** Whether a new session of the client may run like another one of it: with that session's model and what it may do
+ *  without asking. The records of Gemini CLI and the agy CLI do not say what a session was let do, so a new session
+ *  of theirs runs like none. */
+export const runsLike = (client: Client) => client === "codex" || client === "claude";
+
+/** Whether a session of the client that is carried on answers with the model its last turn ran on, unless another is
+ *  chosen. A Gemini CLI session answers with the model the CLI is set to instead, as it does when it is carried on in
+ *  its terminal: that is often "auto", which chooses a model for each request, and the record names the one chosen. */
+export const keepsModel = (client: Client) => client !== "gemini";
 
 /** One line of at most `room` characters. */
 export function oneLine(text: string, room: number): string {

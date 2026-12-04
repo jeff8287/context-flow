@@ -30,7 +30,7 @@ import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
-import { forks, oneLine, starts, talks, within } from "./util.ts";
+import { forks, oneLine, STARTING, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -577,7 +577,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
-        return send(200, { projects: listed(projects), from, clients: { codex: canStart("codex"), claude: canStart("claude"), agy: canStart("agy") }, looked });
+        return send(200, { projects: listed(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {

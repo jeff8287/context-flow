@@ -337,8 +337,8 @@ function showNone(looked: Looked[] | null) {
   start.onclick = openNew;
   el<HTMLElement>("none").replaceChildren(
     h("h2", "", "아직 읽을 세션이 없습니다"),
-    h("p", "", "Codex나 Claude Code로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
-    can ? start : h("p", "", "다만 이 컴퓨터에서 Codex도 Claude Code도 agy CLI도 찾지 못했습니다. 셋 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
+    h("p", "", "Codex, Claude Code, Gemini CLI, agy CLI 가운데 하나로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
+    can ? start : h("p", "", "다만 이 컴퓨터에서 " + STARTING.map((client) => CLIENT[client] + "도").join(" ") + " 찾지 못했습니다. 그 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
     h("p", "none-head", "찾아본 곳"),
     where,
     elsewhere,

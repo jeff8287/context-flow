@@ -48,6 +48,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | 코드가 바뀌면 세션 목록 위에 '업데이트' 단추가 나옵니다. 누르면 새 커밋을 받고, 필요하면 `npm install`, 화면 빌드, 서버 다시 띄우기까지 한 뒤 창을 새로 엽니다 | 세션 목록 위 '업데이트' | [USAGE.md](USAGE.md) 5절 '코드가 바뀌었을 때' | [#99](https://github.com/jeff8287/context-flow/pull/99) |
 | Codex 앱의 사이드바에 프로젝트가 있어도, 사이드바에 없는 폴더에서 일한 세션을 봅니다. 그 폴더가 프로젝트로 잡혀 프로젝트 목록의 '사이드바에 없는 폴더 · 최근에 일한 순' 아래에 나오고, 어느 클라이언트로 돌렸든 같은 폴더의 세션이 한 지도에 올라옵니다. 전에는 `CONTEXT_FLOW_PROJECTS=folders`로 띄워야 보였습니다 | 프로젝트 목록 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법' | [#101](https://github.com/jeff8287/context-flow/issues/101) |
 | agy CLI 세션을 이 화면에서 새로 시작합니다. 새 세션 창과 첫 세션 창에서 agy CLI를 고르면 CLI가 새 대화를 열고, 고른 모델로 답합니다. Codex나 Claude Code 세션에서 담은 조각과 요약을 붙여 agy CLI 세션으로 넘길 수 있습니다. 고쳐 보내기, 포크, 요약 담기는 그대로 Codex와 Claude Code만 됩니다 | 새 세션 창, 지도의 빈 곳에 조각 놓기 | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 14절 | [#103](https://github.com/jeff8287/context-flow/issues/103) |
+| Gemini CLI 세션을 이 화면에서 이어 쓰고 새로 시작합니다. agy CLI와 같은 방식(ACP)이고, 파일을 고치거나 명령을 실행하기 전의 허락을 카드로 받습니다. 모델은 고르지 않으면 Gemini CLI에 설정된 대로입니다. API 키나 조직 계정으로 로그인한 Gemini CLI에서 되고, 개인 Google 계정이면 시작할 때 그 까닭을 알려 줍니다. 새 세션의 첫 턴이 실패하면 새 세션 창에 까닭이 나오고 적은 말이 남습니다 | 대화창, 새 세션 창 | [USAGE.md](USAGE.md) 3절, [DEMO.md](DEMO.md) 12절 | [#105](https://github.com/jeff8287/context-flow/issues/105) |
 
 ## 기록을 읽는 법이 바뀐 것
 
