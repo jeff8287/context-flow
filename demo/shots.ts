@@ -521,6 +521,22 @@ try {
   await note("2.4배의 동그라미", dotsOfGuide);
   await shot("47-turns-apart", 900);
 
+  // A conversation of the agy CLI is begun here too: the CLI opens it, with the model chosen in the window, and it
+  // comes on the map as a session of its own.
+  await goto("seat-web", 2);
+  await press("#new-session");
+  await page.wait(showing("새 세션") + " && document.querySelector('#chat .client[data-client=agy]') !== null", "새 세션 창에 agy CLI가 없습니다");
+  await press("#chat .client[data-client=agy]");
+  await page.wait("document.querySelector('#chat .fresh-model option[value=\"demo-agy-mini\"]') !== null", "agy CLI의 모델 목록이 오지 않았습니다");
+  await page.eval("(() => { const pick = document.querySelector('#chat .fresh-model'); pick.value = 'demo-agy-mini'; pick.dispatchEvent(new Event('change')); return true; })()");
+  await write(composer, "예약 확인 메일의 제목을 세 가지 지어줘");
+  await note("agy CLI 새 세션", "document.querySelector('#chat .fresh-note').textContent");
+  await shot("48-agy-new");
+  const agyTiles = "document.querySelectorAll('#world .tile .tile-client.agy').length";
+  const agyBefore = await page.eval<number>(agyTiles);
+  await press("#chat .composer .go");
+  await page.wait(agyTiles + " > " + agyBefore + " && " + talkSays("예약 확인 메일의 제목을 세 가지 지어줘") + " && " + talkSays("이번 답의 모델: demo-agy-mini"), "agy CLI의 새 세션이 시작되지 않았습니다", 20_000);
+
   // the project list: under the sidebar's projects, the folder the sidebar does not have, found from where a session worked
   await goto("seat-api", 6);
   await press("#project");

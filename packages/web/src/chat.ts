@@ -14,7 +14,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
-import { starts, talks } from "../../core/src/util.ts";
+import { forks, STARTING, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
@@ -669,7 +669,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && starts(session.client) && top(session) && !state.bundle) {
+  if (who === "user" && session && forks(session.client) && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -875,7 +875,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     } else if (item.kind === "answer" && item.final) {
       flush();
       const made = bubble(item, "agent");
-      if (starts(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
+      if (forks(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
       body.append(made);
       if (asked) answered = { asked, at: made };
     } else pending.push(item);
@@ -883,7 +883,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && starts(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && forks(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
@@ -2305,10 +2305,12 @@ function tuneNew() {
   const chosen = fresh.model && fresh.model !== own ? fresh.model : null;
   const note = pane().querySelector<HTMLElement>(".fresh-note");
   if (note) {
+    // (the agy CLI has no sandbox to speak of: left to itself it asks before it changes or runs anything)
+    const rights = fresh.client === "agy" ? "권한(고치거나 실행하기 전에 물음)" : "권한(승인, 샌드박스)";
     note.textContent = !state.clients[fresh.client] ? "이 컴퓨터에서 " + CLIENT[fresh.client] + "를 찾지 못해 시작할 수 없습니다."
       : plan?.like ? (chosen ? "모델은 " + chosen + ", 권한(승인, 샌드박스)은 ‘" + flat(plan.like.title, 28) + "’ 세션을 따릅니다." : "모델과 권한(승인, 샌드박스)은 ‘" + flat(plan.like.title, 28) + "’ 세션을 따릅니다.")
-      : chosen ? chosen + " 모델로, 권한(승인, 샌드박스)은 " + CLIENT[fresh.client] + "의 기본 설정으로 시작합니다."
-      : CLIENT[fresh.client] + "의 기본 모델과 권한으로 시작합니다.";
+      : chosen ? chosen + " 모델로, " + rights + "은 " + CLIENT[fresh.client] + "의 기본 설정으로 시작합니다."
+      : CLIENT[fresh.client] + "의 기본 모델과 " + rights + "으로 시작합니다.";
   }
   pane().querySelectorAll<HTMLElement>(".client").forEach((one) => one.classList.toggle("on", one.dataset.client === fresh.client));
   // what the new session will be given besides the request: the pieces attached, each in the colour of where it came from
@@ -2506,15 +2508,16 @@ export function drawNew() {
   const body = h("div", "talk fresh");
   const setup = claudeSetup();
   const pick = h("div", "client-pick");
-  for (const client of ["codex", "claude"] as const) {
+  for (const client of STARTING) {
     const one = h("button", "client");
     one.type = "button";
     one.dataset.client = client;
     one.append(h("span", "sw " + client), CLIENT[client]);
     if (client === "claude" || !state.clients[client]) {
       // The Claude tab can show setup instructions while its executable is missing.
-      one.disabled = client === "codex";
+      one.disabled = client !== "claude";
       if (client === "codex") one.title = "이 컴퓨터에서 Codex를 찾지 못했습니다. 설치돼 있으면 서버를 띄울 때 CONTEXT_FLOW_CODEX로 실행 파일을 알려 줍니다";
+      if (client === "agy") one.title = "이 컴퓨터에서 agy CLI를 찾지 못했습니다. Gemini 앱에 들어 있습니다. 다른 곳에 있으면 서버를 띄울 때 CONTEXT_FLOW_AGY로 실행 파일을 알려 줍니다";
       const off = h("span", "client-off", "찾지 못함");
       off.hidden = state.clients[client];
       one.append(off);
@@ -2691,8 +2694,8 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.innerHTML = ICON.close;
   close.title = "닫기";
   close.onclick = closeChat;
-  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
-  if (starts(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
+  head.append(title, ...(forks(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
+  if (forks(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
   head.append(close);
   part("ties")!.replaceWith(ties(session));
   drawTabs(session);

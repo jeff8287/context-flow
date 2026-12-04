@@ -5,6 +5,7 @@
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
 //   agent.ts agy acp              as the agy CLI's Agent Client Protocol server (JSON-RPC over stdio), started by the tool
+//                                 (a conversation there is, or one it opens anew)
 //   agent.ts agy models           as agy models: the models it offers, a line each
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
 //                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
@@ -15,10 +16,11 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { filesIn, withoutPieces } from "../packages/core/src/links.ts";
 import type { Client } from "../packages/core/src/model.ts";
 import { talks } from "../packages/core/src/util.ts";
-import { AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
+import { AGY, AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, line, listConversation, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
 
 useDemoHomes();
 const NOTE = "(아래는 다른 세션에서 골라 온 맥락입니다.)";
@@ -196,6 +198,7 @@ function asAgy(): void {
   let asking = 1000;
   // As the real CLI does: a conversation is loaded with the CLI's own model, whatever it ran on before
   let model = "demo-agy-default";
+  const models = () => ({ currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) });
   createInterface({ input: process.stdin }).on("line", async (raw) => {
     let message: any;
     try {
@@ -211,10 +214,12 @@ function asAgy(): void {
       return;
     }
     if (method === "initialize") return out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
+    // As the real CLI does: a conversation opened anew has its id at once, and is on the CLI's list from its first request
+    if (method === "session/new") return out({ id, result: { sessionId: randomUUID(), models: models() } });
     if (method === "session/load") {
-      if (params?.sessionId !== AGY_SESSION.id || !existsSync(agyRecord())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
+      if (!agyListed(String(params?.sessionId ?? "")) || !existsSync(agyRecord(params.sessionId))) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
       update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
-      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) } } });
+      return out({ id, result: { sessionId: params.sessionId, models: models() } });
     }
     if (method === "session/set_model") {
       model = String(params?.modelId ?? model);
@@ -226,9 +231,11 @@ function asAgy(): void {
     const prompt = String(blocks.find((block) => block?.type === "text")?.text ?? "");
     const pictures = blocks.filter((block) => block?.type === "image");
     const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(model !== MODEL.agy ? { model } : {}) };
-    const added = hooked(session, prompt, cwd, agyRecord(), "agy");
+    const record = agyRecord(session);
+    if (!agyListed(session)) listConversation(AGY, { id: session, title: short(typedOf(prompt), 60), cwd, at: Date.now() });
+    const added = hooked(session, prompt, cwd, record, "agy");
     // what was typed is written at once, as the real CLI does; the rest of the turn as it ends
-    addSteps(agyRecord(), session, appAsked(prompt, added));
+    addSteps(record, session, appAsked(prompt, added));
     const steps: AppStep[] = [];
     let edited: "done" | "refused" | null = null;
     if (wantsEdit(prompt)) {
@@ -250,9 +257,19 @@ function asAgy(): void {
       update(session, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
       await pause(12);
     }
-    addSteps(agyRecord(), session, [...steps, appAnswered(text)], model);
+    addSteps(record, session, [...steps, appAnswered(text)], model);
     out({ id, result: { stopReason: "end_turn" } });
   });
+}
+
+/** A conversation on the agy CLI's list, by its id or the beginning of it: its id, its title, and the folder it works in. */
+function agyListed(conversation: string): { id: string; title: string; cwd: string } | null {
+  const list = join(AGY, "conversation_summaries.db");
+  if (!conversation || !existsSync(list)) return null;
+  const db = new DatabaseSync(list, { readOnly: true, timeout: 5000 });
+  const row = db.prepare("select conversation_id, title, workspace_uris from conversation_summaries where conversation_id like ?").get(conversation + "%") as { conversation_id: string; title: string; workspace_uris: string } | undefined;
+  db.close();
+  return row ? { id: row.conversation_id, title: row.title, cwd: fileURLToPath(JSON.parse(row.workspace_uris)[0]) } : null;
 }
 
 // ---------- as Claude Code, run headless by the tool ----------
@@ -566,7 +583,9 @@ function find(name: string): { id: string; client: Client; cwd: string; title: s
     const first = readFileSync(join(top, folder, file), "utf8").split("\n").map((one) => { try { return JSON.parse(one); } catch { return null; } }).find((one) => one?.cwd);
     if (first) return { id: file.slice(0, -6), client: "claude", cwd: first.cwd, title: short(String(first.message?.content ?? file), 60) };
   }
-  return null;
+  // (the Gemini app's conversation is on the agy CLI's list too, and is not the CLI's: its steps are not there)
+  const agy = agyListed(name);
+  return agy && existsSync(agyRecord(agy.id)) ? { ...agy, client: "agy" } : null;
 }
 
 function say(name: string, prompt: string): void {
@@ -576,7 +595,7 @@ function say(name: string, prompt: string): void {
       + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱), agy (" + AGY_SESSION.title + ", agy CLI)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord, agy: agyRecord }[who.client]();
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord, agy: () => agyRecord(who.id) }[who.client]();
   const added = hooked(who.id, prompt, who.cwd, record, who.client);
   const change = wantsEdit(prompt) && (who.client === "codex" || who.client === "claude") ? edit(who.cwd, prompt) : null; // the others' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it

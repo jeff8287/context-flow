@@ -37,8 +37,8 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다. Codex는 서버가 앱 서버의 `hooks/list`로 묻고(승인한 뒤 바뀐 훅은 `modified`), 답하기 전과 일회성 명령에서는 `config.toml`의 승인 기록을 봅니다 |
 | `pictures.ts` | 요청에 붙어 간 그림을 클라이언트의 기록에서 꺼냅니다. 그림이 든 줄이 어디 있는지만 한 번 찾아 두고, 달라고 할 때 그 줄만 읽습니다 |
 | `store.ts` | 도구가 스스로 쓰는 것. 보낸 조각, 걸어 둔 조각, 바구니, 말과 함께 보낸 파일, 프로젝트로 적어 둔 폴더, 목록에서 뺀 프로젝트, 받은 요약, 남은 것 치우기 |
-| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션과 갈라 내기는 Codex와 Claude Code만 됩니다. 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다. Codex와 Claude Code 세션은 저장하지 않는 갈래에서 요약을 받습니다(`summarize`) |
-| `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다 |
+| `talk.ts` | 세션의 클라이언트로 턴 하나를 돌리거나, 새 세션을 시작하거나, 세션을 갈라 냅니다. 새 세션은 Codex, Claude Code, agy CLI로 시작하고(`util.ts`의 `starts`), 갈라 내기와 요약은 Codex와 Claude Code만 됩니다(`forks`). 세 클라이언트의 사건을 한 가지 작은 사건 흐름으로 바꿉니다. Codex와 Claude Code 세션은 저장하지 않는 갈래에서 요약을 받습니다(`summarize`) |
+| `fresh.ts` | 새 세션이 어느 폴더에서 어떤 모델과 권한으로 시작할지 정합니다. 서버와 화면이 같은 함수를 씁니다. agy CLI는 따를 세션 없이 CLI의 기본 방식으로 시작합니다 |
 | `folders.ts` | 첫 세션이나 프로젝트 밖의 세션을 시작할 폴더 고르기. 폴더 안의 폴더 이름, git 저장소인지, 그 폴더에서 시작하면 어느 폴더가 프로젝트가 되는지, 홈 근처의 git 저장소. 파일의 내용은 읽지 않습니다 |
 | `read.ts` | 항목 묶음에 묻는 것(대화, 찾기). 서버와 내보낸 묶음이 같은 함수로 답합니다 |
 | `bundle.ts` | 내보내기. 묶음 만들기, 이름 가리기, 묶음 읽기 |
@@ -256,8 +256,9 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 
 | | Codex | Claude Code | agy CLI |
 |---|---|---|---|
-| 붙는 법 | 앱 서버를 띄워 JSON-RPC로. `thread/resume` 또는 `thread/start`, 그다음 `turn/start` | 화면 없는 실행에 stream-json 입출력. `--resume` 또는 `--session-id` | `agy acp`(Agent Client Protocol)를 띄워 JSON-RPC로. `session/load`, 그다음 `session/prompt` |
-| 모델과 권한 | 기록의 마지막 턴에서 모델, 승인 정책, 샌드박스를 읽어 그대로 | 세션의 모델. 권한 요청을 표준 입출력으로 돌림 | 불러오면 CLI의 기본 모델이라, 기록의 마지막 턴이 쓴 모델을 `session/set_model`로 다시 고름. 권한은 CLI의 기본 모드(고치기와 명령 전에 물음) |
+| 붙는 법 | 앱 서버를 띄워 JSON-RPC로. `thread/resume` 또는 `thread/start`, 그다음 `turn/start` | 화면 없는 실행에 stream-json 입출력. `--resume` 또는 `--session-id` | `agy acp`(Agent Client Protocol)를 띄워 JSON-RPC로. `session/load` 또는 `session/new`, 그다음 `session/prompt` |
+| 새 세션의 id | 앱 서버가 스레드를 열며 줌 | 이 도구가 정해 `--session-id`로 줌 | CLI가 `session/new`의 답으로 줌. 대화 목록에는 첫 `session/prompt`부터 나옴 |
+| 모델과 권한 | 기록의 마지막 턴에서 모델, 승인 정책, 샌드박스를 읽어 그대로 | 세션의 모델. 권한 요청을 표준 입출력으로 돌림 | 불러오면 CLI의 기본 모델이라, 기록의 마지막 턴이 쓴 모델을 `session/set_model`로 다시 고름. 새 대화는 고른 모델이 있으면 그것을 같은 방법으로 고르고, 없으면 CLI의 기본 모델. 권한은 CLI의 기본 모드(고치기와 명령 전에 물음) |
 | 승인 요청 | 서버가 보내는 승인 요청에 `accept` / `decline` | `control_request`(`can_use_tool`)에 allow / deny | `session/request_permission`에 `allow_once` / `reject_once` 선택지 |
 | 답의 흐름 | `item/agentMessage/delta` | `stream_event` | `session/update`의 `agent_message_chunk` |
 | 그림 | `turn/start`의 입력에 `localImage`(파일 경로) | 요청의 내용에 base64 `image` 블록 | `session/prompt`에 base64 `image` 블록 |
@@ -316,7 +317,7 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 | `run.ts` | `npm run demo`. `stage.ts`로 준비하고 서버를 띄웁니다 |
 | `shots.ts` | `npm run demo:shots`. 데모를 자기 기록 폴더로 띄우고, DEMO.md의 단계를 헤드리스 Chrome으로 눌러 가며 `docs/img`의 그림을 찍습니다. 단계가 문서대로 나오지 않으면 멈춥니다 |
 | `chrome.ts` | `shots.ts`가 쓰는 작은 Chrome 드라이버. 의존성 없이 디버깅 포트(CDP)로 열고, 누르고, 치고, 끌고, 찍습니다 |
-| `demo.test.ts` | 데모의 기록이 이야기대로 읽히는지, 걸어 둔 조각이 두 클라이언트의 세션에 실리는지 |
+| `demo.test.ts` | 데모의 기록이 이야기대로 읽히는지, 걸어 둔 조각이 두 클라이언트의 세션에 실리는지, agy CLI 대화를 이어 쓰고 새로 시작하는지 |
 
 ## 시험
 

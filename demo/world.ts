@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 /** Where the demo keeps everything. Another folder can be named (the demo's own test does), so that two never meet. */
@@ -89,7 +89,8 @@ export const transcriptPath = (cwd: string, session: string) => join(CLAUDE, "pr
  *  Gemini app's conversation. */
 export const geminiRecord = () => join(GEMINI, "tmp", PROJECTS.web.name, "chats", "session-demo.json");
 export const appRecord = () => join(ANTIGRAVITY, "conversations", GEMINI_APP_SESSION.id + ".db");
-export const agyRecord = () => join(AGY, "conversations", AGY_SESSION.id + ".db");
+/** The steps of a conversation of the agy CLI: the demo's own, or one begun since. */
+export const agyRecord = (conversation = AGY_SESSION.id) => join(AGY, "conversations", conversation + ".db");
 
 // ---------- the Gemini app's steps, as protocol buffers ----------
 
@@ -125,6 +126,16 @@ export const STEPS = "create table if not exists steps (idx integer primary key,
 export const SUMMARIES = "create table if not exists conversation_summaries (conversation_id text, title text, workspace_uris text, last_modified_time datetime, status text, not_fully_idle numeric, nesting_depth integer)";
 /** A time as the conversation lists keep it. */
 export const listTime = (at: number) => iso(at).replace("T", " ").replace("Z", "000+00:00");
+
+/** Put a conversation on the list of the Gemini app or of the agy CLI (home): its title, the folder it works in, and
+ *  when it was last touched. */
+export function listConversation(home: string, row: { id: string; title: string; cwd: string; at: number }): void {
+  mkdirSync(join(home, "conversations"), { recursive: true });
+  const list = new DatabaseSync(join(home, "conversation_summaries.db"), { timeout: 5000 });
+  list.exec(SUMMARIES);
+  list.prepare("insert into conversation_summaries values (?, ?, ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, 0)").run(row.id, row.title, JSON.stringify([pathToFileURL(row.cwd).href]), listTime(row.at));
+  list.close();
+}
 
 /** Add steps at the end of a conversation of the Gemini app or the agy CLI, with the model the turn ran on, and say in
  *  its list that it was touched then. */

@@ -30,7 +30,7 @@ import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
-import { oneLine, starts, talks, within } from "./util.ts";
+import { forks, oneLine, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -277,7 +277,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           // project: the project it is of, for the screen to put on the map when it is not there.
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          const client = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
+          const wanted = asked.client as Client;
+          const client = starts(wanted) ? wanted : null;
           if (!client) return send(400, { error: "어느 클라이언트로 시작할지 정해 주세요" });
           if (!text) return send(400, { error: "새 세션에 처음 할 말을 적어 주세요" });
           const blocked = client === "claude" ? await claudeBlock() : undefined;
@@ -420,7 +421,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
+          if (!forks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: after ? "다른 세션에 딸린 대화는 포크할 수 없습니다" : "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           if (after && (session.activity === "running" || [...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done))) {
             return send(409, { error: "작업 중인 세션입니다. 끝난 뒤에 포크하세요" });
@@ -500,7 +501,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
+          if (!forks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
           const last = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => one.at - other.at).at(-1);
@@ -571,12 +572,12 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.
-        // clients: which of the two can be started here. looked: where the records were looked for, said only when
+        // clients: which of the clients a session can be begun with can be started here. looked: where the records were looked for, said only when
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
-        return send(200, { projects: listed(projects), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
+        return send(200, { projects: listed(projects), from, clients: { codex: canStart("codex"), claude: canStart("claude"), agy: canStart("agy") }, looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {

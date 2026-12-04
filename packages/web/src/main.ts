@@ -8,7 +8,7 @@ import { drawLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
-import { under } from "../../core/src/util.ts";
+import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
 const GROUPS: [string, Session["activity"]][] = [["작업 중", "running"], ["답 기다림", "waiting"], ["이전", "idle"], ["보관됨", "archived"]];
@@ -317,7 +317,7 @@ function showNone(looked: Looked[] | null) {
   el<HTMLElement>("none").hidden = looked === null;
   el<HTMLElement>("legend").hidden = looked !== null; // no lines to read the marks of
   // with no project, a new session is the first one, begun in a folder chosen in its window
-  const can = state.clients.codex || state.clients.claude;
+  const can = STARTING.some((client) => state.clients[client]);
   for (const id of ["new-session", "new-float"]) el<HTMLButtonElement>(id).disabled = looked !== null && !can;
   if (looked === null) return;
   const button = el<HTMLButtonElement>("project");
@@ -338,7 +338,7 @@ function showNone(looked: Looked[] | null) {
   el<HTMLElement>("none").replaceChildren(
     h("h2", "", "아직 읽을 세션이 없습니다"),
     h("p", "", "Codex나 Claude Code로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
-    can ? start : h("p", "", "다만 이 컴퓨터에서 Codex도 Claude Code도 찾지 못했습니다. 둘 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
+    can ? start : h("p", "", "다만 이 컴퓨터에서 Codex도 Claude Code도 agy CLI도 찾지 못했습니다. 셋 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
     h("p", "none-head", "찾아본 곳"),
     where,
     elsewhere,
@@ -713,14 +713,13 @@ function openNew() {
   if (state.bundle) return; // nothing is begun from an exported record
   // the client chosen last time; before any was chosen, the client of the session of this map that was at work last
   const last = [...state.sessions.values()].filter((session) => session.origin !== "subagent" && session.origin !== "side").sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  let client: "codex" | "claude" = last?.client === "claude" ? "claude" : "codex";
+  let client: StartingClient = last && starts(last.client) ? last.client : "codex";
   try {
     const chose = localStorage.getItem("cf-new-client");
-    if (chose === "claude" || chose === "codex") client = chose;
+    if (chose && starts(chose as Client)) client = chose as StartingClient;
   } catch { /* storage may be shut off */ }
   // a client that cannot be started here is not the one offered
-  const other = client === "codex" ? "claude" : "codex";
-  if (!state.clients[client] && state.clients[other]) client = other;
+  if (!state.clients[client]) client = STARTING.find((one) => state.clients[one]) ?? client;
   if (state.trace) state.trace.shown = false;
   state.open = null;
   state.edge = null;
