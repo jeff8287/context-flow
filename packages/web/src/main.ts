@@ -3,7 +3,7 @@
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
-import { closeChat, drawChat, drawEdge, drawNew, drawTrace, scrubTo, seen as sessionSeen } from "./chat.ts";
+import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
@@ -213,6 +213,7 @@ function render() {
   el<HTMLElement>("drawer").hidden = !state.lanes;
   el<HTMLElement>("lanes-toggle").classList.toggle("on", state.lanes);
   if (state.lanes) drawLanes();
+  drawOthers(); // the sessions of the drawer, listed over the talk while it is open
   drawMap(); // last: it fits itself to the room the sidebar, the drawer and the talk leave
 }
 
@@ -1075,6 +1076,7 @@ function wireUpdate() {
   act.openChat = openChat;
   act.reading = readLanes;
   act.scrub = scrubTo;
+  act.moment = othersAt;
   act.openEdge = openEdge;
   act.openTrace = (piece, text) => void openTrace(piece, text);
   act.openNew = openNew;
