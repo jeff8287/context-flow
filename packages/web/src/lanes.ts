@@ -6,10 +6,15 @@
 // A lane with too little room for its turns is drawn by where context went to or came from another session, the
 // turns between two such places one stretch saying how many they are; with less room still, only by where a session
 // was split off from it or it from another (digest.ts). Each lane goes by its own room, so a quiet one keeps its turns.
+// The white line is the playhead, and the talk in the pane its monitor (playhead.ts): the line stands at the moment of
+// what is at the top of the talk's page, and goes along as the talk is read, the drawer turning a page when it goes out
+// of sight; dragged by its head, the talk goes along with it. A line of context that moved, pressed, shows in the pane
+// what went along it, as on the map.
 import * as d3 from "d3";
 import type { ItemHead, Link, Session } from "../../core/src/model.ts";
 import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
+import { turn } from "./playhead.ts";
 import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
 import { endPlace, turnsBySession } from "./turns.ts";
 
@@ -29,7 +34,8 @@ let view: View | null = null;
 let before: View | null = null;
 /** The right edge is on the latest moment: it stays there as records come in. */
 let follow = false;
-/** When the mark pressed last was, drawn as a line: what = and - zoom about when the pointer is elsewhere. */
+/** The moment the talk is at (the mark pressed last, or what is at the top of the talk's page), drawn as the white
+ *  line: what = and - zoom about when the pointer is elsewhere. */
 let cursor: number | null = null;
 /** The axis drawn last, for what is done with the pointer and the keys until the next drawing. */
 let axis: Axis | null = null;
@@ -52,6 +58,23 @@ function show(next: View | null) {
     follow = !seen.fitted && seen.p0 >= seen.width() - seen.room - 1;
   }
   redraw();
+}
+
+/** Move the white line where it now is, without drawing the drawer again; drawn again if it is not there to move. */
+function placeCursor() {
+  const head = el<SVGSVGElement>("lanes").querySelector<SVGGElement>(".lane-playhead");
+  if (!head || !axis || cursor === null) return redraw();
+  head.setAttribute("transform", "translate(" + axis.x(cursor) + ",0)");
+}
+
+/** The talk was moved: the white line goes to the moment of what is at the top of its page, and the drawer turns a
+ *  page along time when the line goes out of sight. */
+export function readAt(at: number) {
+  cursor = at;
+  if (!state.lanes || !axis) return;
+  const dx = view ? turn(axis.x(at), axis.left, axis.room) : 0;
+  if (dx) show(axis.pan(dx));
+  else placeCursor();
 }
 
 /** Zoom by a factor about a place in the drawer; with none, about the mark pressed last if it is seen, or the middle. */
@@ -99,16 +122,31 @@ function wire(drawer: HTMLElement, svg: SVGSVGElement) {
     } else return;
     event.preventDefault();
   });
+  // the white line dragged by its head: the talk goes along with it
+  let scrubbing = false;
   // a drag along the clock: that stretch fills the drawer
   let from: number | null = null;
   svg.addEventListener("pointerdown", (event) => {
     const x = place(event);
     const y = event.clientY - svg.getBoundingClientRect().top;
-    if (!axis || event.button || y > 26 || x < axis.left || x > axis.left + axis.room) return;
+    if (!axis || event.button) return;
+    if ((event.target as Element).closest?.(".lane-playhead")) {
+      scrubbing = true;
+      svg.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
+    if (y > 26 || x < axis.left || x > axis.left + axis.room) return;
     from = x;
     svg.setPointerCapture(event.pointerId);
   });
   svg.addEventListener("pointermove", (event) => {
+    if (scrubbing && axis) {
+      cursor = axis.at(Math.min(Math.max(place(event), axis.left), axis.left + axis.room));
+      placeCursor();
+      act.scrub(cursor);
+      return;
+    }
     if (from === null || !axis) return;
     const x = Math.min(Math.max(place(event), axis.left), axis.left + axis.room);
     let pick = svg.querySelector<SVGRectElement>(".lane-pick");
@@ -123,6 +161,7 @@ function wire(drawer: HTMLElement, svg: SVGSVGElement) {
     pick.setAttribute("height", String(Math.max(0, svg.getBoundingClientRect().height - 4)));
   });
   const end = (event: PointerEvent) => {
+    scrubbing = false;
     if (from === null || !axis) return;
     const x = Math.min(Math.max(place(event), axis.left), axis.left + axis.room);
     const start = from;
@@ -257,7 +296,14 @@ export function drawLanes() {
 
   // now, while a session shown is at work, and the mark pressed last
   if (busy && seen(now, 0)) plot.append("path").attr("class", "lane-now").attr("d", "M" + x(now) + " 22 V" + bottom).append("title").text("지금 " + clock(now));
-  if (cursor !== null && whole && cursor >= whole.from && cursor <= whole.to && seen(cursor, 0)) plot.append("path").attr("class", "lane-cursor").attr("d", "M" + x(cursor) + " 22 V" + bottom);
+  if (cursor !== null && whole && cursor >= whole.from && cursor <= whole.to && seen(cursor, 0)) {
+    const head = plot.append("g").attr("class", "lane-playhead").attr("transform", "translate(" + x(cursor) + ",0)");
+    head.append("path").attr("class", "lane-cursor").attr("d", "M0 26 V" + bottom);
+    head.append("path").attr("class", "lane-cursor-head").attr("d", "M-5 17 h10 v4 l-5 5 l-5 -5 z")
+      .append("title").text("끌면 대화창이 그 시각에 한 말로 넘어갑니다");
+  }
+  // under the marks, so that a mark on a line of context that moved can still be pressed: where the lines are pressed
+  const presses = plot.append("g");
 
   // where context went to or came from another session, by session: the places a lane zoomed out keeps. Each is at the
   // turn the map's dot for it is at (turns.ts): a fork made later from an earlier answer stands at the end of that answer's turn.
@@ -332,7 +378,7 @@ export function drawLanes() {
         } else {
           const place = group[0];
           const other = state.sessions.get(place.other)?.title ?? "다른 세션";
-          mark.on("click", () => { cursor = place.at; act.openChat(session.id, place.item); })
+          mark.on("click", () => { cursor = place.at; act.openChat(session.id, place.item, undefined, true); })
             .append("title").text(LINK[place.link.kind] + " · " + clock(place.at) + " · " + (place.out ? "→ " : "← ") + other);
         }
       }
@@ -379,7 +425,7 @@ export function drawLanes() {
             .append("title").text(KIND[kind] + " " + group.length + "개 · " + clock(a) + "–" + clock(b) + " · 누르면 이 구간을 확대합니다");
         } else {
           const item = group[0];
-          mark.on("click", () => { cursor = item.at; act.openChat(session.id, item.id); })
+          mark.on("click", () => { cursor = item.at; act.openChat(session.id, item.id, undefined, true); })
             .append("title").text(KIND[kind] + " · " + clock(item.at) + " · " + item.label);
         }
       }
@@ -398,8 +444,12 @@ export function drawLanes() {
     const at = x(link.to.at);
     const down = to > from ? 1 : -1;
     const group = plot.append("g").attr("class", "lane-flow").style("--c", colorOf(parent.id));
-    group.append("path").attr("d", "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12));
+    const d = "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12);
+    group.append("path").attr("d", d);
     group.append("path").attr("class", "head").attr("d", "M" + at + " " + (to - down * 6) + " l-4.5 " + -down * 7 + " h9 z");
-    group.append("title").text(LINK[link.kind]);
+    // pressed, the pane shows what went along it, as a line of the map does
+    presses.append("path").attr("class", "lane-press").attr("d", d + " V" + (to - down * 6))
+      .on("click", () => { cursor = link.to.at; act.openEdge(parent.id, child.id); })
+      .append("title").text(LINK[link.kind] + " · " + clock(link.to.at) + " · ‘" + parent.title + "’ → ‘" + child.title + "’ · 누르면 넘어간 것을 봅니다");
   }
 }

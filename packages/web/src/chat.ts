@@ -17,6 +17,7 @@ import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
+import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 
 type Said = Item & { more?: number };
@@ -53,6 +54,59 @@ const pane = () => el<HTMLElement>("chat");
 const part = <T extends HTMLElement = HTMLElement>(cls: string) => pane().querySelector<T>(":scope > ." + cls);
 const flat = (text: string, room: number) => { const one = text.replace(/\s+/g, " ").trim(); return one.length > room ? one.slice(0, room - 1) + "…" : one; };
 const name = (id: string) => state.sessions.get(id)?.title ?? "";
+
+// ---------- the talk and the white line of the time drawer, kept at one moment (playhead.ts) ----------
+
+/** Where the talk was last put from elsewhere (the line dragged; an item opened at the top of the page), so that its
+ *  moving there is not taken for the reader's. */
+let steered = NaN;
+let reading = 0;
+
+/** What has a time on the page of the talk, in its order: messages, and stretches of work and of what was taken back. */
+function timed(body: HTMLElement): { node: HTMLElement; at: number }[] {
+  const out: { node: HTMLElement; at: number }[] = [];
+  for (const node of body.querySelectorAll<HTMLElement>("[data-item], details.work, details.gone")) {
+    const at = texts.get(node.dataset.item ?? (node.dataset.items ?? "").split(" ")[0])?.at;
+    if (at && node.getClientRects().length) out.push({ node, at });
+  }
+  return out;
+}
+
+/** The white line goes to the moment of what stands at the top of the talk's page (in the next frame, once). */
+function report(body: HTMLElement) {
+  cancelAnimationFrame(reading);
+  reading = requestAnimationFrame(() => {
+    if (!state.open || state.tab !== "talk" || !body.isConnected) return;
+    const edge = body.getBoundingClientRect().top + 1;
+    const at = topOf(timed(body).map(({ node, at }) => { const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, at }; }), edge);
+    if (at !== null) act.reading(at);
+  });
+}
+
+/** The reader moved the talk: the white line goes along. */
+function watchReading(body: HTMLElement) {
+  body.addEventListener("scroll", () => {
+    if (Math.abs(body.scrollTop - steered) < 2) return;
+    steered = NaN;
+    report(body);
+  }, { passive: true });
+}
+
+/** The white line was dragged to a moment: the talk goes to the last thing said by then, at the top of its page. */
+export function scrubTo(at: number) {
+  const body = part("talk");
+  if (!body || pane().hidden || !state.open || state.tab !== "talk") return;
+  let rows = timed(body);
+  const earlier = body.firstElementChild;
+  if (rows.length && at < Math.min(...rows.map((row) => row.at)) && earlier instanceof HTMLButtonElement && earlier.classList.contains("more")) {
+    earlier.click(); // what was said before is not laid out yet
+    rows = timed(body);
+  }
+  const row = rowAt(rows, at);
+  if (!row) return;
+  body.scrollTop += row.node.getBoundingClientRect().top - body.getBoundingClientRect().top - 16;
+  steered = body.scrollTop;
+}
 
 // ---------- text that remembers where it came from ----------
 
@@ -816,7 +870,7 @@ function goneFold(session: Session, stretch: Left): HTMLDetailsElement {
   return box;
 }
 
-function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span) {
+function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span, atTop = false) {
   body.textContent = "";
   texts.clear();
   const lastPrompt = items.findLast((item) => item.kind === "prompt");
@@ -919,7 +973,9 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   }
   (CSS as unknown as { highlights?: Map<string, unknown> }).highlights?.delete("piece");
   if (target) {
-    target.scrollIntoView({ block: "center" });
+    target.scrollIntoView({ block: atTop ? "start" : "center" });
+    if (atTop) steered = body.scrollTop; // the white line is already where it was opened from
+    else report(body); // a talk too short to be moved says where it is all the same
     target.classList.add("flash");
     if (span) {
       // a long request is shown cut short: the stretch to be marked may lie in the part that is folded away
@@ -930,7 +986,10 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
       }
       markSpan(target, span);
     }
-  } else body.scrollTop = body.scrollHeight;
+  } else {
+    body.scrollTop = body.scrollHeight;
+    report(body);
+  }
   markRedo();
 }
 
@@ -2678,7 +2737,7 @@ export function drawEdge() {
 }
 
 /** Open, or bring up to date, the pane for one session. quiet: called by a refresh, so leave it alone unless something was added. */
-export async function drawChat(id: string, focus?: string, quiet = false, span?: Span) {
+export async function drawChat(id: string, focus?: string, quiet = false, span?: Span, atTop = false) {
   const session = state.sessions.get(id);
   if (!session) return closeChat();
   if (!wired) {
@@ -2700,6 +2759,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     dropRedo();
     endAnswer = undefined;
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
+    watchReading(part("talk")!);
     if (!talks(session.client)) {
       const form = h("form", "composer waits");
       waitsBox(form, session);
@@ -2749,7 +2809,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
       const whole = await call<Item>("/api/item?id=" + encodeURIComponent(wanted.id)).catch(() => null);
       if (whole) { wanted.text = whole.text; delete wanted.more; }
     }
-    fill(body, session, items, false, focus, span);
+    fill(body, session, items, false, focus, span, atTop);
     tune();
     if (!same) void rejoin(id);
   } catch (error) {

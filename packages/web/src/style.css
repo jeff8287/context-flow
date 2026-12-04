@@ -297,6 +297,9 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .lane-move:hover { stroke: var(--ink); }
 .lane-now { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; pointer-events: none; }
 .lane-cursor { stroke: var(--ink); stroke-width: 1.5; opacity: .7; pointer-events: none; }
+.lane-cursor-head { fill: var(--ink); opacity: .85; cursor: ew-resize; }
+.lane-flow { pointer-events: none; }
+.lane-press { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; cursor: pointer; }
 .lane-pick { fill: var(--hover); stroke: var(--edge-strong); pointer-events: none; }
 #lanes-range { position: sticky; bottom: 0; height: 18px; margin-top: -4px; background: var(--surface); }
 #lanes-range .thumb { position: absolute; top: 5px; height: 8px; min-width: 14px; border-radius: 4px; background: var(--edge-strong); cursor: grab; }
