@@ -86,9 +86,11 @@ const whole = (value: number | Uint8Array | undefined) => (typeof value === "num
 
 /** CortexStepType and CortexStepStatus values seen in the records. A user input says what was typed in 19.2; a planner
  *  response says its words in 20.1 and the tool calls it makes in 20.7; a system message a hook put in the conversation
- *  (PreInvocation, right after the user input it went with) says it in 114.1; a tool call's result is in 140.2.6. */
+ *  (PreInvocation, right after the user input it went with) says it in 114.1; a tool call's result is in 140.2.6.
+ *  A tool call that waits to be allowed is asked (9) until it is answered: then it is done (3), or failed (7) when it
+ *  was refused. One left asked by a client that died stays so, until its conversation is opened again (then it is 6). */
 const STEP = { userInput: 14, plannerResponse: 15, systemMessage: 101, toolCall: 132 } as const;
-const STATUS = { done: 3 } as const;
+const STATUS = { done: 3, asked: 9 } as const;
 /** FileEdit: kind 1 made the file, 3 changed it; each line of its diff says 1 inserted, 2 deleted, 3 unchanged. */
 const FILE_EDIT = "type.googleapis.com/exa.cortex.core.tools.FileEdit";
 const LINE_SIGN: Record<number, string> = { 1: "+", 2: "-", 3: " " };
@@ -142,7 +144,10 @@ function summaries(home: string): Summary[] {
   }
 }
 
-export interface AntigravityTranscript { session: Session; items: Item[]; open: boolean }
+/** open: its last turn was begun and not ended. listed: its client's own list says it is at work. asks: a tool call of
+ *  its last turn waits to be allowed. Both are as the client left them: one that died while at work, or while it
+ *  waited, left them standing (live.ts tells the two apart). */
+export interface AntigravityTranscript { session: Session; items: Item[]; open: boolean; listed: boolean; asks: boolean }
 
 /** The model the conversation's last turn ran on: each turn's executor metadata names it (in 10.1.28). */
 function lastModel(db: DatabaseSync): string | null {
@@ -165,9 +170,11 @@ function readConversation(home: string, summary: Summary, cwd: string, client: A
     const items: Item[] = [];
     let turnId: string | null = null;
     let open = false;
+    let asks = false;
     let skipped = 0;
     let first = 0;
     for (const row of rows) {
+      if (row.step_type === STEP.toolCall && row.status === STATUS.asked) asks = true;
       if (!row.step_payload) continue;
       try {
         const payload = row.step_payload;
@@ -178,6 +185,7 @@ function readConversation(home: string, summary: Summary, cwd: string, client: A
         if (row.step_type === STEP.userInput) {
           turnId = stepId;
           open = true;
+          asks = false;
           const said = text(pick(payload, 19, 2)) || text(pick(payload, 19, 3, 1));
           if (said) push("prompt", said);
         } else if (row.step_type === STEP.plannerResponse) {
@@ -208,7 +216,7 @@ function readConversation(home: string, summary: Summary, cwd: string, client: A
       origin: "user", parentId: null, activity: "idle", nowFile: null, recordPath: path,
       counts: { prompts: count("prompt"), answers: count("answer"), changes: count("change") },
     };
-    return { transcript: { session, items, open: summary.running || (open && !summary.idle) }, skipped };
+    return { transcript: { session, items, open: summary.running || (open && !summary.idle), listed: summary.running, asks }, skipped };
   } catch {
     return { skipped: 0 };
   } finally {

@@ -234,9 +234,10 @@ function appAsked(prompt: string, added: string): AppStep[] {
   ];
 }
 const appAnswered = (text: string) => appStep(15, "r" + Date.now(), Date.now(), field(20, field(1, text)));
-/** A change to NOTES.md as a step: done (3), or refused (7). */
+/** A change to NOTES.md as a step: done (3), or refused (7). Before either, it waits to be allowed (9), with no result yet. */
 const appChanged = (change: { path: string; after: string; added: string }, done: boolean) =>
   appStep(132, "e" + Date.now(), Date.now(), fileEditResult(change.path, 3, [[3, change.after], [1, change.added]]), done ? 3 : 7);
+const appAsks = () => appStep(132, "e" + Date.now(), Date.now(), Buffer.alloc(0), 9);
 
 // ---------- as the ACP server of Gemini CLI or of the agy CLI, run by the tool ----------
 
@@ -244,7 +245,8 @@ const appChanged = (change: { path: string; after: string; added: string }, done
  *  ran on before, as the real CLIs do. ranOn: the model the record says an answer ran on. named: whether the answer
  *  says its model (it does when that is not the one the demo's session of this CLI runs on). kept: whether there is a
  *  session to load. record: where a session's record is, or is to be. asked, answered: the record written, the
- *  request at once as the real CLIs do, and the rest of the turn as it ends. */
+ *  request at once as the real CLIs do, and the rest of the turn as it ends. asks (the agy CLI): what the record
+ *  says while a change waits to be allowed, which the rest of the turn then settles. */
 interface AcpStandIn {
   client: "gemini" | "agy";
   own: string;
@@ -254,6 +256,7 @@ interface AcpStandIn {
   kept(session: string): boolean;
   record(session: string, cwd: string): string;
   asked(record: string, session: string, cwd: string, prompt: string, added: string): void;
+  asks?(record: string, session: string): void;
   answered(record: string, session: string, text: string, model: string, change: { path: string; after: string; added: string } | null, done: boolean): void;
 }
 
@@ -270,7 +273,9 @@ const AGY_CLI: AcpStandIn = {
     if (!agyListed(session)) listConversation(AGY, { id: session, title: short(typedOf(prompt), 60), cwd, at: Date.now() });
     addSteps(record, session, appAsked(prompt, added));
   },
-  answered: (record, session, text, model, change, done) => addSteps(record, session, [...(change ? [appChanged(change, done)] : []), appAnswered(text)], model),
+  // as the real CLI does: the call of the tool is a step that waits (9), and its list says the conversation is at work
+  asks: (record, session) => addSteps(record, session, [appAsks()], undefined, Date.now(), { atWork: true }),
+  answered: (record, session, text, model, change, done) => addSteps(record, session, [...(change ? [appChanged(change, done)] : []), appAnswered(text)], model, Date.now(), { asked: Boolean(change) }),
 };
 
 const GEMINI_CLI: AcpStandIn = {
@@ -340,6 +345,7 @@ function asAcp(cli: AcpStandIn): void {
       const call = { toolCallId: "edit-" + Date.now(), title: "NOTES.md", kind: "edit", locations: [{ path: change.path }] };
       update(session, { sessionUpdate: "tool_call", status: "pending", ...call });
       const asked = change;
+      cli.asks?.(record, session);
       allowed = await new Promise<boolean>((resolve) => {
         const ask = asking++;
         waiting.set(ask, resolve);

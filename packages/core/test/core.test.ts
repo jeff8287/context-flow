@@ -15,7 +15,7 @@ import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRol
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
-import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
+import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
@@ -669,8 +669,8 @@ test("a turn that has gone quiet is still at work when its client's live process
   const now = 100 * 3600_000;
   const quiet = now - 20 * 60_000; // nothing written for twenty minutes
   const began = quiet - 60_000;
-  const live = (holders: number[] = [], claude = new Map<string, ClaudeLive>()): Live => ({ claude, codexHolders: () => holders });
-  const settled = (more: Partial<Session>, turn: { open: boolean; since: number }, with_: Live) => {
+  const live = (holders: number[] = [], claude = new Map<string, ClaudeLive>()): Live => ({ claude, codexHolders: () => holders, agyHolds: () => false });
+  const settled = (more: Partial<Session>, turn: Parameters<typeof settleActivity>[1], with_: Live) => {
     const made = session("s", { updatedAt: quiet, recordPath: "/r.jsonl", activity: "waiting", ...more });
     settleActivity(made, turn, with_, now);
     return [made.activity, made.needs];
@@ -680,7 +680,8 @@ test("a turn that has gone quiet is still at work when its client's live process
   assert.deepEqual(settled({}, { open: true, since: began }, live([began - 3600_000])), ["running", undefined]); // held by a process that was there when the turn began: a long command, or a wait
   assert.deepEqual(settled({}, { open: true, since: began }, live([now - 60_000])), ["waiting", undefined]); // held by a process started since: it only loaded the thread again
   assert.deepEqual(settled({}, { open: false, since: began }, live([0])), ["waiting", undefined]); // the turn ended: loaded, and idle
-  const never: Live = { claude: new Map(), codexHolders: () => { throw new Error("the process table is not looked at for this"); } };
+  const notLooked = () => { throw new Error("the process table is not looked at for this"); };
+  const never: Live = { claude: new Map(), codexHolders: notLooked, agyHolds: notLooked };
   assert.deepEqual(settled({ updatedAt: now - 30_000 }, { open: true, since: now - 90_000 }, never), ["running", undefined]); // written to a moment ago
   assert.deepEqual(settled({ updatedAt: now - 5 * 24 * 3600_000 }, { open: true, since: 0 }, never), ["idle", undefined]); // days old: nobody is asked
   assert.deepEqual(settled({ activity: "archived" }, { open: true, since: began }, never), ["archived", undefined]);
@@ -695,6 +696,26 @@ test("a turn that has gone quiet is still at work when its client's live process
   const once = session("s", { client: "claude", updatedAt: quiet, needs: "approval", activity: "running" });
   settleActivity(once, { open: false, since: 0 }, live(), now);
   assert.equal("needs" in once, false); // what it waited for is not kept once it waits no more
+  // The Gemini app and the agy CLI: their list says a conversation is at work, and a process of the conversation's own client has its record open
+  const holds = (...clients: string[]): Live => ({ ...live(), agyHolds: (path, client) => path === "/r.jsonl" && clients.includes(client) });
+  const listed = { open: true, since: 0, listed: true };
+  for (const client of ["antigravity", "agy"] as const) {
+    const other = client === "agy" ? "antigravity" : "agy";
+    assert.deepEqual(settled({ client }, listed, holds(client)), ["running", undefined]); // a long command
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds(client)), ["running", "approval"]); // it asked, and waits however long
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds()), ["waiting", undefined]); // its client died as it waited, and left the list and the step as they were
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds(other)), ["waiting", undefined]); // held by the other client only (the app's hub keeps the CLI's records open)
+    assert.deepEqual(settled({ client }, { open: true, since: 0, listed: false }, holds(client)), ["waiting", undefined]); // open by its steps alone: its list does not say it is at work
+    assert.deepEqual(settled({ client, updatedAt: now - 30_000 }, { ...listed, asks: true }, never), ["running", "approval"]); // written to a moment ago: nobody is asked
+    assert.deepEqual(settled({ client, updatedAt: now - 30_000 }, { open: false, since: 0, asks: true }, never), ["waiting", undefined]); // its turn ended
+    assert.deepEqual(settled({ client, updatedAt: now - 5 * 24 * 3600_000 }, listed, never), ["idle", undefined]);
+  }
+  assert.deepEqual(settled({ client: "gemini" }, { open: true, since: 0 }, never), ["waiting", undefined]); // Gemini CLI: the record's own rule
+  // which conversation a file an agy process has open is of: its record, or its own folder (kept open for as long as the process has it loaded)
+  assert.equal(agyRecordOf("/h/.gemini/antigravity-cli/conversations/c1.db"), "/h/.gemini/antigravity-cli/conversations/c1.db");
+  assert.equal(agyRecordOf("/h/.gemini/antigravity-cli/brain/c1"), "/h/.gemini/antigravity-cli/conversations/c1.db");
+  assert.equal(agyRecordOf("/h/.gemini/antigravity/brain/c1/scratch"), "/h/.gemini/antigravity/conversations/c1.db");
+  for (const other of ["/h/.gemini/antigravity-cli/conversations/c1.db-wal", "/h/.gemini/antigravity-cli/conversation_summaries.db", "/h/.gemini/antigravity/presence/c1.lock", "/h/.gemini/antigravity-cli/brain"]) assert.equal(agyRecordOf(other), null);
 });
 
 test("Claude Code's live sessions are read from the files its processes keep; a file whose process is gone says nothing", () => {
@@ -883,7 +904,7 @@ test("several projects on one map are read as one: a piece that went between two
     from: { sessionId: "s1", itemId: "s1:1", start: from, end: from + cut.length, where: { project: "p", projectName: "app", title: "s1", client: "claude" } },
     to: { sessionId: "s2", where: { project: "q", projectName: "lib", title: "s2", client: "claude" } }, text: cut }];
   const now = Date.parse("2026-01-03T00:00:00Z");
-  const live: Live = { claude: new Map(), codexHolders: () => [] };
+  const live: Live = { claude: new Map(), codexHolders: () => [], agyHolds: () => false };
   process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
   process.env.CONTEXT_FLOW_CODEX_HOME = codex;
   try {
@@ -997,7 +1018,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     forgetProjects();
     assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["repo", "repo-tree", "notes", "cli", "only"]]);
     // the screen is not told which folders are another project's: a snapshot's project is its name and its folders
-    const made = await buildSnapshot(home, new Map(), hour(6).getTime(), [], [], { claude: new Map(), codexHolders: () => [] });
+    const made = await buildSnapshot(home, new Map(), hour(6).getTime(), [], [], { claude: new Map(), codexHolders: () => [], agyHolds: () => false });
     assert.deepEqual([Object.keys(made.snapshot.project).sort(), made.snapshot.sessions.map((one) => one.id)], [["id", "name", "roots"], ["at-home"]]);
     // The server gives them out as found from the folders, and says so on the map of each. (They are found anew
     // every few seconds at most: here, as they were found a moment ago.)

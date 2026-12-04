@@ -107,7 +107,7 @@ export function field(number: number, value: number | string | Uint8Array): Buff
   return bytes(varint(number * 8 + 2), varint(body.length), body);
 }
 /** A step of type 14 (what was typed), 15 (what the agent said), 101 (a system message a hook put in) or 132 (a tool
- *  call), with its id and time; done (3) unless it failed (7). */
+ *  call), with its id and time; done (3) unless it failed (7), or waits to be allowed (9). */
 export interface AppStep { type: number; status: number; payload: Buffer }
 export function appStep(type: number, id: string, at: number, body: Uint8Array, status = 3): AppStep {
   const when = field(1, bytes(field(1, Math.floor(at / 1000)), field(2, (at % 1000) * 1e6)));
@@ -138,12 +138,15 @@ export function listConversation(home: string, row: { id: string; title: string;
 }
 
 /** Add steps at the end of a conversation of the Gemini app or the agy CLI, with the model the turn ran on, and say in
- *  its list that it was touched then. */
-export function addSteps(record: string, conversation: string, steps: AppStep[], model?: string, at = Date.now()): void {
+ *  its list that it was touched then. asked: the last step there is a tool call that waited to be allowed, and the
+ *  first of these is what became of it, in its place. atWork: the turn goes on after these, and the list says so, as
+ *  the real clients' lists do for as long as a turn is under way. */
+export function addSteps(record: string, conversation: string, steps: AppStep[], model?: string, at = Date.now(), more: { asked?: boolean; atWork?: boolean } = {}): void {
   const db = new DatabaseSync(record, { timeout: 5000 });
   db.exec(STEPS);
-  const { next } = db.prepare("select coalesce(max(idx), -1) + 1 as next from steps").get() as { next: number };
-  const insert = db.prepare("insert into steps values (?, ?, ?, ?)");
+  const { end } = db.prepare("select coalesce(max(idx), -1) + 1 as end from steps").get() as { end: number };
+  const next = more.asked ? end - 1 : end;
+  const insert = db.prepare("insert or replace into steps values (?, ?, ?, ?)");
   steps.forEach((step, n) => insert.run(next + n, step.type, step.status, step.payload));
   if (model) {
     const { turn } = db.prepare("select coalesce(max(idx), -1) + 1 as turn from executor_metadata").get() as { turn: number };
@@ -151,7 +154,7 @@ export function addSteps(record: string, conversation: string, steps: AppStep[],
   }
   db.close();
   const list = new DatabaseSync(join(dirname(dirname(record)), "conversation_summaries.db"), { timeout: 5000 });
-  list.prepare("update conversation_summaries set last_modified_time = ?, status = 'CASCADE_RUN_STATUS_IDLE' where conversation_id = ?").run(listTime(at), conversation);
+  list.prepare("update conversation_summaries set last_modified_time = ?, status = ?, not_fully_idle = ? where conversation_id = ?").run(listTime(at), more.atWork ? "CASCADE_RUN_STATUS_RUNNING" : "CASCADE_RUN_STATUS_IDLE", more.atWork ? 1 : 0, conversation);
   list.close();
 }
 

@@ -194,8 +194,9 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
     const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
     return { status: got.status, body: (await got.json()) as Record<string, any> };
   };
-  /** The events of a turn as the screen hears them, answering each request for approval as it comes. */
-  const hear = async (turn: string, allow: boolean) => {
+  /** The events of a turn as the screen hears them, answering each request for approval as it comes (after a look
+   *  at whatever is to be seen while it waits). */
+  const hear = async (turn: string, allow: boolean, whileAsked?: () => Promise<void>) => {
     const heard: Record<string, any>[] = [];
     const stream = await fetch(at + "/api/turn/stream?turn=" + turn);
     let rest = "";
@@ -205,7 +206,10 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
         const event = JSON.parse(rest.slice(0, end).replace(/^data: /, ""));
         rest = rest.slice(end + 2);
         heard.push(event);
-        if (event.t === "ask") assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+        if (event.t === "ask") {
+          await whileAsked?.();
+          assert.equal((await post("/api/turn/answer", { turn, id: event.id, allow })).body.ok, true);
+        }
       }
     }
     return heard;
@@ -218,7 +222,16 @@ test("an agy CLI session is carried on over ACP: with its own model, a picture, 
     const before = (await read()).snapshot.sessions.find((one) => one.id === AGY_SESSION.id)!.counts;
     const sent = await post("/api/send", { project, session: AGY_SESSION.id, text: "메일 문구를 고쳐줘", files: [{ name: "dot.png", type: "image/png", data: dot }] });
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
-    const heard = await hear(sent.body.turn, true);
+    // While it waits to be allowed, its record alone says so, as the real CLI's does: read with nothing known of this
+    // server's turns, as a session waiting in a terminal is read, it is at work and waits for approval.
+    const state = async () => {
+      const one = (await read()).snapshot.sessions.find((session) => session.id === AGY_SESSION.id)!;
+      return [one.activity, one.needs];
+    };
+    let whileAsked: unknown;
+    const heard = await hear(sent.body.turn, true, async () => { whileAsked = await state(); });
+    assert.deepEqual(whileAsked, ["running", "approval"]);
+    assert.deepEqual(await state(), ["waiting", undefined]); // allowed: the step is done, and the list says the turn ended
     const ask = heard.find((event) => event.t === "ask");
     assert.equal(ask?.title, "파일을 고쳐도 될까요?");
     assert.match(ask?.detail ?? "", /^NOTES\.md\n {2}[^\n]+\n\+ - 메일 문구를 고쳐줘$/); // the line it is put after, and the line put
