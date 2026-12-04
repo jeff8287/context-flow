@@ -205,6 +205,10 @@ const NEAR = 1.35;
 const COLUMN = { room: H - 22, most: 22 };
 const DOT_PX = 14;
 const EDGE = 1.5;
+/** Close up, how long an arrowhead is on the screen; WING: half its width, as a share of its length. Its width stays
+ *  under the room between two dots (DOT_PX), so that heads that meet one tile at different heights stand apart. */
+const TIP_PX = 10;
+const WING = 0.6;
 /** How many dots a tile's column holds at zoom k: none from further off than NEAR. */
 const dotsAt = (k: number) => (k < NEAR ? 0 : Math.floor((COLUMN.room * k) / DOT_PX) + 1);
 /** How wide the list in a label may be, close up: it must fit in the room between two columns. */
@@ -383,10 +387,22 @@ export function drawMap() {
     const home = homeOf(one, other);
     return areas.some((area, index) => !home.includes(index) && points.some(([x, y]) => x > area.rect.x && x < area.rect.r && y > area.rect.y && y < area.rect.b));
   };
+  /** How long an arrowhead is on the map. From further off it is a size on the map, as the lines are; close up it keeps
+   *  its size on the screen, as the lines then do too (style.css), so that zoomed further in, the heads and lines that
+   *  meet a tile at the heights of its dots come apart instead of growing with the room between them. */
+  const headSize = level === "near" ? TIP_PX / scale : 10;
+  /** An arrowhead with its point at (x, y), pointing the way it goes into a tile: by its left side, its right, its top or its foot. */
+  const arrow = (x: number, y: number, into: "left" | "right" | "top" | "bottom") => {
+    const wing = headSize * WING;
+    return into === "left" ? "M" + x + " " + y + " l" + -headSize + " " + -wing + " v" + 2 * wing + " z"
+      : into === "right" ? "M" + x + " " + y + " l" + headSize + " " + -wing + " v" + 2 * wing + " z"
+      : into === "top" ? "M" + x + " " + y + " l" + -wing + " " + -headSize + " h" + 2 * wing + " z"
+      : "M" + x + " " + y + " l" + -wing + " " + headSize + " h" + 2 * wing + " z";
+  };
   const headOf = (way: Way, into: Rect) => {
     const [x, y] = way.points[way.points.length - 1];
-    return way.into === "left" ? "M" + (into.x - 1) + " " + y + " l-10 -6 v12 z" : way.into === "right" ? "M" + (into.r + 1) + " " + y + " l10 -6 v12 z"
-      : way.into === "top" ? "M" + x + " " + (into.y - 1) + " l-6 -10 h12 z" : "M" + x + " " + (into.b + 1) + " l-6 10 h12 z";
+    return way.into === "left" ? arrow(into.x - 1, y, "left") : way.into === "right" ? arrow(into.r + 1, y, "right")
+      : way.into === "top" ? arrow(x, into.y - 1, "top") : arrow(x, into.b + 1, "bottom");
   };
   /** Whether a label put there would keep off every tile. */
   const clear = (x: number, y: number, room: { w: number; h: number }) => !tiles.some((tile) => x + room.w / 2 > tile.x + 1 && x - room.w / 2 < tile.r - 1 && y + room.h / 2 > tile.y + 1 && y - room.h / 2 < tile.b - 1);
@@ -499,6 +515,15 @@ export function drawMap() {
 
   // Context that moved: a line in the colour of the session it came from, an arrowhead where it arrived. The line and
   // its label can be pressed: they open the list of what went along it.
+  // Close up, where the lines arrive at the tiles is kept clear of labels: a label put there would hide which head is whose.
+  if (close) {
+    for (const strand of strands) {
+      const a = at(strand.flow.from);
+      const b = at(strand.flow.to);
+      const x = b.cx >= a.cx ? b.x - headSize / 2 : b.r + headSize / 2; // (the side it comes in by: the one facing where it came from)
+      taken.push({ x, y: strand.toY ?? b.cy + liftOf(strand.flow), w: headSize + 8 / scale, h: 2 * WING * headSize + 4 / scale });
+    }
+  }
   const fan = d3.group(flows, (flow) => flow.from + " " + flowLabel(flow));
   const said = new Set<string>();
   for (const strand of strands) {
@@ -537,15 +562,15 @@ export function drawMap() {
       const xa = a.cx + lift;
       const xb = b.cx + lift;
       const ya = turn > 0 ? a.b + 2 : a.y - 2;
-      const yb = turn > 0 ? b.y - 10 : b.b + 10;
+      const yb = turn > 0 ? b.y - headSize : b.b + headSize;
       const pull = Math.max(16, Math.abs(yb - ya) / 2);
       d = "M" + xa + " " + ya + " C" + xa + " " + (ya + turn * pull) + " " + xb + " " + (yb - turn * pull) + " " + xb + " " + yb;
       bend = [xa, ya, xa, ya + turn * pull, xb, yb - turn * pull, xb, yb];
-      head = "M" + xb + " " + (turn > 0 ? b.y - 1 : b.b + 1) + " l-6 " + -turn * 10 + " h12 z";
+      head = turn > 0 ? arrow(xb, b.y - 1, "top") : arrow(xb, b.b + 1, "bottom");
       mx = (xa + xb) / 2;
     } else if (!over && b.x > a.x) {
       const x1 = a.r + 2;
-      const x2 = b.x - 10;
+      const x2 = b.x - headSize;
       const pull = Math.max(26, (x2 - x1) / 2);
       d = "M" + x1 + " " + y1 + " C" + (x1 + pull) + " " + y1 + " " + (x2 - pull) + " " + y2 + " " + x2 + " " + y2;
       bend = [x1, y1, x1 + pull, y1, x2 - pull, y2, x2, y2];
@@ -555,12 +580,12 @@ export function drawMap() {
         d = drawn(curves);
         places = [[(x1 + x2) / 2, lane], [x2 - turn / 2, (lane + y2) / 2], [x1 + turn / 2, (y1 + lane) / 2]];
       }
-      head = "M" + (b.x - 1) + " " + y2 + " l-10 -6 v12 z";
+      head = arrow(b.x - 1, y2, "left");
       mx = (x1 + x2) / 2;
     } else if (!over && b.x < a.x) {
       // back to the left: out of the left side, in at the right side
       const x1 = a.x - 2;
-      const x2 = b.r + 10;
+      const x2 = b.r + headSize;
       const pull = Math.max(26, (x1 - x2) / 2);
       d = "M" + x1 + " " + y1 + " C" + (x1 - pull) + " " + y1 + " " + (x2 + pull) + " " + y2 + " " + x2 + " " + y2;
       bend = [x1, y1, x1 - pull, y1, x2 + pull, y2, x2, y2];
@@ -570,7 +595,7 @@ export function drawMap() {
         d = drawn(curves);
         places = [[(x1 + x2) / 2, lane], [x2 + turn / 2, (lane + y2) / 2], [x1 - turn / 2, (y1 + lane) / 2]];
       }
-      head = "M" + (b.r + 1) + " " + y2 + " l10 -6 v12 z";
+      head = arrow(b.r + 1, y2, "right");
       mx = (x1 + x2) / 2;
     } else {
       // The same column, or one over the other with no room between: out to one side and in again. To the right,
@@ -583,17 +608,17 @@ export function drawMap() {
       const leftmost = Math.min(a.x, b.x);
       if (beside(leftmost - 100, leftmost - 1) < beside(rightmost + 1, rightmost + 100)) {
         const x1 = a.x - 2;
-        const x2 = b.x - 10;
+        const x2 = b.x - headSize;
         const out = leftmost - 56;
         bend = [x1, y1, out, y1, out, y2, x2, y2];
-        head = "M" + (b.x - 1) + " " + y2 + " l-10 -6 v12 z";
+        head = arrow(b.x - 1, y2, "left");
         mx = (x1 + x2) / 8 + out * 0.75;
       } else {
         const x1 = a.r + 2;
-        const x2 = b.r + 10;
+        const x2 = b.r + headSize;
         const out = rightmost + 56;
         bend = [x1, y1, out, y1, out, y2, x2, y2];
-        head = "M" + (b.r + 1) + " " + y2 + " l10 -6 v12 z";
+        head = arrow(b.r + 1, y2, "right");
         mx = (x1 + x2) / 8 + out * 0.75;
       }
       d = drawn([bend]);
@@ -602,7 +627,7 @@ export function drawMap() {
     // has no gap where the line needs one), or through the part of a project it has nothing to do with. It is then
     // led round the tiles, at right angles, and its label sits on it.
     if (astray(sampled(curves.length ? curves : [bend]), flow.from, flow.to)) {
-      const way = route(grid(), a, b, { lift, head: true, home: homeOf(flow.from, flow.to), fromY: strand.fromY, toY: strand.toY });
+      const way = route(grid(), a, b, { lift, head: headSize, home: homeOf(flow.from, flow.to), fromY: strand.fromY, toY: strand.toY });
       if (way) {
         d = rounded(way.points);
         head = headOf(way, b);
