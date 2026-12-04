@@ -624,6 +624,14 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .link.found .pipe { stroke-width: max(3.2px, calc(2.3px / var(--k))); }
 .link.wait .pipe { stroke-width: max(3px, calc(2.3px / var(--k))); }
 .tieline { stroke-width: max(1.8px, calc(1.5px / var(--k))); }
+/* close up, the lines keep their width on the screen, as their arrowheads do (map.ts): zoomed further in, the lines that
+   meet a tile at the heights of its dots come apart instead of growing with the room between them */
+#world[data-level="near"] .pipe { stroke-width: calc(3px / var(--k)); }
+#world[data-level="near"] .link:hover .pipe { stroke-width: calc(4.5px / var(--k)); }
+#world[data-level="near"] .link.found .pipe { stroke-width: calc(2.6px / var(--k)); stroke-dasharray: calc(8px / var(--k)) calc(5px / var(--k)); }
+#world[data-level="near"] .link.wait .pipe { stroke-width: calc(2.4px / var(--k)); }
+#world[data-level="near"] .link.wait .head { stroke-width: calc(1.4px / var(--k)); }
+#world[data-level="near"] .beads { stroke-width: calc(1.4px / var(--k)); }
 /* a label with no room where it belongs: a mark (how many, or a dot, or its icon) until the pointer is on it or on a session at one of its ends */
 .pill.small { justify-content: center; min-width: calc(15px / var(--k)); height: calc(15px / var(--k)); padding: 0 calc(4px / var(--k)); gap: calc(1px / var(--k)); font-size: calc(9.5px / var(--k)); }
 .pill.small .pill-short { display: inline-flex; align-items: center; gap: calc(1px / var(--k)); }
