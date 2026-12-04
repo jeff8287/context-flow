@@ -1,7 +1,10 @@
 // Small helpers with nothing of Node in them: the screen uses them too.
 import type { Client, ForkingClient, StartingClient, TalkingClient } from "./model.ts";
 
-/** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own. */
+/** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own.
+ *  Not one of the Gemini app: its conversations are held by the app's own process, and the command that says
+ *  something to one as the person (agentapi send-message --as-user) is taken only from a sidecar the app started,
+ *  which Gemini.app 1.150.3 does not start (docs/WHY.md 3.6). A piece is set to wait for one instead. */
 export function talks(client: Client): client is TalkingClient {
   return client === "codex" || client === "claude" || client === "gemini" || client === "agy";
 }
