@@ -1,15 +1,37 @@
 // Small helpers with nothing of Node in them: the screen uses them too.
-import type { Client, StartingClient, TalkingClient } from "./model.ts";
+import type { Client, ForkingClient, StartingClient, TalkingClient } from "./model.ts";
 
-/** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own. */
+/** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own.
+ *  Not one of the Gemini app: its conversations are held by the app's own process, and the command that says
+ *  something to one as the person (agentapi send-message --as-user) is taken only from a sidecar the app started,
+ *  which Gemini.app 1.150.3 does not start (docs/WHY.md 3.6). A piece is set to wait for one instead. */
 export function talks(client: Client): client is TalkingClient {
-  return client === "codex" || client === "claude" || client === "agy";
+  return client === "codex" || client === "claude" || client === "gemini" || client === "agy";
 }
 
-/** Whether this tool can also begin a session of the client, and fork one of its sessions. */
+/** The clients this tool begins sessions of, in the order they are offered for a new session. */
+export const STARTING: readonly StartingClient[] = ["codex", "claude", "gemini", "agy"];
+
+/** Whether this tool can also begin a session of the client. */
 export function starts(client: Client): client is StartingClient {
+  return STARTING.some((one) => one === client);
+}
+
+/** Whether this tool can fork a session of the client: to say a request of it again, to go on from one of its answers,
+ *  or to have it summed up on a copy its client does not keep. */
+export function forks(client: Client): client is ForkingClient {
   return client === "codex" || client === "claude";
 }
+
+/** Whether a new session of the client may run like another one of it: with that session's model and what it may do
+ *  without asking. The records of Gemini CLI and the agy CLI do not say what a session was let do, so a new session
+ *  of theirs runs like none. */
+export const runsLike = (client: Client) => client === "codex" || client === "claude";
+
+/** Whether a session of the client that is carried on answers with the model its last turn ran on, unless another is
+ *  chosen. A Gemini CLI session answers with the model the CLI is set to instead, as it does when it is carried on in
+ *  its terminal: that is often "auto", which chooses a model for each request, and the record names the one chosen. */
+export const keepsModel = (client: Client) => client !== "gemini";
 
 /** One line of at most `room` characters. */
 export function oneLine(text: string, room: number): string {

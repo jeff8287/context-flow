@@ -7,8 +7,11 @@
 //                                   browser the screen is opened in
 //   uploads/<when>-<id>/<name>      the pictures and other files sent along with a message from the screen: the
 //                                   client is handed them from here, and the agent reads the others from here
-//   folders.json                    the folders sessions were begun in from the screen while they lay in no project:
-//                                   each is a project beside the client's own (projects.ts), the one begun in last first
+//   folders.json                    the folders put on the list from the screen, or that sessions were begun in from it
+//                                   while they lay in no project: each is a project beside the client's own (projects.ts),
+//                                   the one put there last first
+//   hidden.json                     the projects taken off the screen's list that are not this tool's to drop (the Codex
+//                                   sidebar's, or ones found from the folders): their ids, to be shown apart and put back
 //   summaries/<id>.json             the summaries a session's agent wrote of its talk when the screen asked for one, to be
 //                                   handed on like a piece: the session, the item it was written after, and the text
 import { randomBytes } from "node:crypto";
@@ -70,6 +73,25 @@ function writeFolders(kept: KeptFolder[]): void {
   const part = join(home(), ".folders.part"); // written whole or not at all
   writeFileSync(part, JSON.stringify(kept, null, 1) + "\n");
   renameSync(part, join(home(), "folders.json"));
+}
+
+/** The projects taken off the screen's list that this tool did not put there: their ids. */
+export function readHidden(): string[] {
+  try {
+    const kept = JSON.parse(readFileSync(join(home(), "hidden.json"), "utf8"));
+    return Array.isArray(kept) ? kept.filter((one): one is string => typeof one === "string") : [];
+  } catch {
+    return []; // none was ever taken off
+  }
+}
+
+/** Take a project off the screen's list (hidden), or put it back. Nothing else of it changes. */
+export function hideProject(id: string, hidden: boolean): void {
+  const rest = readHidden().filter((one) => one !== id);
+  mkdirSync(home(), { recursive: true });
+  const part = join(home(), ".hidden.part"); // written whole or not at all
+  writeFileSync(part, JSON.stringify(hidden ? [...rest, id] : rest) + "\n");
+  renameSync(part, join(home(), "hidden.json"));
 }
 
 export function readTransfers(): Transfer[] {

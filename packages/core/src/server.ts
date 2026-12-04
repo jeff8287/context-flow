@@ -22,13 +22,15 @@ import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
-import { forgetKept, FROM_FOLDERS, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
+import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
-import { oneLine, starts, talks, within } from "./util.ts";
+import { START_AGAIN } from "./service.ts";
+import { update, updateState } from "./update.ts";
+import { forks, oneLine, STARTING, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -116,10 +118,13 @@ interface Screen { key: string; interest: Interest; tell(event: unknown): void; 
 /** The server that was started: which port it took (the one asked for, or any when 0 was asked for), and how to end it. */
 export interface Served { ready: Promise<number>; close(): Promise<void> }
 
-export function serve(port: number, webDir: string): Served {
+/** checkout: the folder of the code this server runs, when the screen may bring the server and itself up to that code
+ *  (update.ts). The server `cli.ts serve` starts is given it; the demo's and the tests' are not. */
+export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
+  let updating = false;
   let bound = port;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
@@ -177,7 +182,8 @@ export function serve(port: number, webDir: string): Served {
     const chosen = findProjects(wanted, projects);
     if (!chosen.length) return null;
     const made = await buildSnapshot(chosen.length === 1 ? chosen[0] : chosen, assigned);
-    if (from === "folders") made.snapshot.notes.push(FROM_FOLDERS);
+    const note = foldersNote(from, chosen);
+    if (note) made.snapshot.notes.push(note);
     // A turn this tool is running is known here at first hand: the session is at work, and waits to be allowed something
     // for as long as a request of its turn is unanswered.
     for (const turn of turns.values()) {
@@ -271,7 +277,8 @@ export function serve(port: number, webDir: string): Served {
           // project: the project it is of, for the screen to put on the map when it is not there.
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
-          const client = asked.client === "codex" || asked.client === "claude" ? asked.client : null;
+          const wanted = asked.client as Client;
+          const client = starts(wanted) ? wanted : null;
           if (!client) return send(400, { error: "어느 클라이언트로 시작할지 정해 주세요" });
           if (!text) return send(400, { error: "새 세션에 처음 할 말을 적어 주세요" });
           const blocked = client === "claude" ? await claudeBlock() : undefined;
@@ -349,16 +356,41 @@ export function serve(port: number, webDir: string): Served {
           }
         }
         if (url.pathname === "/api/projects/forget") {
-          // Take a project this screen put on the list (a folder a session was begun in from here while it lay in no
-          // project) off it again. Only the note of it goes: no record is touched, and the sessions there are on no
-          // map until a session is begun there from here again.
+          // Take a project off the screen's list. One this screen put there (a folder put on the list, or a session was
+          // begun in from here while it lay in no project) goes: only the note of it, no record is touched, and the
+          // sessions there are on no map until it is put there again. Any other (the Codex sidebar's, or one found
+          // from the folders) is not this tool's to drop: it is set apart, and the screen shows it apart to be put back.
           const project = readProjects().projects.find((one) => one.id === asked.project);
           if (!project) return send(404, { error: "그런 프로젝트가 없습니다" });
-          if (!project.kept) return send(400, { error: "이 화면에서 더한 프로젝트만 목록에서 뺄 수 있습니다" });
+          if (!project.kept) {
+            hideProject(project.id, true);
+            const { projects, from } = readProjects();
+            return send(200, { projects: listed(projects), from });
+          }
           // gone: the folders let go, each with when it was kept, for the screen to put back as they were
           const gone = forgetKept(project);
           const { projects, from } = readProjects();
-          return send(200, { projects: projects.map(shown), from, gone });
+          // (where a session worked in its folder it is on the list for that still, found from the folders: taken off
+          // the list, it is set apart like any other the screen did not put there)
+          if (projects.some((one) => one.id === project.id)) hideProject(project.id, true);
+          return send(200, { projects: listed(projects), from, gone });
+        }
+        if (url.pathname === "/api/projects/unhide") {
+          // Put a project that was set apart back on the screen's list.
+          const project = readProjects().projects.find((one) => one.id === asked.project);
+          if (!project) return send(404, { error: "그런 프로젝트가 없습니다" });
+          hideProject(project.id, false);
+          const { projects, from } = readProjects();
+          return send(200, { projects: listed(projects), from });
+        }
+        if (url.pathname === "/api/projects/add") {
+          // A folder put on the list from the screen: the project it is of already (known), or a project of its own.
+          const folder = folderNamed(asked.folder);
+          if (!folder) return send(400, { error: "그런 폴더가 없습니다: " + String(asked.folder ?? "") });
+          if (folder === "/") return send(400, { error: "맨 위 폴더는 프로젝트로 더하지 않습니다. 일할 폴더를 골라 주세요" });
+          const added = addFolder(folder);
+          const { projects, from } = readProjects();
+          return send(200, { project: shown(added.project), known: added.known, projects: listed(projects), from });
         }
         if (url.pathname === "/api/projects/keep") {
           // Put folders back on the list as they were kept (what /api/projects/forget said it let go): where a project
@@ -374,7 +406,10 @@ export function serve(port: number, webDir: string): Served {
           for (const one of folders) keepFolder(one.root, one.at);
           lookAgain();
           const { projects, from } = readProjects();
-          return send(200, { projects: projects.map(shown), from });
+          // (a project put back on the list is on it: one that was set apart when it was taken off is so no more)
+          const apart = new Set(readHidden());
+          for (const project of projects) if (project.kept && apart.has(project.id)) hideProject(project.id, false);
+          return send(200, { projects: listed(projects), from });
         }
         if (url.pathname === "/api/fork") {
           // A new request goes to a fork made before a request being edited, or after a selected answer.
@@ -386,7 +421,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
+          if (!forks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + (after ? " 세션은 아직 이 화면에서 포크할 수 없습니다" : " 세션은 아직 이 화면에서 갈라 낼 수 없습니다") });
           if (session.origin === "subagent" || session.origin === "side") return send(400, { error: after ? "다른 세션에 딸린 대화는 포크할 수 없습니다" : "다른 세션에 딸린 대화는 갈라 낼 수 없습니다" });
           if (after && (session.activity === "running" || [...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done))) {
             return send(409, { error: "작업 중인 세션입니다. 끝난 뒤에 포크하세요" });
@@ -466,7 +501,7 @@ export function serve(port: number, webDir: string): Served {
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
-          if (!starts(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
+          if (!forks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 이 화면에서 요약하지 않습니다. 넘길 글은 대화에서 골라 담아 주세요" });
           const blocked = session.client === "claude" ? await claudeBlock() : undefined;
           if (blocked) return send(blocked.status, { error: blocked.error });
           const last = [...made.bodies.values()].filter((item) => item.sessionId === session.id).sort((one, other) => one.at - other.at).at(-1);
@@ -491,6 +526,22 @@ export function serve(port: number, webDir: string): Served {
           writeBasket(pieces.slice(-500));
           return send(200, { kept: Math.min(pieces.length, 500) });
         }
+        if (url.pathname === "/api/update") {
+          if (!checkout) return send(404, { error: "없습니다" });
+          if (updating) return send(409, { error: "이미 업데이트하는 중입니다" });
+          // starting the server again would stop the turns it runs: they are let finish first
+          if ([...turns.values()].some((turn) => !turn.done) || summarizing.size) return send(409, { error: "이 화면에서 돌리는 턴이 있습니다. 서버를 다시 띄우면 멈추므로, 끝난 뒤에 업데이트해 주세요" });
+          updating = true;
+          try {
+            const done = await update(checkout);
+            if (done.restart === "now") response.once("finish", () => end(START_AGAIN));
+            return send(200, done);
+          } catch (error) {
+            return send(500, { error: error instanceof Error ? error.message : String(error) });
+          } finally {
+            updating = false;
+          }
+        }
         const turn = turns.get(String(asked.turn ?? ""));
         if (!turn) return send(404, { error: "그런 턴이 없습니다" });
         if (url.pathname === "/api/turn/answer") return send(200, { ok: turn.answer(String(asked.id ?? ""), asked.allow === true) });
@@ -502,6 +553,7 @@ export function serve(port: number, webDir: string): Served {
       }
       if (request.method !== "GET") return send(405, { error: "받지 않는 요청입니다" });
       if (url.pathname === "/api/basket") return send(200, { pieces: readBasket() });
+      if (url.pathname === "/api/update") return checkout ? send(200, await updateState(checkout)) : send(404, { error: "없습니다" });
       if (url.pathname === "/api/folders") {
         // The folders in one, for choosing where a session is begun from the disk (the first one, or one outside the
         // projects on the map): from the home folder unless another is asked for. Asked for the home folder, or with
@@ -520,12 +572,12 @@ export function serve(port: number, webDir: string): Served {
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.
-        // clients: which of the two can be started here. looked: where the records were looked for, said only when
+        // clients: which of the clients a session can be begun with can be started here. looked: where the records were looked for, said only when
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
-        return send(200, { projects: projects.map(shown), from, clients: { codex: canStart("codex"), claude: canStart("claude") }, looked });
+        return send(200, { projects: listed(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {
@@ -734,10 +786,11 @@ export function serve(port: number, webDir: string): Served {
   const tidying = setInterval(tidy, 600_000);
   tidying.unref();
   // a turn's client must not outlive this server
-  const quit = () => {
+  const end = (code: number) => {
     for (const turn of turns.values()) if (!turn.done) turn.stop();
-    setTimeout(() => process.exit(0), 300);
+    setTimeout(() => process.exit(code), 300);
   };
+  const quit = () => end(0);
   process.on("SIGINT", quit);
   process.on("SIGTERM", quit);
   return {

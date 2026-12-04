@@ -90,13 +90,19 @@ export function readCodexProjects(home = codexHome()): { projects: Project[]; as
   return { projects, assigned };
 }
 
-/** The folders Codex threads worked in, each with when a thread there was last added to. */
-export function threadFolders(home = codexHome()): Map<string, number> {
+/** The folders Codex threads worked in, each with when a thread there was last added to. The reviewer's threads are
+ *  no sessions (readCodexThreads), and make no folder one that was worked in. apart: threads that are left out (the
+ *  ones the app put in a project of its sidebar, which are of that project wherever they worked). */
+export function threadFolders(home = codexHome(), apart?: ReadonlyMap<string, string>): Map<string, number> {
   const found = new Map<string, number>();
   const db = open(home);
   if (!db) return found;
   try {
-    for (const row of db.prepare("select cwd, max(updated_at_ms) as at from threads where cwd is not null and cwd != '' group by cwd").all() as any[]) found.set(String(row.cwd), Number(row.at ?? 0));
+    for (const row of db.prepare("select id, cwd, updated_at_ms, thread_source, source from threads where cwd is not null and cwd != ''").all() as unknown as ThreadRow[]) {
+      if (apart?.has(row.id) || reviewer(row)) continue;
+      const cwd = String(row.cwd);
+      found.set(cwd, Math.max(found.get(cwd) ?? 0, row.updated_at_ms ?? 0));
+    }
   } catch {
     // no list of threads to speak of
   } finally {

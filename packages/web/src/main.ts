@@ -2,12 +2,13 @@
 // on a map with what ties them; a session's talk opened from the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
+import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawTrace, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
-import { under } from "../../core/src/util.ts";
+import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
 const GROUPS: [string, Session["activity"]][] = [["작업 중", "running"], ["답 기다림", "waiting"], ["이전", "idle"], ["보관됨", "archived"]];
@@ -291,6 +292,8 @@ const address = () => {
 };
 /** Whether the projects on offer are the Codex app's sidebar projects, or were found from the folders the sessions worked in. */
 let foundFrom: "sidebar" | "folders" = "sidebar";
+/** Whether a project is one of the Codex app's sidebar: not one this screen put on the list, nor one found from the folders. */
+const inSidebar = (project: Project) => foundFrom === "sidebar" && !project.kept && !project.found;
 
 /** A first session begun from the empty screen: the project of its folder is opened as soon as its record is read,
  *  and then its talk. wake: asks again at once. */
@@ -314,7 +317,7 @@ function showNone(looked: Looked[] | null) {
   el<HTMLElement>("none").hidden = looked === null;
   el<HTMLElement>("legend").hidden = looked !== null; // no lines to read the marks of
   // with no project, a new session is the first one, begun in a folder chosen in its window
-  const can = state.clients.codex || state.clients.claude;
+  const can = STARTING.some((client) => state.clients[client]);
   for (const id of ["new-session", "new-float"]) el<HTMLButtonElement>(id).disabled = looked !== null && !can;
   if (looked === null) return;
   const button = el<HTMLButtonElement>("project");
@@ -334,30 +337,39 @@ function showNone(looked: Looked[] | null) {
   start.onclick = openNew;
   el<HTMLElement>("none").replaceChildren(
     h("h2", "", "아직 읽을 세션이 없습니다"),
-    h("p", "", "Codex나 Claude Code로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
-    can ? start : h("p", "", "다만 이 컴퓨터에서 Codex도 Claude Code도 찾지 못했습니다. 둘 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
+    h("p", "", "Codex, Claude Code, Gemini CLI, agy CLI 가운데 하나로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
+    can ? start : h("p", "", "다만 이 컴퓨터에서 " + STARTING.map((client) => CLIENT[client] + "도").join(" ") + " 찾지 못했습니다. 그 가운데 하나를 설치하면 여기서 시작할 수 있습니다."),
     h("p", "none-head", "찾아본 곳"),
     where,
     elsewhere,
   );
 }
-/** A project this screen put on the list that is being taken off it: asked about once more in its row. And what went
- *  wrong when it was taken off. */
-let dropping: string | null = null;
-let dropError = "";
+/** Whether the projects taken off the list are shown at its foot. The git work trees near the home folder, offered to
+ *  be put on the list (asked for when the list is first opened). What was typed in the list's box when the folders on
+ *  offer were last looked for, and which asking that was. Which of the rows the arrow keys are on. */
+let showGone = false;
+let nearRepos: Folder[] | null = null;
+let offeredFor: string | null = null;
+let offering = 0;
+let picked = -1;
+/** Where the folders on offer are drawn, under the projects: kept from one drawing of the list to the next. */
+const offers = h("div", "proj-more");
 
-/** Take a project this screen put on the list off it again (only the note of it goes: no record is touched). Off the
- *  map first, if it is on it; if it was all there was on the map, the first other project is shown instead. */
+/** Take a project off the list. One this screen put there (a folder put on the list here, or a session was begun in
+ *  from here) goes: only the note of it, no record is touched. Any other (the Codex sidebar's, or one found from the
+ *  folders) is set apart at the foot of the list, to be put back. Off the map first, if it is on it; if it was all
+ *  there was on the map, the first other project is shown instead. */
 async function forget(id: string) {
-  const fail = (text: string) => { dropError = text; drawPicker(); };
-  const name = state.projects.find((one) => one.id === id)?.name ?? "";
+  const project = state.projects.find((one) => one.id === id);
+  if (!project) return;
+  const fail = (text: string) => card("‘" + project.name + "’ 프로젝트를 목록에서 빼지 못했습니다", text);
   const on = chosen.includes(id);
   const alone = on && chosen.length === 1;
-  if (chosen.includes(id)) {
+  if (on) {
     if (chosen.length > 1) await withProject(id, false);
     else {
-      const other = state.projects.find((one) => one.id !== id);
-      if (!other) return fail("지도에 올릴 다른 프로젝트가 없어서 뺄 수 없습니다");
+      const other = state.projects.find((one) => one.id !== id && !one.hidden);
+      if (!other) return fail("지도에 올릴 다른 프로젝트가 없습니다");
       await show([other.id]);
     }
     if (chosen.includes(id)) return fail("지도에서 내리지 못했습니다. 서버가 답하는지 봐 주세요");
@@ -370,18 +382,20 @@ async function forget(id: string) {
   } catch (error) {
     return fail((error as Error).message);
   }
-  dropping = null;
-  dropError = "";
   drawPicker();
   // a press that was not meant can be undone for a while: from the card that says what was done
-  if (gone.length) card("‘" + name + "’ 프로젝트를 목록에서 뺐습니다", "세션의 기록은 그대로입니다.", { action: { label: "되돌리기", run: () => void unforget(id, gone, on, alone) } });
+  const line = project.kept ? "세션의 기록은 그대로입니다." : (inSidebar(project) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로이고, 목록 아래 '뺀 프로젝트'에서 다시 넣을 수 있습니다.";
+  const undo = { label: "되돌리기", run: () => void unforget(id, project.kept ? gone : null, on, alone) };
+  card("‘" + project.name + "’ 프로젝트를 목록에서 뺐습니다", line, project.kept && !gone.length ? {} : { action: undo });
 }
 
 /** Put a project taken off the list back as it was: on the list where it stood, and on the map if it was there (by
- *  itself, if that is how it was shown). */
-async function unforget(id: string, gone: { root: string; at: number }[], on: boolean, alone: boolean) {
+ *  itself, if that is how it was shown). gone: the folders let go of a project this screen had put there; null for
+ *  one that was set apart. */
+async function unforget(id: string, gone: { root: string; at: number }[] | null, on: boolean, alone: boolean) {
   try {
-    state.projects = (await post<{ projects: Project[] }>("/api/projects/keep", { folders: gone })).projects;
+    const got = await (gone ? post<{ projects: Project[] }>("/api/projects/keep", { folders: gone }) : post<{ projects: Project[] }>("/api/projects/unhide", { project: id }));
+    state.projects = got.projects;
   } catch (error) {
     card("되돌리지 못했습니다", (error as Error).message);
     return;
@@ -390,12 +404,37 @@ async function unforget(id: string, gone: { root: string; at: number }[], on: bo
   drawPicker();
 }
 
+/** Put a folder on the list as a project, and show it: the project it is of already when there is one (put back on
+ *  the list if it was taken off), or a project of its own (its git work tree, or the folder itself). */
+async function addFolder(path: string) {
+  let got: { project: Project; known: boolean; projects: Project[] };
+  try {
+    got = await post<{ project: Project; known: boolean; projects: Project[] }>("/api/projects/add", { folder: path });
+  } catch (error) {
+    offers.replaceChildren(h("p", "proj-note", (error as Error).message));
+    offeredFor = null; // the next thing typed looks again
+    return;
+  }
+  state.projects = got.projects;
+  await show([got.project.id]);
+  if (got.known) card("‘" + got.project.name + "’ 프로젝트를 열었습니다", "고른 폴더는 이미 이 프로젝트의 것입니다.");
+  else card("‘" + got.project.name + "’ 프로젝트를 더했습니다", "세션이 아직 없으면 '새 세션'으로 시작합니다.");
+}
+
 /** Which projects are on the map, kept for the next time the screen is opened without being told (as an app is). */
 const remember = () => { try { localStorage.setItem("cf-last", chosen.join(",")); } catch { /* storage may be shut off */ } };
 const remembered = () => { try { return localStorage.getItem("cf-last") ?? ""; } catch { return ""; } };
 
+/** Words as they are compared in the list's box. A Korean name read from a folder on macOS may have its letters taken
+ *  apart (NFD) while the same name typed has them whole (NFC): both are made whole. */
+const plain = (text: string) => text.normalize("NFC").toLowerCase();
+/** What a project is found by in the list's box: its name, and its folders as they are and with the home folder as ~. */
+const findable = (one: Project) => plain([one.name, ...one.roots, ...one.roots.map((root) => root.replace(/^\/(?:Users|home)\/[^/]+/, "~"))].join("\n"));
+const folderName = (one: Folder) => one.path.split("/").pop() || one.shown;
+
 /** The button that says which projects are on the map, and the list they are chosen from. A press on a name shows
- *  that project alone; a press on the box before it puts it on the map beside what is there, or takes it off. */
+ *  that project alone; a press on the box before it puts it on the map beside what is there, or takes it off; a press
+ *  on the × after it takes it off the list. The box at the top of the list narrows it, and finds folders to put on it. */
 function drawPicker() {
   const button = el<HTMLButtonElement>("project");
   const on = state.bundle ? [state.bundle.snapshot.project] : chosen.map((id) => state.projects.find((one) => one.id === id)).filter((one): one is Project => Boolean(one));
@@ -409,17 +448,20 @@ function drawPicker() {
   }
   button.title = on.map((one) => one.name + " · " + one.roots.join(", ")).join("\n");
   button.disabled = state.alone; // the record in the page is all there is
-  const menu = el<HTMLElement>("project-menu");
-  menu.textContent = "";
+  const list = el<HTMLElement>("project-list");
+  list.textContent = "";
   if (state.alone) return;
-  const added = !state.bundle && state.projects.some((one) => one.kept);
-  menu.append(h("div", "proj-hint", "이름을 누르면 그 프로젝트만 봅니다. 앞의 네모를 누르면 지금 지도에 함께 올립니다." + (foundFrom === "folders" && !state.bundle ? " Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 최근 순으로 보입니다." : "") + (added ? " 뒤에 ×가 있는 것은 이 화면에서 더한 프로젝트이고, 목록에서 뺄 수 있습니다." : "")));
+  if (!state.bundle) list.append(h("div", "proj-hint", "이름을 누르면 그 프로젝트만 봅니다. 앞의 네모는 지금 지도에 함께 올리고, 뒤의 ×는 목록에서 뺍니다." + (foundFrom === "folders" ? " Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 최근 순으로 보입니다." : "")));
   // the ones on the map first, in the order they were put there; then the rest, as the Codex sidebar has them (or,
-  // found from the folders, the one worked in last first)
-  const listed = state.bundle ? state.projects : [...on, ...state.projects.filter((one) => !chosen.includes(one.id))];
-  for (const one of listed) {
+  // found from the folders, the one worked in last first); then, under a line that says so, the ones found from the
+  // folders that the sidebar does not have, the one worked in last first; the ones taken off the list at its foot
+  const rest = state.bundle ? [] : state.projects.filter((one) => !chosen.includes(one.id) && !one.hidden);
+  const listed = state.bundle ? state.projects : [...on, ...rest.filter((one) => !one.found)];
+  const beside = rest.filter((one) => one.found);
+  const rowOf = (one: Project) => {
     const here = !state.bundle && chosen.includes(one.id);
     const row = h("div", "proj-row" + (here ? " on" : ""));
+    row.dataset.find = findable(one);
     const box = h("button", "proj-with");
     box.setAttribute("role", "checkbox");
     box.setAttribute("aria-checked", String(here));
@@ -428,45 +470,161 @@ function drawPicker() {
     box.disabled = here && chosen.length < 2;
     box.onclick = () => void (state.bundle ? show([one.id]) : withProject(one.id, !here));
     const only = h("button", "proj-only");
+    only.dataset.pick = "";
     only.append(h("span", "proj-title", one.name), h("span", "proj-path", shortPath(one.roots[0] ?? "")));
     only.title = one.roots.join("\n");
     only.onclick = () => void show([one.id]);
     row.append(box, only);
-    if (one.kept && !state.bundle) {
-      // a project this screen put on the list (a folder a session was begun in from here) can be taken off it again
-      if (dropping === one.id) {
-        row.classList.add("asking");
-        const ask = h("div", "proj-ask");
-        const yes = h("button", "proj-yes", "빼기");
-        yes.type = "button";
-        yes.onclick = () => void forget(one.id);
-        const no = h("button", "proj-no", "취소");
-        no.type = "button";
-        no.onclick = () => { dropping = null; dropError = ""; drawPicker(); };
-        ask.append(h("span", "", dropError || "목록에서 뺄까요? 기록은 남습니다"), yes, no);
-        if (dropError) ask.classList.add("failed");
-        row.append(ask);
-      } else {
-        const drop = h("button", "proj-drop");
-        drop.type = "button";
-        drop.innerHTML = ICON.close;
-        drop.title = "목록에서 빼기: 이 화면에서 더한 프로젝트입니다. 기록은 그대로 두고, 그 폴더에서 다시 시작하면 다시 더해집니다";
-        drop.setAttribute("aria-label", one.name + " 목록에서 빼기");
-        drop.onclick = () => { dropping = one.id; dropError = ""; drawPicker(); };
-        row.append(drop);
-      }
+    if (!state.bundle) {
+      const drop = h("button", "proj-drop");
+      drop.type = "button";
+      drop.innerHTML = ICON.close;
+      drop.title = one.kept ? "목록에서 빼기. 이 화면에서 더한 프로젝트이고, 세션의 기록은 그대로입니다" : "목록에서 빼기. 이 목록에서만 빠지고 " + (inSidebar(one) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로입니다";
+      drop.setAttribute("aria-label", one.name + " 목록에서 빼기");
+      drop.onclick = () => void forget(one.id);
+      row.append(drop);
     }
-    menu.append(row);
+    return row;
+  };
+  for (const one of listed) list.append(rowOf(one));
+  if (beside.length) list.append(h("div", "proj-sep proj-beside", "사이드바에 없는 폴더 · 최근에 일한 순"));
+  for (const one of beside) {
+    const row = rowOf(one);
+    row.dataset.beside = "";
+    list.append(row);
   }
-  if (bundles.size) menu.append(h("div", "proj-sep", "내보낸 기록"));
+  const gone = state.bundle ? [] : state.projects.filter((one) => one.hidden);
+  if (gone.length) {
+    const fold = h("button", "proj-fold", "목록에서 뺀 프로젝트 " + gone.length + "개");
+    fold.type = "button";
+    fold.setAttribute("aria-expanded", String(showGone));
+    fold.onclick = () => { showGone = !showGone; drawPicker(); };
+    list.append(fold);
+  }
+  for (const one of gone) {
+    const row = h("div", "proj-row gone");
+    row.dataset.find = findable(one);
+    row.dataset.gone = "";
+    const name = h("div", "proj-only");
+    name.append(h("span", "proj-title", one.name), h("span", "proj-path", shortPath(one.roots[0] ?? "")));
+    name.title = one.roots.join("\n");
+    const back = h("button", "proj-back", "다시 넣기");
+    back.type = "button";
+    back.dataset.pick = "";
+    back.onclick = () => void unforget(one.id, null, false, false);
+    row.append(name, back);
+    list.append(row);
+  }
+  if (!state.bundle) list.append(offers);
+  if (bundles.size) list.append(h("div", "proj-sep", "내보낸 기록"));
   for (const [id, bundle] of bundles) {
     const row = h("div", "proj-row" + (state.bundle === bundle ? " on" : ""));
     const only = h("button", "proj-only");
+    only.dataset.pick = "";
     only.append(h("span", "proj-title", bundle.snapshot.project.name), h("span", "proj-path", stamp(bundle.madeAt) + "에 내보냄 · 읽기 전용"));
     only.onclick = () => void showBundle(id);
     row.append(only);
-    menu.append(row);
+    list.append(row);
   }
+  narrow();
+}
+
+/** The list narrowed to what is typed in its box: the projects whose name or folder has it (the ones taken off the
+ *  list too), and the folders that may be put on it. */
+function narrow() {
+  const typed = plain(el<HTMLInputElement>("project-find").value.trim());
+  const list = el<HTMLElement>("project-list");
+  for (const row of list.querySelectorAll<HTMLElement>(".proj-row[data-find]")) row.hidden = typed ? !row.dataset.find!.includes(typed) : row.dataset.gone !== undefined && !showGone;
+  for (const part of list.querySelectorAll<HTMLElement>(".proj-hint, .proj-fold")) part.hidden = Boolean(typed);
+  // (the line over the ones found from the folders stays while any of them does)
+  const besideLine = list.querySelector<HTMLElement>(".proj-beside");
+  if (besideLine) besideLine.hidden = ![...list.querySelectorAll<HTMLElement>(".proj-row[data-beside]")].some((row) => !row.hidden);
+  void offer();
+  pick(0);
+}
+
+/** The folders that may be put on the list, for what is typed in its box. A way (~/… or /…): the folders in the folder
+ *  it names that begin with what follows its last /, and that folder itself. A word: the git work trees near the home
+ *  folder whose name or folder has it. Nothing: the way to begin. */
+async function offer() {
+  const find = el<HTMLInputElement>("project-find");
+  const typed = find.value.trim();
+  if (state.bundle || typed === offeredFor) return;
+  offeredFor = typed;
+  const asked = ++offering;
+  const rows: HTMLElement[] = [];
+  if (!typed) {
+    const begin = addRow("폴더를 프로젝트로 더하기…", "", () => { find.value = "~/"; narrow(); find.focus(); });
+    begin.title = "경로를 적어 폴더를 고릅니다. ~는 홈 폴더입니다";
+    rows.push(begin);
+  } else if (/^[~/]/.test(typed)) {
+    const cut = typed.lastIndexOf("/");
+    const start = plain(typed.slice(cut + 1));
+    let got: Folders;
+    try {
+      got = await call<Folders>("/api/folders?path=" + encodeURIComponent(cut < 0 ? typed : typed.slice(0, cut + 1)));
+    } catch (error) {
+      if (asked === offering) offers.replaceChildren(h("p", "proj-note", (error as Error).message));
+      return;
+    }
+    if (asked !== offering) return;
+    rows.push(h("div", "proj-sep", "폴더"));
+    if (!start) rows.push(addRow("이 폴더를 프로젝트로", got.shown, () => void addFolder(got.path)));
+    const inside = got.folders.filter((one) => plain(folderName(one)).startsWith(start)).slice(0, 50);
+    for (const one of inside) {
+      // a press goes into the folder (it is typed in the box); its own button puts it on the list
+      const row = h("div", "proj-row");
+      const into = h("button", "proj-into");
+      into.type = "button";
+      into.dataset.pick = "";
+      into.title = one.shown + " 안으로";
+      into.append(h("span", "proj-title", folderName(one)));
+      if (one.git) into.append(h("span", "proj-git", "git"));
+      into.onclick = () => { find.value = one.shown + "/"; narrow(); find.focus(); };
+      const add = h("button", "proj-back", "더하기");
+      add.type = "button";
+      add.title = one.shown + " 폴더를 프로젝트로 더합니다";
+      add.onclick = () => void addFolder(one.path);
+      row.append(into, add);
+      rows.push(row);
+    }
+    if (got.shut) rows.push(h("p", "proj-note", "이 폴더를 읽지 못했습니다. macOS에서는 서버를 띄운 앱(터미널이나 node)에 이 폴더를 볼 권한이 있어야 합니다."));
+    else if (!inside.length) rows.push(h("p", "proj-note", start ? "‘" + start + "’(으)로 시작하는 폴더가 없습니다." : "안에 폴더가 없습니다."));
+  } else {
+    // (the folders of projects on the list are not offered again)
+    const roots = new Set(state.projects.flatMap((one) => one.roots));
+    const word = plain(typed);
+    const near = (nearRepos ?? []).filter((one) => !roots.has(one.path) && plain(folderName(one) + "\n" + one.shown).includes(word));
+    if (near.length) rows.push(h("div", "proj-sep", "더할 수 있는 git 저장소"));
+    for (const one of near) rows.push(addRow(folderName(one), one.shown, () => void addFolder(one.path)));
+  }
+  offers.replaceChildren(...rows);
+  pick(Math.max(picked, 0));
+}
+
+/** A row offering a folder (or the way to one) to be put on the list. */
+function addRow(title: string, path: string, run: () => void): HTMLElement {
+  const row = h("button", "proj-add");
+  row.type = "button";
+  row.dataset.pick = "";
+  row.innerHTML = ICON.plus;
+  row.append(h("span", "proj-title", title));
+  if (path) {
+    row.append(h("span", "proj-path", path));
+    row.title = path + " 폴더를 프로젝트로 더합니다";
+  }
+  row.onclick = run;
+  return row;
+}
+
+/** Put the arrow keys' mark on one of the rows that can be chosen (counted round), and bring it into view. */
+function pick(index: number) {
+  const list = el<HTMLElement>("project-list");
+  for (const one of list.querySelectorAll(".picked")) one.classList.remove("picked");
+  const rows = [...list.querySelectorAll<HTMLElement>("[data-pick]")].filter((one) => one.offsetParent !== null);
+  picked = rows.length ? (index + rows.length) % rows.length : -1;
+  rows[picked]?.classList.add("picked");
+  rows[picked]?.scrollIntoView({ block: "nearest" });
 }
 
 /** Show these projects and nothing else, as when the screen is opened on them. */
@@ -555,14 +713,13 @@ function openNew() {
   if (state.bundle) return; // nothing is begun from an exported record
   // the client chosen last time; before any was chosen, the client of the session of this map that was at work last
   const last = [...state.sessions.values()].filter((session) => session.origin !== "subagent" && session.origin !== "side").sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  let client: "codex" | "claude" = last?.client === "claude" ? "claude" : "codex";
+  let client: StartingClient = last && starts(last.client) ? last.client : "codex";
   try {
     const chose = localStorage.getItem("cf-new-client");
-    if (chose === "claude" || chose === "codex") client = chose;
+    if (chose && starts(chose as Client)) client = chose as StartingClient;
   } catch { /* storage may be shut off */ }
   // a client that cannot be started here is not the one offered
-  const other = client === "codex" ? "claude" : "codex";
-  if (!state.clients[client] && state.clients[other]) client = other;
+  if (!state.clients[client]) client = STARTING.find((one) => state.clients[one]) ?? client;
   if (state.trace) state.trace.shown = false;
   state.open = null;
   state.edge = null;
@@ -838,6 +995,77 @@ function wireApp(close: () => void) {
   };
 }
 
+/** The server and the screen brought up to the code they come from (core's update.ts), from here. The button is there
+ *  when there is something to bring: commits on the branch's upstream not taken yet, code changed after the server
+ *  started or the screen was built, or a build newer than the one this page was loaded from. Pressed, the server takes
+ *  and builds what is needed and, when launchd keeps it, starts again; the page then loads itself anew. */
+type UpdateState = { upstream: string | null; behind: number; screen: boolean; server: boolean; service: boolean; built: number; started: number };
+function wireUpdate() {
+  const button = el<HTMLButtonElement>("update");
+  const why = el<HTMLElement>("update-why");
+  if (state.bundle || state.alone || !location.protocol.startsWith("http")) return; // an exported record has no server, and no code
+  let first: UpdateState | null = null; // as the server was when this page was loaded
+  let busy = false;
+  let checked = 0;
+  const draw = (label: string, detail = "") => {
+    button.innerHTML = busy ? '<i class="spin"></i>' : ICON.update;
+    button.append(h("span", "", label));
+    if (detail) button.append(h("small", "", detail));
+  };
+  const check = async () => {
+    checked = Date.now();
+    const now = await call<UpdateState>("/api/update").catch(() => null);
+    if (!now || busy) return; // a server that does not offer it (the demo's), or none that answers
+    first ??= now;
+    const page = now.built !== first.built;
+    button.hidden = !(now.behind || now.screen || now.server || page);
+    if (button.hidden) return;
+    draw("업데이트", now.behind ? "새 커밋 " + now.behind + "개" : now.screen || now.server ? "고친 코드" : "새 화면");
+    button.title = [
+      now.behind ? (now.upstream ?? "upstream") + "에 아직 받지 않은 커밋이 " + now.behind + "개 있습니다." : "",
+      now.screen || now.server ? "서버가 뜬 뒤나 화면을 빌드한 뒤에 고친 코드가 있습니다." : "",
+      page ? "이 창을 연 뒤에 화면이 다시 빌드됐습니다." : "",
+      now.server && !now.service ? "누르면 받고 빌드합니다. 서버의 코드는 서버를 직접 다시 띄워야 반영됩니다." : "누르면 필요한 만큼 받고 빌드해 반영한 뒤 이 창을 새로 엽니다.",
+    ].filter(Boolean).join(" ");
+  };
+  button.onclick = async () => {
+    if (busy) return;
+    busy = true;
+    button.disabled = true;
+    why.hidden = true;
+    draw("업데이트하는 중…");
+    try {
+      const done = await post<{ restart: "now" | "by-hand" | "no"; started: number }>("/api/update", {});
+      if (done.restart === "no") return location.reload();
+      if (done.restart === "by-hand") {
+        why.textContent = "서버의 코드가 바뀌어서 서버를 다시 띄워야 반영됩니다. 서버를 띄운 터미널에서 끄고 npm run serve로 다시 띄운 뒤 이 창을 새로 고쳐 주세요.";
+        why.hidden = false;
+      } else {
+        // launchd stops the server and starts it again: the page loads itself anew once the new one answers
+        draw("서버를 다시 띄우는 중…");
+        for (let waited = 0; waited < 90; waited += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          const now = await call<UpdateState>("/api/update").catch(() => null);
+          if (now && now.started !== done.started) return location.reload();
+        }
+        why.textContent = "서버가 다시 뜨지 않았습니다. 터미널에서 npm run service -- status 로 확인해 주세요.";
+        why.hidden = false;
+      }
+    } catch (error) {
+      why.textContent = (error as Error).message;
+      why.hidden = false;
+    }
+    busy = false;
+    button.disabled = false;
+    await check();
+  };
+  // asked when the page opens, when its window is come back to, and every five minutes
+  const look = () => { if (!busy && Date.now() - checked > 20_000) void check(); };
+  window.addEventListener("focus", look);
+  window.setInterval(look, 300_000);
+  look();
+}
+
 (async function start() {
   theme();
   // in a very narrow window the list of sessions would leave the map no room: it starts folded away, behind its button
@@ -893,12 +1121,37 @@ function wireApp(close: () => void) {
   const picker = el<HTMLElement>("project-menu");
   el<HTMLElement>("project").onclick = (event) => {
     event.stopPropagation();
-    if (picker.hidden && dropping) { dropping = null; dropError = ""; drawPicker(); } // what was being asked is not asked again
     picker.hidden = !picker.hidden;
     el<HTMLElement>("project").setAttribute("aria-expanded", String(!picker.hidden));
-    if (!picker.hidden) picker.scrollTop = 0;
+    if (picker.hidden) return;
+    // it opens as it was first: the whole list, from its top, ready to be typed in
+    showGone = false;
+    offeredFor = null;
+    find.value = "";
+    drawPicker();
+    picker.scrollTop = 0;
+    find.focus();
+    if (!nearRepos && !state.bundle) {
+      void call<{ near?: Folder[] }>("/api/folders").then((got) => {
+        nearRepos = got.near ?? [];
+        offeredFor = null;
+        void offer();
+      }).catch(() => {});
+    }
   };
   picker.onclick = (event) => event.stopPropagation();
+  const find = el<HTMLInputElement>("project-find");
+  find.oninput = narrow;
+  find.onkeydown = (event) => {
+    if (event.isComposing) return; // a Korean word still being put together
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      pick(picked + (event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      el<HTMLElement>("project-list").querySelector<HTMLElement>(".picked")?.click();
+    }
+  };
 
   // exporting, and opening what was exported
   const menu = el<HTMLElement>("io-menu");
@@ -909,6 +1162,7 @@ function wireApp(close: () => void) {
   bells.onclick = (event) => event.stopPropagation();
   wireBell();
   wireApp(() => { menu.hidden = true; picker.hidden = true; bells.hidden = true; });
+  wireUpdate();
   menu.onclick = (event) => event.stopPropagation();
   document.addEventListener("click", () => { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; });
   // whether the name of this machine's user is covered in what is exported, and which words besides: kept for the next time
@@ -988,7 +1242,7 @@ function wireApp(close: () => void) {
     // in a minute is waited for no longer)
     const theirs = began ? projectOfFolder(began.cwd, projects) : undefined;
     if (began && !theirs && Date.now() - began.at > 60_000) began = null;
-    const first = theirs ? [theirs] : began ? [] : asked.length ? asked : projects.slice(0, 1);
+    const first = theirs ? [theirs] : began ? [] : asked.length ? asked : projects.filter((one) => !one.hidden).slice(0, 1);
     if (!first.length) {
       if (!projects.length) showNone(looked ?? []);
       return false;

@@ -5,20 +5,24 @@
 //   agent.ts claude <flags>       as Claude Code run headless (stream-json), started by the tool
 //   agent.ts codex app-server     as the Codex app server (JSON-RPC over stdio), started by the tool
 //   agent.ts agy acp              as the agy CLI's Agent Client Protocol server (JSON-RPC over stdio), started by the tool
+//                                 (a conversation there is, or one it opens anew)
 //   agent.ts agy models           as agy models: the models it offers, a line each
+//   agent.ts gemini --acp         as Gemini CLI's Agent Client Protocol server, the same way
+//   agent.ts gemini --list-models as gemini --list-models: the models it offers
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
-//                                 Gemini CLI session and the Gemini app's conversation are spoken to only this way
+//                                 Gemini app's conversation is spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { filesIn, withoutPieces } from "../packages/core/src/links.ts";
 import type { Client } from "../packages/core/src/model.ts";
 import { talks } from "../packages/core/src/util.ts";
-import { AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, geminiRecord, iso, line, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
+import { AGY, AGY_SESSION, CLAUDE, CODEX, FLOW, GEMINI, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS, THREADS, addSteps, agyRecord, appRecord, appStep, field, fileEditResult, iso, line, listConversation, rolloutPath, transcriptPath, useDemoHomes, type AppStep } from "./world.ts";
 
 useDemoHomes();
 const NOTE = "(아래는 다른 세션에서 골라 온 맥락입니다.)";
@@ -160,16 +164,64 @@ const codexAsked = (turn: string, prompt: string, added: string, pictures: { typ
 const codexChanged = (change: { path: string; after: string; added: string }) => [{ type: "FileChange", status: "completed", changes: { [change.path]: { type: "update", unified_diff: "@@ -1,1 +1,2 @@\n " + change.after + "\n+" + change.added } } }];
 const codexAnswered = (turn: string, text: string) => [{ type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text }] }, { type: "event_msg", payload: { type: "task_complete", turn_id: turn } }];
 
-/** As Gemini CLI writes a prompt and its answer. What the hook gave is a text part of its own after what was typed,
- *  its < and > escaped; what was typed is kept again as displayContent. */
-function geminiSaid(prompt: string, added: string, text: string): void {
-  const doc = JSON.parse(readFileSync(geminiRecord(), "utf8"));
+/** The folder Gemini CLI keeps the sessions of a project folder in: the one that says it is that folder's, or a new
+ *  one named after the folder. */
+function geminiChats(cwd: string): string {
+  const tmp = join(GEMINI, "tmp");
+  for (const name of existsSync(tmp) ? readdirSync(tmp) : []) {
+    const mark = join(tmp, name, ".project_root");
+    if (existsSync(mark) && readFileSync(mark, "utf8").trim() === cwd) return join(tmp, name, "chats");
+  }
+  let name = basename(cwd);
+  for (let n = 2; existsSync(join(tmp, name)); n += 1) name = basename(cwd) + "-" + n;
+  mkdirSync(join(tmp, name, "chats"), { recursive: true });
+  writeFileSync(join(tmp, name, ".project_root"), cwd);
+  return join(tmp, name, "chats");
+}
+
+/** The record of a Gemini CLI session, by its id or the beginning of it, with the folder it works in; null when it
+ *  has none. */
+function geminiKept(session: string): { id: string; cwd: string; title: string; record: string } | null {
+  const tmp = join(GEMINI, "tmp");
+  if (!session) return null;
+  for (const name of existsSync(tmp) ? readdirSync(tmp) : []) {
+    const chats = join(tmp, name, "chats");
+    for (const file of existsSync(chats) ? readdirSync(chats).filter((one) => one.endsWith(".json")) : []) {
+      const doc = JSON.parse(readFileSync(join(chats, file), "utf8"));
+      if (!String(doc.sessionId).startsWith(session)) continue;
+      const first = doc.messages.find((one: any) => one.type === "user");
+      return { id: doc.sessionId, cwd: readFileSync(join(tmp, name, ".project_root"), "utf8").trim(), title: doc.summary ?? short(typedOf(String(first?.content?.[0]?.text ?? "")), 60), record: join(chats, file) };
+    }
+  }
+  return null;
+}
+
+/** Where the record of a Gemini CLI session is, or is to be: beside the others of the folder it works in. */
+const geminiPath = (session: string, cwd: string) => geminiKept(session)?.record ?? join(geminiChats(cwd), "session-" + session.slice(0, 8) + ".json");
+
+/** As Gemini CLI writes a prompt. What the hook gave is a text part of its own after what was typed, its < and >
+ *  escaped; what was typed is kept again as displayContent. A session's record begins with its first prompt. */
+function geminiAsked(record: string, session: string, cwd: string, prompt: string, added: string): void {
   const now = Date.now();
+  const doc = existsSync(record) ? JSON.parse(readFileSync(record, "utf8"))
+    : { sessionId: session, projectHash: createHash("sha256").update(cwd).digest("hex"), kind: "main", startTime: iso(now), messages: [] };
   const hook = added ? [{ text: "<hook_context>" + added.replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</hook_context>" }] : [];
-  doc.messages.push(
-    { id: "user-" + now, type: "user", timestamp: iso(now), content: [{ text: prompt }, ...hook], displayContent: [{ text: prompt }] },
-    { id: "gemini-" + now, type: "gemini", timestamp: iso(now), model: "gemini-2.5-flash-lite", content: [{ text }] });
-  writeFileSync(geminiRecord(), JSON.stringify({ ...doc, lastUpdated: iso(now) }));
+  doc.messages.push({ id: "user-" + now, type: "user", timestamp: iso(now), content: [{ text: prompt }, ...hook], displayContent: [{ text: prompt }] });
+  writeFileSync(record, JSON.stringify({ ...doc, lastUpdated: iso(now) }));
+}
+
+/** As Gemini CLI writes what the agent did and said: a call of its tool that changes a file (done, or cancelled when
+ *  it was not allowed), and its answer, each with the model it ran on. */
+function geminiAnswered(record: string, text: string, model: string, change?: { path: string; after: string; added: string }, done = true): void {
+  const doc = JSON.parse(readFileSync(record, "utf8"));
+  const now = Date.now();
+  if (change) {
+    doc.messages.push({ id: "gemini-" + now + "-tool", type: "gemini", timestamp: iso(now), model, content: "",
+      toolCalls: [{ id: "replace-" + now, name: "replace", status: done ? "success" : "cancelled", timestamp: iso(now), args: { file_path: change.path },
+        resultDisplay: done ? { filePath: change.path, isNewFile: false, fileDiff: "@@ -1,1 +1,2 @@\n " + change.after + "\n+" + change.added } : "cancelled" }] });
+  }
+  doc.messages.push({ id: "gemini-" + now, type: "gemini", timestamp: iso(now + 1), model, content: [{ text }] });
+  writeFileSync(record, JSON.stringify({ ...doc, lastUpdated: iso(now + 1) }));
 }
 
 /** As the Gemini app and the agy CLI write the beginning of a turn: what was typed, and the system message the hook put
@@ -182,20 +234,70 @@ function appAsked(prompt: string, added: string): AppStep[] {
   ];
 }
 const appAnswered = (text: string) => appStep(15, "r" + Date.now(), Date.now(), field(20, field(1, text)));
-/** A change to NOTES.md as a step: done (3), or refused (7). */
+/** A change to NOTES.md as a step: done (3), or refused (7). Before either, it waits to be allowed (9), with no result yet. */
 const appChanged = (change: { path: string; after: string; added: string }, done: boolean) =>
   appStep(132, "e" + Date.now(), Date.now(), fileEditResult(change.path, 3, [[3, change.after], [1, change.added]]), done ? 3 : 7);
+const appAsks = () => appStep(132, "e" + Date.now(), Date.now(), Buffer.alloc(0), 9);
 
-// ---------- as the agy CLI's ACP server, run by the tool ----------
+// ---------- as the ACP server of Gemini CLI or of the agy CLI, run by the tool ----------
 
-function asAgy(): void {
+/** What differs between the two CLIs as they are stood in for. own: the model a session is opened with, whatever it
+ *  ran on before, as the real CLIs do. ranOn: the model the record says an answer ran on. named: whether the answer
+ *  says its model (it does when that is not the one the demo's session of this CLI runs on). kept: whether there is a
+ *  session to load. record: where a session's record is, or is to be. asked, answered: the record written, the
+ *  request at once as the real CLIs do, and the rest of the turn as it ends. asks (the agy CLI): what the record
+ *  says while a change waits to be allowed, which the rest of the turn then settles. */
+interface AcpStandIn {
+  client: "gemini" | "agy";
+  own: string;
+  offered: string[];
+  ranOn(model: string): string;
+  named(model: string): boolean;
+  kept(session: string): boolean;
+  record(session: string, cwd: string): string;
+  asked(record: string, session: string, cwd: string, prompt: string, added: string): void;
+  asks?(record: string, session: string): void;
+  answered(record: string, session: string, text: string, model: string, change: { path: string; after: string; added: string } | null, done: boolean): void;
+}
+
+const AGY_CLI: AcpStandIn = {
+  client: "agy",
+  own: "demo-agy-default",
+  offered: ["demo-agy-default", MODEL.agy, "demo-agy-mini"],
+  ranOn: (model) => model,
+  named: (model) => model !== MODEL.agy,
+  kept: (session) => Boolean(agyListed(session)) && existsSync(agyRecord(session)),
+  record: (session) => agyRecord(session),
+  asked(record, session, cwd, prompt, added) {
+    // as the real CLI does: a conversation opened anew is on the CLI's list from its first request
+    if (!agyListed(session)) listConversation(AGY, { id: session, title: short(typedOf(prompt), 60), cwd, at: Date.now() });
+    addSteps(record, session, appAsked(prompt, added));
+  },
+  // as the real CLI does: the call of the tool is a step that waits (9), and its list says the conversation is at work
+  asks: (record, session) => addSteps(record, session, [appAsks()], undefined, Date.now(), { atWork: true }),
+  answered: (record, session, text, model, change, done) => addSteps(record, session, [...(change ? [appChanged(change, done)] : []), appAnswered(text)], model, Date.now(), { asked: Boolean(change) }),
+};
+
+const GEMINI_CLI: AcpStandIn = {
+  client: "gemini",
+  own: "auto", // the CLI's own setting chooses a model for each request: the record names the one chosen
+  offered: ["auto", MODEL.gemini, "gemini-2.5-pro"],
+  ranOn: (model) => (model === "auto" ? MODEL.gemini : model),
+  named: (model) => model !== "auto",
+  kept: (session) => Boolean(geminiKept(session)),
+  record: geminiPath,
+  asked: geminiAsked,
+  answered: (record, _session, text, model, change, done) => geminiAnswered(record, text, model, change ?? undefined, done),
+};
+
+function asAcp(cli: AcpStandIn): void {
   const cwd = process.cwd();
   const out = (message: unknown) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }) + "\n");
   const update = (sessionId: string, value: unknown) => out({ method: "session/update", params: { sessionId, update: value } });
   const waiting = new Map<number, (allow: boolean) => void>();
   let asking = 1000;
-  // As the real CLI does: a conversation is loaded with the CLI's own model, whatever it ran on before
-  let model = "demo-agy-default";
+  let model = cli.own;
+  const models = () => ({ currentModelId: model, availableModels: cli.offered.map((modelId) => ({ modelId, name: modelId })) });
   createInterface({ input: process.stdin }).on("line", async (raw) => {
     let message: any;
     try {
@@ -211,10 +313,16 @@ function asAgy(): void {
       return;
     }
     if (method === "initialize") return out({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
+    // As the real CLIs do: a session opened anew has its id at once
+    if (method === "session/new") return out({ id, result: { sessionId: randomUUID(), models: models() } });
     if (method === "session/load") {
-      if (params?.sessionId !== AGY_SESSION.id || !existsSync(agyRecord())) return out({ id, error: { code: -32603, message: "trajectory not found: " + params?.sessionId } });
-      update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
-      return out({ id, result: { sessionId: params.sessionId, models: { currentModelId: model, availableModels: ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((modelId) => ({ modelId, name: modelId })) } } });
+      const session = String(params?.sessionId ?? "");
+      if (!cli.kept(session)) {
+        return out({ id, error: cli.client === "agy" ? { code: -32603, message: "trajectory not found: " + session }
+          : { code: -32603, message: "Internal error", data: { details: "Invalid session identifier \"" + session + "\".\n  Searched for sessions in " + cwd + "." } } });
+      }
+      update(session, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "(지난 대화를 다시 들려줍니다)" } });
+      return out({ id, result: { ...(cli.client === "agy" ? { sessionId: session } : {}), models: models() } });
     }
     if (method === "session/set_model") {
       model = String(params?.modelId ?? model);
@@ -225,34 +333,45 @@ function asAgy(): void {
     const blocks: any[] = Array.isArray(params?.prompt) ? params.prompt : [];
     const prompt = String(blocks.find((block) => block?.type === "text")?.text ?? "");
     const pictures = blocks.filter((block) => block?.type === "image");
-    const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(model !== MODEL.agy ? { model } : {}) };
-    const added = hooked(session, prompt, cwd, agyRecord(), "agy");
-    // what was typed is written at once, as the real CLI does; the rest of the turn as it ends
-    addSteps(agyRecord(), session, appAsked(prompt, added));
-    const steps: AppStep[] = [];
-    let edited: "done" | "refused" | null = null;
+    const extra: Extra = { pictures: pictures.map((block) => String(block.mimeType) + " " + size(Buffer.from(String(block.data ?? ""), "base64").length)), ...(cli.named(model) ? { model } : {}) };
+    const record = cli.record(session, cwd);
+    const added = hooked(session, prompt, cwd, record, cli.client);
+    // what was typed is written at once, as the real CLIs do; the rest of the turn as it ends
+    cli.asked(record, session, cwd, prompt, added);
+    let change: { path: string; after: string; added: string } | null = null;
+    let allowed = false;
     if (wantsEdit(prompt)) {
-      const change = edit(cwd, prompt);
+      change = edit(cwd, prompt);
       const call = { toolCallId: "edit-" + Date.now(), title: "NOTES.md", kind: "edit", locations: [{ path: change.path }] };
       update(session, { sessionUpdate: "tool_call", status: "pending", ...call });
-      const allow = await new Promise<boolean>((resolve) => {
+      const asked = change;
+      cli.asks?.(record, session);
+      allowed = await new Promise<boolean>((resolve) => {
         const ask = asking++;
         waiting.set(ask, resolve);
-        out({ id: ask, method: "session/request_permission", params: { sessionId: session, toolCall: { ...call, content: [{ type: "diff", path: change.path, oldText: change.after, newText: change.after + "\n" + change.added }] },
+        out({ id: ask, method: "session/request_permission", params: { sessionId: session, toolCall: { ...call, content: [{ type: "diff", path: asked.path, oldText: asked.after, newText: asked.after + "\n" + asked.added }] },
           options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
       });
-      if (allow) apply(change);
-      steps.push(appChanged(change, allow));
-      edited = allow ? "done" : "refused";
+      if (allowed) apply(change);
     }
-    const text = answer(prompt, added, edited, extra);
+    const text = answer(prompt, added, change ? (allowed ? "done" : "refused") : null, extra);
     for (let at = 0; at < text.length; at += 14) {
       update(session, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(at, at + 14) } });
       await pause(12);
     }
-    addSteps(agyRecord(), session, [...steps, appAnswered(text)], model);
+    cli.answered(record, session, text, cli.ranOn(model), change, allowed);
     out({ id, result: { stopReason: "end_turn" } });
   });
+}
+
+/** A conversation on the agy CLI's list, by its id or the beginning of it: its id, its title, and the folder it works in. */
+function agyListed(conversation: string): { id: string; title: string; cwd: string } | null {
+  const list = join(AGY, "conversation_summaries.db");
+  if (!conversation || !existsSync(list)) return null;
+  const db = new DatabaseSync(list, { readOnly: true, timeout: 5000 });
+  const row = db.prepare("select conversation_id, title, workspace_uris from conversation_summaries where conversation_id like ?").get(conversation + "%") as { conversation_id: string; title: string; workspace_uris: string } | undefined;
+  db.close();
+  return row ? { id: row.conversation_id, title: row.title, cwd: fileURLToPath(JSON.parse(row.workspace_uris)[0]) } : null;
 }
 
 // ---------- as Claude Code, run headless by the tool ----------
@@ -566,7 +685,11 @@ function find(name: string): { id: string; client: Client; cwd: string; title: s
     const first = readFileSync(join(top, folder, file), "utf8").split("\n").map((one) => { try { return JSON.parse(one); } catch { return null; } }).find((one) => one?.cwd);
     if (first) return { id: file.slice(0, -6), client: "claude", cwd: first.cwd, title: short(String(first.message?.content ?? file), 60) };
   }
-  return null;
+  // (the Gemini app's conversation is on the agy CLI's list too, and is not the CLI's: its steps are not there)
+  const agy = agyListed(name);
+  if (agy && existsSync(agyRecord(agy.id))) return { ...agy, client: "agy" };
+  const gemini = geminiKept(name);
+  return gemini ? { id: gemini.id, client: "gemini", cwd: gemini.cwd, title: gemini.title } : null;
 }
 
 function say(name: string, prompt: string): void {
@@ -576,7 +699,7 @@ function say(name: string, prompt: string): void {
       + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱), agy (" + AGY_SESSION.title + ", agy CLI)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: geminiRecord, antigravity: appRecord, agy: agyRecord }[who.client]();
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: () => geminiPath(who.id, who.cwd), antigravity: appRecord, agy: () => agyRecord(who.id) }[who.client]();
   const added = hooked(who.id, prompt, who.cwd, record, who.client);
   const change = wantsEdit(prompt) && (who.client === "codex" || who.client === "claude") ? edit(who.cwd, prompt) : null; // the others' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it
@@ -585,7 +708,10 @@ function say(name: string, prompt: string): void {
     const turn = "turn-" + Date.now().toString(36);
     codexRecord(who.id, turn, [...codexAsked(turn, prompt, added), ...(change ? codexChanged(change) : []), ...codexAnswered(turn, text)]);
   } else if (who.client === "claude") claudeRecord(who.id, who.cwd, [...claudeAsked(prompt, added), ...(change ? claudeChanged(change) : []), ...claudeAnswered(text)]);
-  else if (who.client === "gemini") geminiSaid(prompt, added, text);
+  else if (who.client === "gemini") {
+    geminiAsked(record, who.id, who.cwd, prompt, added);
+    geminiAnswered(record, text, MODEL.gemini);
+  }
   else addSteps(record, who.id, [...appAsked(prompt, added), appAnswered(text)], who.client === "agy" ? MODEL.agy : undefined);
   // the person has answered in that window: the session no longer waits for them there
   const live = join(CLAUDE, "sessions");
@@ -603,10 +729,12 @@ const [mode, ...rest] = process.argv.slice(2);
 if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
 else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
-else if (mode === "agy" && rest[0] === "acp") asAgy();
+else if (mode === "agy" && rest[0] === "acp") asAcp(AGY_CLI);
+else if (mode === "gemini" && rest[0] === "--acp") asAcp(GEMINI_CLI);
+else if (mode === "gemini" && rest[0] === "--list-models") console.log("Available Gemini Models:\n\n" + GEMINI_CLI.offered.map((id) => id + " (" + (id === "auto" ? "Auto" : id) + ")\n  Context limit: 1,048,576 input tokens / 65,536 output tokens").join("\n\n"));
 else if (mode === "agy" && rest[0] === "models") console.log("Fetching available models...\n" + ["demo-agy-default", MODEL.agy, "demo-agy-mini"].map((id) => id + "\t" + id).join("\n"));
 else if (mode === "say") say(rest[0] ?? "", rest.slice(1).join(" "));
 else {
-  console.error("usage: agent.ts claude <flags> | codex app-server | agy acp | agy models | say <session> <text>");
+  console.error("usage: agent.ts claude <flags> | codex app-server | agy acp | agy models | gemini --acp | gemini --list-models | say <session> <text>");
   process.exit(1);
 }

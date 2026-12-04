@@ -19,7 +19,7 @@ const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
-const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, PROJECTS, ROOT, SESSIONS } = await import("./world.ts");
+const { AGY_SESSION, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, OUTSIDE, PROJECTS, ROOT, SESSIONS } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 
 const SIZE = { width: 1440, height: 900 };
@@ -148,6 +148,26 @@ async function shot(name: string, settle = 600) {
 /** What the screen says at a step whose words the walk-through repeats, for whoever takes the pictures to check. */
 async function note(what: string, expression: string) {
   console.log("    " + what + ": " + (await page.eval<string>(expression)));
+}
+/** Fits the map in the window, then zooms it in to k with the wheel about a tile, as a person does. */
+async function zoomAbout(selector: string, k: number) {
+  await press("#fit");
+  await sleep(400);
+  const fitted = await page.eval<number>("Number(getComputedStyle(document.getElementById('world')).getPropertyValue('--k'))");
+  const spot = await page.at(selector);
+  if (!spot) throw new Error("지도에 없습니다: " + selector);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: spot[0], y: spot[1], deltaX: 0, deltaY: -Math.log2(k / fitted) / 0.002 });
+  await sleep(600);
+}
+/** Puts sessions on the map that are not on it. */
+async function putOn(ids: string[]): Promise<string[]> {
+  const put: string[] = [];
+  for (const id of ids) {
+    if (await page.eval<boolean>("document.querySelector('#world .tile[data-id=\"" + id + "\"]') !== null")) continue;
+    await press("#list .row[data-id=\"" + id + "\"]");
+    put.push(id);
+  }
+  return put;
 }
 
 console.log("데모의 그림을 다시 찍습니다 (" + SIZE.width + "×" + SIZE.height + ")");
@@ -331,12 +351,14 @@ try {
   // close up, time, finding, exporting
   await press(closer);
   await page.eval("document.querySelectorAll('#toasts .toast > button').forEach((one) => one.click()); true"); // the notices of the last steps, put away
-  for (let step = 0; step < 4; step += 1) {
-    if ((await page.eval<string>("document.getElementById('world').dataset.level")) === "near") break;
-    await press("#zoom-in");
-    await sleep(400);
-  }
+  // close up, with the wheel about the session that found the cause: its two forks leave from the dots of two different
+  // turns. (It and its later fork are put on the map for this, and taken off again after.)
+  const putForCause = await putOn([SESSIONS.cause.id, SESSIONS.repro.id]);
+  await zoomAbout(tile("cause"), 2);
+  await page.wait("document.getElementById('world').dataset.level === 'near' && document.querySelectorAll(" + quoted(tile("cause") + " .turn-dot") + ").length === 2", "가까이에서 ‘" + SESSIONS.cause.title + "’에 턴 동그라미 둘이 보이지 않습니다");
+  await note("‘" + SESSIONS.cause.title + "’의 동그라미", "[...document.querySelectorAll(" + quoted(tile("cause") + " .turn-n") + ")].map((one) => one.textContent).join(', ')");
   await shot("19-zoom-near", 900);
+  for (const id of putForCause) await press("#list .row[data-id=\"" + id + "\"]");
   await press("#fit");
   await press("#lanes-toggle");
   await page.wait("!document.getElementById('drawer').hidden", "시간 흐름이 열리지 않았습니다");
@@ -360,7 +382,9 @@ try {
   await page.wait(showing(GEMINI_SESSION.title) + " && document.querySelector('#chat .talk .work') !== null", "Gemini CLI 대화가 열리지 않았습니다");
   // (the work is left folded: opened, it shows where the demo keeps its records on this computer)
   await page.wait("document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-help.md')", "Gemini CLI가 만든 파일이 작업 과정에 없습니다");
-  await page.wait("document.querySelector('#chat .composer.waits .waits-note')?.textContent.includes('Gemini CLI 터미널') && !document.querySelector('#chat .composer textarea, #chat .redo')", "Gemini CLI 대화에 실행 기능이 표시됩니다");
+  // it is carried on here, with the model the CLI is set to unless another is chosen; it is not said again or forked
+  await page.wait("document.querySelector('#chat .composer textarea') !== null && !document.querySelector('#chat .redo, #chat .fork-end')", "Gemini CLI 대화에 입력칸이 없거나 고쳐 보내기가 보입니다");
+  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector('#chat .composer-foot select option')?.textContent === 'Gemini CLI 설정대로'", "Gemini CLI 세션의 모델 칸이 CLI의 설정을 말하지 않습니다");
   await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + geminiId + " .lane-sw.gemini") + ") !== null", "Gemini CLI의 시간 흐름 표식이 없습니다");
   await shot("37-gemini-history", 900);
@@ -381,6 +405,15 @@ try {
   await sleep(1500);
   await scrollTalk("end");
   await shot("39-gemini-piece");
+
+  // The same session is carried on from here, over ACP: what it asks to be allowed is answered on this screen.
+  await write(composer, "도움말 끝에 문의처를 한 줄 적어줘");
+  await press("#chat .composer .go");
+  await page.wait("document.querySelector('#chat .allow') !== null", "Gemini CLI 세션의 승인 카드가 뜨지 않았습니다", 20_000);
+  await shot("49-gemini-talk");
+  await press("#chat .allow");
+  await page.wait(talkSays("NOTES.md에 한 줄을 적었습니다"), "허용한 뒤 Gemini CLI의 답이 끝나지 않았습니다", 20_000);
+  await sleep(3500);
 
   // So is a conversation of the Gemini app's Code Mode, with its own shape.
   await goto("seat-web", 2);
@@ -479,6 +512,49 @@ try {
   if (await source("form") !== formBefore) throw new Error("Claude Code 원래 대화가 바뀌었습니다");
   await scrollTalk("start");
   await shot("43-fork-at-end");
+
+  // 17. a session that was given context in nine turns: from further off its lines meet at one place, close up its
+  // neighbouring turns are one dot that says how many, and further in each turn is a dot of its own
+  await press(closer);
+  await page.eval("document.querySelectorAll('#toasts .toast > button').forEach((one) => one.click()); true"); // the notice of the fork's answer, put away
+  await putOn([SESSIONS.guide.id, SESSIONS.map.id, GEMINI_SESSION.id, GEMINI_APP_SESSION.id, AGY_SESSION.id]);
+  const guide = tile("guide");
+  const dotsOfGuide = "[...document.querySelectorAll(" + quoted(guide + " .turn-dot") + ")].map((one) => one.classList.contains('many') ? '(' + one.textContent + ')' : one.nextElementSibling?.textContent ?? '').join(' ')";
+  await press("#fit");
+  await page.wait("document.querySelector(" + quoted(guide) + ") !== null && document.querySelectorAll(" + quoted(guide + " .turn-dot") + ").length === 0", "맞춘 지도에서 ‘" + SESSIONS.guide.title + "’에 동그라미가 없어야 합니다");
+  await shot("45-turns-far", 900);
+  await zoomAbout(guide, 1.4);
+  await page.wait("document.querySelectorAll(" + quoted(guide + " .turn-dot.many") + ").length > 0", "1.4배에서 ‘" + SESSIONS.guide.title + "’의 이웃한 턴이 한 동그라미로 합쳐지지 않았습니다");
+  await note("1.4배의 동그라미 (괄호는 합친 수)", dotsOfGuide);
+  await shot("46-turns-together", 900);
+  await zoomAbout(guide, 2.4);
+  await page.wait("document.querySelectorAll(" + quoted(guide + " .turn-dot") + ").length === 9 && document.querySelectorAll(" + quoted(guide + " .turn-dot.many") + ").length === 0", "2.4배에서 ‘" + SESSIONS.guide.title + "’의 턴 아홉이 따로 보이지 않습니다");
+  await note("2.4배의 동그라미", dotsOfGuide);
+  await shot("47-turns-apart", 900);
+
+  // A conversation of the agy CLI is begun here too: the CLI opens it, with the model chosen in the window, and it
+  // comes on the map as a session of its own.
+  await goto("seat-web", 2);
+  await press("#new-session");
+  await page.wait(showing("새 세션") + " && document.querySelector('#chat .client[data-client=agy]') !== null", "새 세션 창에 agy CLI가 없습니다");
+  await press("#chat .client[data-client=agy]");
+  await page.wait("document.querySelector('#chat .fresh-model option[value=\"demo-agy-mini\"]') !== null", "agy CLI의 모델 목록이 오지 않았습니다");
+  await page.eval("(() => { const pick = document.querySelector('#chat .fresh-model'); pick.value = 'demo-agy-mini'; pick.dispatchEvent(new Event('change')); return true; })()");
+  await write(composer, "예약 확인 메일의 제목을 세 가지 지어줘");
+  await note("agy CLI 새 세션", "document.querySelector('#chat .fresh-note').textContent");
+  await shot("48-agy-new");
+  const agyTiles = "document.querySelectorAll('#world .tile .tile-client.agy').length";
+  const agyBefore = await page.eval<number>(agyTiles);
+  await press("#chat .composer .go");
+  await page.wait(agyTiles + " > " + agyBefore + " && " + talkSays("예약 확인 메일의 제목을 세 가지 지어줘") + " && " + talkSays("이번 답의 모델: demo-agy-mini"), "agy CLI의 새 세션이 시작되지 않았습니다", 20_000);
+
+  // the project list: under the sidebar's projects, the folder the sidebar does not have, found from where a session worked
+  await goto("seat-api", 6);
+  await press("#project");
+  await page.wait("[...document.querySelectorAll('#project-list .proj-row[data-beside]')].some((one) => one.textContent.includes(" + quoted(OUTSIDE.name) + ")) && document.querySelector('#project-list .proj-beside') !== null", "프로젝트 목록에 사이드바에 없는 폴더의 프로젝트가 없습니다");
+  await note("프로젝트 목록", "[...document.querySelectorAll('#project-list .proj-beside, #project-list .proj-row .proj-title')].map((one) => one.textContent.trim()).join(', ')");
+  await shot("44-projects-beside");
+  await page.key("Escape", 27);
 
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");

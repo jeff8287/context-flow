@@ -168,3 +168,20 @@ test("the agy CLI's conversations are read where their steps are, as a client of
   assert.deepEqual([...antigravityFolders(home).keys()], [root]);
 });
 
+test("a conversation whose tool call waits to be allowed says so, with what its list says of it, until the call is answered or a later request is made", (t) => {
+  const { home, summary, steps, close } = fixture(t);
+  const root = join(home, "repo");
+  for (const id of ["asks", "allowed", "refused", "left", "again"]) summary(id, root, id === "asks" || id === "left" ? "CASCADE_RUN_STATUS_RUNNING" : "CASCADE_RUN_STATUS_IDLE");
+  close();
+  const asked = (status: number) => [said("u1", T0, "명령을 돌려줘"), answer("r1", T0 + 1000, "", 1), step(132, status, meta("c1", T0 + 2000))];
+  steps("asks", asked(9)); // the client asked, and waits
+  steps("allowed", [...asked(3), answer("r2", T0 + 3000, "DONE")]);
+  steps("refused", [...asked(7), answer("r2", T0 + 3000, "하지 않았습니다")]);
+  steps("left", asked(9)); // as a client that died while it waited leaves it: no different from one that waits
+  steps("again", [...asked(9), said("u2", T0 + 4000, "됐어, 그만해"), answer("r2", T0 + 5000, "네")]); // an asked call of an earlier turn is not this turn's
+  const { transcripts } = readAntigravitySessions(project(root), home, "agy");
+  assert.deepEqual(transcripts.map((one) => [one.session.id, one.open, one.listed, one.asks]), [
+    ["asks", true, true, true], ["allowed", false, false, false], ["refused", false, false, false], ["left", true, true, true], ["again", false, false, false],
+  ]);
+});
+

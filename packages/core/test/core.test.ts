@@ -15,19 +15,20 @@ import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRol
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
-import { readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
+import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
-import { folderProjects, forgetKept, forgetProjects, projectFor, readProjects } from "../src/projects.ts";
+import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
 import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
 import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
-import { startNew, type Turn } from "../src/talk.ts";
-import { typed } from "../src/util.ts";
+import { acpFailure, startNew, type Turn } from "../src/talk.ts";
+import { update, updateState } from "../src/update.ts";
+import { forks, keepsModel, runsLike, starts, talks, typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
@@ -619,6 +620,7 @@ test("a session begun from here works where its first piece came from and runs l
     session("kid", { cwd: "/work/app/sub", updatedAt: 90, model: "m-kid", origin: "subagent", parentId: "sub" }),
     session("gone", { cwd: "/work/app/shelf", updatedAt: 80, model: "m-gone", activity: "archived" }),
     session("outside", { cwd: "/elsewhere", updatedAt: 70, model: "m-out" }),
+    session("agy", { client: "agy", cwd: "/work/app/sub", updatedAt: 50, model: "agy-x" }),
   ];
   const plan = (choice: Parameters<typeof freshPlan>[2]) => {
     const made = freshPlan(project, sessions, choice);
@@ -642,14 +644,33 @@ test("a session begun from here works where its first piece came from and runs l
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", cwd: "/elsewhere" }), { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" });
   assert.deepEqual(freshPlan(project, sessions, { client: "codex", like: "claude" }), { error: "따를 세션을 찾지 못했습니다" }); // a session of the other client is nothing to go by
   assert.equal(plan({ client: "claude", cwd: "/work/app/sub/deeper" }).cwd, "/work/app/sub/deeper");
+  // a session of Gemini CLI or the agy CLI works where its piece came from too, and runs like none: the CLI's own way
+  assert.deepEqual([plan({ client: "gemini", from: "sub" }).cwd, plan({ client: "gemini", from: "sub" }).like, plan({ client: "gemini" }).likes], ["/work/app/sub", null, []]);
+  const agy = plan({ client: "agy", from: "sub" });
+  assert.deepEqual([agy.cwd, agy.like, agy.likes], ["/work/app/sub", null, []]);
+  assert.deepEqual(freshPlan(project, sessions, { client: "agy", like: "agy" }), { error: "따를 세션을 찾지 못했습니다" });
+  // a session is begun with Codex, Claude Code, Gemini CLI or the agy CLI, and carried on; only the first two fork
+  // one, and only they have a session run like another; a Gemini CLI session alone does not keep the model of its last turn
+  assert.deepEqual((["codex", "claude", "gemini", "agy", "antigravity"] as const).map((client) => [starts(client), talks(client), forks(client), runsLike(client), keepsModel(client)].map(Number).join("")),
+    ["11111", "11111", "11000", "11001", "00001"]);
+  // What the two CLIs say when they refuse is said so that the person knows what to do. Gemini CLI hands on what the
+  // API said as JSON within JSON, and says why a session was not found beside "Internal error".
+  assert.match(acpFailure("gemini", { code: -32000, message: "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google" }, "가 새 대화를 열지 못했습니다: "), /^개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없습니다.*agy CLI로 시작해 주세요$/);
+  assert.match(acpFailure("gemini", { code: -32000, message: "Gemini API key is missing or not configured." }, "가 새 대화를 열지 못했습니다: "), /^Gemini CLI에 로그인돼 있지 않습니다/);
+  const fromApi = JSON.stringify({ error: { message: JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), code: 400, status: "Bad Request" } });
+  assert.match(acpFailure("gemini", { code: 400, message: fromApi }, "가 말을 받지 않았습니다: "), /^Gemini API 키가 맞지 않습니다/);
+  assert.equal(acpFailure("gemini", { code: 429, message: JSON.stringify({ error: { message: "Quota exceeded for this model." } }) }, "가 말을 받지 않았습니다: "), "Gemini CLI가 말을 받지 않았습니다: Quota exceeded for this model.");
+  assert.equal(acpFailure("gemini", { code: -32603, message: "Internal error", data: { details: "Invalid session identifier \"abc\".\n  Searched for sessions in /x/chats." } }, "가 이 대화를 불러오지 못했습니다: "), "Gemini CLI가 이 대화를 불러오지 못했습니다: Invalid session identifier \"abc\".");
+  assert.match(acpFailure("agy", { code: -32000, message: "Authentication required" }, "가 시작하지 못했습니다: "), /^agy CLI에 로그인돼 있지 않습니다/);
+  assert.equal(acpFailure("agy", { code: -32603, message: "trajectory not found: abc" }, "가 이 대화를 불러오지 못했습니다: "), "agy CLI가 이 대화를 불러오지 못했습니다: trajectory not found: abc");
 });
 
 test("a turn that has gone quiet is still at work when its client's live process says so, and not when that process is gone", () => {
   const now = 100 * 3600_000;
   const quiet = now - 20 * 60_000; // nothing written for twenty minutes
   const began = quiet - 60_000;
-  const live = (holders: number[] = [], claude = new Map<string, ClaudeLive>()): Live => ({ claude, codexHolders: () => holders });
-  const settled = (more: Partial<Session>, turn: { open: boolean; since: number }, with_: Live) => {
+  const live = (holders: number[] = [], claude = new Map<string, ClaudeLive>()): Live => ({ claude, codexHolders: () => holders, agyHolds: () => false });
+  const settled = (more: Partial<Session>, turn: Parameters<typeof settleActivity>[1], with_: Live) => {
     const made = session("s", { updatedAt: quiet, recordPath: "/r.jsonl", activity: "waiting", ...more });
     settleActivity(made, turn, with_, now);
     return [made.activity, made.needs];
@@ -659,7 +680,8 @@ test("a turn that has gone quiet is still at work when its client's live process
   assert.deepEqual(settled({}, { open: true, since: began }, live([began - 3600_000])), ["running", undefined]); // held by a process that was there when the turn began: a long command, or a wait
   assert.deepEqual(settled({}, { open: true, since: began }, live([now - 60_000])), ["waiting", undefined]); // held by a process started since: it only loaded the thread again
   assert.deepEqual(settled({}, { open: false, since: began }, live([0])), ["waiting", undefined]); // the turn ended: loaded, and idle
-  const never: Live = { claude: new Map(), codexHolders: () => { throw new Error("the process table is not looked at for this"); } };
+  const notLooked = () => { throw new Error("the process table is not looked at for this"); };
+  const never: Live = { claude: new Map(), codexHolders: notLooked, agyHolds: notLooked };
   assert.deepEqual(settled({ updatedAt: now - 30_000 }, { open: true, since: now - 90_000 }, never), ["running", undefined]); // written to a moment ago
   assert.deepEqual(settled({ updatedAt: now - 5 * 24 * 3600_000 }, { open: true, since: 0 }, never), ["idle", undefined]); // days old: nobody is asked
   assert.deepEqual(settled({ activity: "archived" }, { open: true, since: began }, never), ["archived", undefined]);
@@ -674,6 +696,26 @@ test("a turn that has gone quiet is still at work when its client's live process
   const once = session("s", { client: "claude", updatedAt: quiet, needs: "approval", activity: "running" });
   settleActivity(once, { open: false, since: 0 }, live(), now);
   assert.equal("needs" in once, false); // what it waited for is not kept once it waits no more
+  // The Gemini app and the agy CLI: their list says a conversation is at work, and a process of the conversation's own client has its record open
+  const holds = (...clients: string[]): Live => ({ ...live(), agyHolds: (path, client) => path === "/r.jsonl" && clients.includes(client) });
+  const listed = { open: true, since: 0, listed: true };
+  for (const client of ["antigravity", "agy"] as const) {
+    const other = client === "agy" ? "antigravity" : "agy";
+    assert.deepEqual(settled({ client }, listed, holds(client)), ["running", undefined]); // a long command
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds(client)), ["running", "approval"]); // it asked, and waits however long
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds()), ["waiting", undefined]); // its client died as it waited, and left the list and the step as they were
+    assert.deepEqual(settled({ client }, { ...listed, asks: true }, holds(other)), ["waiting", undefined]); // held by the other client only (the app's hub keeps the CLI's records open)
+    assert.deepEqual(settled({ client }, { open: true, since: 0, listed: false }, holds(client)), ["waiting", undefined]); // open by its steps alone: its list does not say it is at work
+    assert.deepEqual(settled({ client, updatedAt: now - 30_000 }, { ...listed, asks: true }, never), ["running", "approval"]); // written to a moment ago: nobody is asked
+    assert.deepEqual(settled({ client, updatedAt: now - 30_000 }, { open: false, since: 0, asks: true }, never), ["waiting", undefined]); // its turn ended
+    assert.deepEqual(settled({ client, updatedAt: now - 5 * 24 * 3600_000 }, listed, never), ["idle", undefined]);
+  }
+  assert.deepEqual(settled({ client: "gemini" }, { open: true, since: 0 }, never), ["waiting", undefined]); // Gemini CLI: the record's own rule
+  // which conversation a file an agy process has open is of: its record, or its own folder (kept open for as long as the process has it loaded)
+  assert.equal(agyRecordOf("/h/.gemini/antigravity-cli/conversations/c1.db"), "/h/.gemini/antigravity-cli/conversations/c1.db");
+  assert.equal(agyRecordOf("/h/.gemini/antigravity-cli/brain/c1"), "/h/.gemini/antigravity-cli/conversations/c1.db");
+  assert.equal(agyRecordOf("/h/.gemini/antigravity/brain/c1/scratch"), "/h/.gemini/antigravity/conversations/c1.db");
+  for (const other of ["/h/.gemini/antigravity-cli/conversations/c1.db-wal", "/h/.gemini/antigravity-cli/conversation_summaries.db", "/h/.gemini/antigravity/presence/c1.lock", "/h/.gemini/antigravity-cli/brain"]) assert.equal(agyRecordOf(other), null);
 });
 
 test("Claude Code's live sessions are read from the files its processes keep; a file whose process is gone says nothing", () => {
@@ -862,7 +904,7 @@ test("several projects on one map are read as one: a piece that went between two
     from: { sessionId: "s1", itemId: "s1:1", start: from, end: from + cut.length, where: { project: "p", projectName: "app", title: "s1", client: "claude" } },
     to: { sessionId: "s2", where: { project: "q", projectName: "lib", title: "s2", client: "claude" } }, text: cut }];
   const now = Date.parse("2026-01-03T00:00:00Z");
-  const live: Live = { claude: new Map(), codexHolders: () => [] };
+  const live: Live = { claude: new Map(), codexHolders: () => [], agyHolds: () => false };
   process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
   process.env.CONTEXT_FLOW_CODEX_HOME = codex;
   try {
@@ -946,6 +988,8 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   const thread = db.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived) values (?, ?, ?, ?, ?, 0)");
   thread.run("t1", repo, "저장소에서", hour(5).getTime(), hour(5).getTime());
   thread.run("t2", cli, "CLI에서", hour(0.5).getTime(), hour(0.5).getTime());
+  // (the reviewer Codex runs on its own is no session: the folder only it worked in is no project)
+  db.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived, thread_source) values (?, ?, ?, ?, ?, 0, 'guardian_review')").run("t-review", join(scratchDir, "only-reviewed"), "검토", hour(9).getTime(), hour(9).getTime());
   db.close();
 
   const found = folderProjects(Date.now(), claude, codex);
@@ -974,7 +1018,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     forgetProjects();
     assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["repo", "repo-tree", "notes", "cli", "only"]]);
     // the screen is not told which folders are another project's: a snapshot's project is its name and its folders
-    const made = await buildSnapshot(home, new Map(), hour(6).getTime(), [], [], { claude: new Map(), codexHolders: () => [] });
+    const made = await buildSnapshot(home, new Map(), hour(6).getTime(), [], [], { claude: new Map(), codexHolders: () => [], agyHolds: () => false });
     assert.deepEqual([Object.keys(made.snapshot.project).sort(), made.snapshot.sessions.map((one) => one.id)], [["id", "name", "roots"], ["at-home"]]);
     // The server gives them out as found from the folders, and says so on the map of each. (They are found anew
     // every few seconds at most: here, as they were found a moment ago.)
@@ -991,11 +1035,43 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     } finally {
       await served.close();
     }
-    // once the app has projects, they are the projects; unless the folders are asked for
+    // Once the app has projects they come first, as the person arranged them. The folders sessions worked in that lie
+    // in none of them follow, found as before and said to be found: the one worked in last first.
     writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
-    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.id)], ["sidebar", ["side"]]);
+    const beside = readProjects();
+    assert.deepEqual([beside.from, beside.projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, Boolean(one.found)])], ["sidebar", [["side", [repo], false], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]]);
+    // the folder the others lie under says which folders under it are theirs, the sidebar project's among them
+    assert.deepEqual(beside.projects.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [], [cli, notes, repo, tree].sort()]);
+    // every session is of one project still: what worked under the sidebar project's folder is its own, as before
+    const theirs: Record<string, string[]> = {};
+    for (const project of beside.projects) {
+      const sessions = (await readClaudeSessions(project, claude, hour(6).getTime())).transcripts.map((one) => one.session.id);
+      theirs[project.id === "side" ? project.id : project.name] = [...sessions, ...readCodexThreads(project, beside.assigned, codex).sessions.map((one) => one.id)].sort();
+    }
+    assert.deepEqual(theirs, { side: ["in-deleted-worktree", "in-desktop", "in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
+    // the screen is told which ones were found, and the map of one says so, naming it
+    assert.deepEqual(beside.projects.map((one) => Object.keys(shown(one)).sort().join(" ")), ["id name roots", ...Array<string>(4).fill("found id name roots")]);
+    assert.deepEqual([foldersNote("sidebar", [beside.projects[0]]), foldersNote("sidebar", beside.projects.slice(0, 3))?.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘repo-tree’, ‘notes’)")], [undefined, true]);
+    // A Codex thread the app put in a project of its sidebar is that project's wherever it worked (a work tree Codex
+    // made elsewhere): the folder it worked in is no project for that.
+    const elsewhere = join(scratchDir, "only-elsewhere");
+    const more = new DatabaseSync(join(codex, "state_5.sqlite"));
+    more.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived) values (?, ?, ?, ?, ?, 0)").run("t3", elsewhere, "앱이 넣어 둔 것", hour(8).getTime(), hour(8).getTime());
+    writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } }, "thread-project-assignments": { t3: { projectId: "side" } } }));
+    forgetProjects();
+    const put = readProjects();
+    assert.deepEqual(put.projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "repo-tree", "notes", "cli", "only"]);
+    assert.deepEqual(readCodexThreads(put.projects[0], put.assigned, codex).sessions.map((one) => one.id).sort(), ["t1", "t3"]);
+    // (not put in a project, it is found by its folder like any other)
+    writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
+    forgetProjects();
+    assert.deepEqual(readProjects().projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "only-elsewhere", "repo-tree", "notes", "cli", "only"]);
+    more.exec("delete from threads where id = 't3'");
+    more.close();
+    forgetProjects();
     // A folder a session was begun in from the screen while it was in no project is kept, and is a project beside the
-    // sidebar's: the one begun in last first. One in a sidebar project is that project's; one deleted since is let go.
+    // sidebar's: the one begun in last first, before the ones found from the folders. One in a sidebar project is that
+    // project's; one deleted since is let go.
     const newRepo = join(scratchDir, "only-new"); // a repository just made
     const plain = join(scratchDir, "only-plain"); // a folder in no repository
     mkdirSync(join(newRepo, ".git"), { recursive: true });
@@ -1005,11 +1081,17 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     keepFolder(join(scratchDir, "only-gone"), hour(2).getTime());
     keepFolder(newRepo, hour(6).getTime());
     keepFolder(plain, hour(7).getTime());
-    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true]]);
-    // those are the ones the screen may take off the list again; the sidebar's is not
-    assert.deepEqual(readProjects().projects.map((one) => Boolean(one.kept)), [false, true, true]);
-    // the project a session begun in a folder is of: the one it is in, kept or the sidebar's; or, in none, its work tree, not kept yet
+    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]);
+    // the kept ones are the ones the screen may drop again; the sidebar's and the ones found are not
+    assert.deepEqual(readProjects().projects.map((one) => (one.kept ? "kept" : one.found ? "found" : "")), ["", "kept", "kept", "found", "found", "found", "found"]);
+    // the project a session begun in a folder is of: the one it is in, kept or the sidebar's; of the ones found, the
+    // one that is its work tree; or, in none, its work tree, not kept yet
     assert.deepEqual([projectFor(join(repo, "packages", "web")).project.id, projectFor(join(newRepo, "src")).project.name, projectFor(join(newRepo, "src")).known], ["side", "only-new", true]);
+    assert.deepEqual([projectFor(notes).project.name, projectFor(notes).known, projectFor(join(tree, "src")).project.name], ["notes", true, "repo-tree"]);
+    // (a repository made under the folder of a project found from the folders is not of it: a project of its own)
+    const inner = join(base, "inner");
+    mkdirSync(join(inner, ".git"), { recursive: true });
+    assert.deepEqual([projectFor(inner).known, projectFor(inner).project.roots], [false, [inner]]);
     const other = join(scratchDir, "only-other");
     mkdirSync(join(other, ".git"), { recursive: true });
     mkdirSync(join(other, "docs"), { recursive: true });
@@ -1389,6 +1471,54 @@ test("what makes the screen an app is served as what it is, and the page shown w
   } finally {
     await served.close();
   }
+});
+
+test("the screen brings the server and itself up to their code: the upstream's commits are taken only when the branch can move forward to them, and the screen is built again", async () => {
+  const dir = join(scratchDir, "update");
+  const origin = join(dir, "origin.git");
+  const theirs = join(dir, "theirs"); // where the commits come from
+  const mine = join(dir, "mine"); // the checkout the server runs
+  mkdirSync(dir, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => {
+    const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  const write = (root: string, path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const commit = (root: string, path: string, text: string) => {
+    write(root, path, text);
+    git(root, "add", "-A");
+    git(root, "commit", "--quiet", "-m", text);
+  };
+  // a checkout of the same shape, small, whose build writes the built page
+  git(dir, "init", "--quiet", "--bare", "-b", "main", origin);
+  git(dir, "clone", "--quiet", origin, theirs);
+  write(theirs, ".gitignore", "packages/web/dist\n");
+  write(theirs, "package.json", JSON.stringify({ name: "checkout", private: true, scripts: { build: "node -e \"require('fs').mkdirSync('packages/web/dist',{recursive:true});require('fs').writeFileSync('packages/web/dist/index.html','built')\"" } }));
+  write(theirs, "packages/core/src/server.ts", "// 1");
+  commit(theirs, "packages/web/src/main.ts", "// 1");
+  git(theirs, "push", "--quiet", "origin", "HEAD:main");
+  git(dir, "clone", "--quiet", origin, mine);
+  commit(theirs, "packages/web/src/main.ts", "// 2");
+  git(theirs, "push", "--quiet", "origin", "HEAD:main");
+  // With a commit of its own on the same file, the branch cannot simply move forward: nothing is taken or built, and git says why
+  commit(mine, "packages/web/src/main.ts", "// mine");
+  await assert.rejects(update(mine), /^Error: 새 커밋을 받지 못했습니다\n.*fast-forward/s);
+  assert.equal(readFileSync(join(mine, "packages/web/src/main.ts"), "utf8"), "// mine");
+  assert.equal(existsSync(join(mine, "packages/web/dist")), false);
+  // Without it, the commit is taken and the screen built. The server's code is newer than this server, which no
+  // launchd keeps: it is for the person to start again.
+  git(mine, "reset", "--quiet", "--hard", "HEAD~1");
+  const before = await updateState(mine);
+  assert.deepEqual([before.upstream, before.behind, before.screen, before.server, before.service, before.built], ["origin/main", 1, true, true, false, 0]);
+  const done = await update(mine);
+  assert.deepEqual([done.did, done.restart], [["origin/main의 새 커밋 1개를 받았습니다", "화면을 다시 빌드했습니다"], "by-hand"]);
+  assert.equal(readFileSync(join(mine, "packages/web/src/main.ts"), "utf8"), "// 2");
+  assert.equal(readFileSync(join(mine, "packages/web/dist/index.html"), "utf8"), "built");
+  const after = await updateState(mine);
+  assert.deepEqual([after.behind, after.screen, after.built > 0], [0, false, true]);
 });
 
 test("the pictures that went with a request are read from the client's record, where they are kept; a file is read only if this tool kept it", async () => {

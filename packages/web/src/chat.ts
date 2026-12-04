@@ -14,7 +14,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
-import { starts, talks } from "../../core/src/util.ts";
+import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { rowAt, topOf } from "./playhead.ts";
@@ -723,7 +723,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // what can be done with a message stands over it while the pointer is on it
   const acts = h("div", "acts");
   const session = state.sessions.get(item.sessionId);
-  if (who === "user" && session && starts(session.client) && top(session) && !state.bundle) {
+  if (who === "user" && session && forks(session.client) && top(session) && !state.bundle) {
     const again = h("button", "redo", "고쳐 보내기");
     again.title = "이 요청을 고쳐서 다시 보냅니다. 이 세션은 그대로 두고, 이 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
     again.onclick = () => void beginRedo(item);
@@ -929,7 +929,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     } else if (item.kind === "answer" && item.final) {
       flush();
       const made = bubble(item, "agent");
-      if (starts(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
+      if (forks(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
       body.append(made);
       if (asked) answered = { asked, at: made };
     } else pending.push(item);
@@ -937,7 +937,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   flush();
   unfold(null);
   // the answer to the last request can be asked for once more: the same request, said to a fork
-  if (answered && starts(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
+  if (answered && forks(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
     const again = h("button", "redo", "다시 받기");
     again.title = "같은 요청을 다시 보내 답을 새로 받습니다. 이 세션은 그대로 두고, 그 요청 앞까지의 대화를 물려받은 새 세션이 갈라져 나옵니다";
@@ -1191,15 +1191,18 @@ function drawModels(session: Session) {
   const names = new Map<string, string>();
   for (const one of offered.get(session.client) ?? []) names.set(one.id, one.name);
   for (const other of [...state.sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt)) if (other.client === session.client && other.model && !names.has(other.model)) names.set(other.model, other.model);
-  if (session.model) names.delete(session.model);
+  // With none chosen the session answers with the model its last turn ran on; a Gemini CLI session, with the model the
+  // CLI is set to, so the one its last turn ran on is a choice like any other.
+  const own = keepsModel(session.client) ? session.model ?? "기본 모델" : CLIENT[session.client] + " 설정대로";
+  if (session.model && keepsModel(session.client)) names.delete(session.model);
   if (wantModel && !names.has(wantModel)) wantModel = "";
-  const drawn = JSON.stringify([session.model, ...names]);
+  const drawn = JSON.stringify([own, ...names]);
   if (select.dataset.drawn !== drawn) {
     select.dataset.drawn = drawn;
     select.textContent = "";
-    const own = h("option", "", session.model ?? "기본 모델");
-    own.value = "";
-    select.append(own);
+    const first = h("option", "", own);
+    first.value = "";
+    select.append(first);
     for (const [id, name] of names) {
       const option = h("option", "", name === id ? id : name + " · " + id);
       option.value = id;
@@ -1469,11 +1472,13 @@ function endRedo() {
   tune();
 }
 
-/** Wait until a session that has just been begun can be read: its client writes its record a moment after it begins. */
-export async function seen(id: string): Promise<boolean> {
+/** Wait until a session that has just been begun can be read: its client writes its record a moment after it begins.
+ *  given: whether there is no more to wait for (its first turn came to nothing). */
+export async function seen(id: string, given: () => boolean = () => false): Promise<boolean> {
   for (let tries = 0; tries < 24; tries += 1) {
     await act.refresh();
     if (state.sessions.has(id)) return true;
+    if (given()) return false;
     await new Promise((resolve) => window.setTimeout(resolve, 800));
   }
   return false;
@@ -1557,7 +1562,7 @@ function drawWaitbar(session: Session) {
   bar.textContent = "";
   const hook = state.snap!.hooks[session.client];
   bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? HOOK_KIND[session.client] + "을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
-  bar.title = trouble || (talks(session.client) ? "Codex 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다" : saidIn(session) + "에서 이 세션에 말을 치면 함께 갑니다");
+  bar.title = trouble || (talks(session.client) ? "그 클라이언트의 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다" : saidIn(session) + "에서 이 세션에 말을 치면 함께 갑니다");
   bar.onclick = () => { state.tab = "context"; void drawChat(session.id); };
 }
 
@@ -1769,7 +1774,9 @@ async function submit(id: string) {
     const { turn } = await post<{ turn: string }>("/api/send", { project: state.snap!.project.id, session: id, text, pieces, ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
     sent = { session: id, text, pieces: along.map((piece) => piece.id), files: going, taken: false };
     picked = []; // they went: the pictures stay in sight in the message, so their addresses are kept
-    wantModel = ""; // the session answers with that model from now on: it is its own
+    // the session answers with that model from now on: it is its own. (A Gemini CLI session goes back to what the CLI
+    // is set to, so the choice stays as it was made, for the next message too.)
+    if (keepsModel(state.sessions.get(id)?.client ?? "codex")) wantModel = "";
     drawPicked();
     for (const piece of along) state.on.add(owner(piece.sessionId)?.id ?? piece.sessionId); // so that the line of what was sent is on the map
     state.attached.clear();
@@ -1841,9 +1848,9 @@ function composer(form: HTMLFormElement, id: string) {
 }
 
 /** Where a session that is not carried on here is spoken to. */
-const saidIn = (session: Session) => (session.client === "gemini" ? "Gemini CLI 터미널" : CLIENT[session.client]);
+const saidIn = (session: Session) => CLIENT[session.client];
 
-/** The box of a session spoken to only where it was opened (Gemini CLI, the Gemini app): nothing is sent from here, but
+/** The box of a session spoken to only where it was opened (the Gemini app): nothing is sent from here, but
  *  the attached pieces can be set to wait there for its next prompt. */
 function waitsBox(form: HTMLFormElement, session: Session) {
   const waitbar = h("button", "waitbar");
@@ -2364,10 +2371,12 @@ function tuneNew() {
   const chosen = fresh.model && fresh.model !== own ? fresh.model : null;
   const note = pane().querySelector<HTMLElement>(".fresh-note");
   if (note) {
+    // (Gemini CLI and the agy CLI are begun their own way: left to themselves they ask before they change or run anything)
+    const rights = runsLike(fresh.client) ? "권한(승인, 샌드박스)" : "권한(고치거나 실행하기 전에 물음)";
     note.textContent = !state.clients[fresh.client] ? "이 컴퓨터에서 " + CLIENT[fresh.client] + "를 찾지 못해 시작할 수 없습니다."
       : plan?.like ? (chosen ? "모델은 " + chosen + ", 권한(승인, 샌드박스)은 ‘" + flat(plan.like.title, 28) + "’ 세션을 따릅니다." : "모델과 권한(승인, 샌드박스)은 ‘" + flat(plan.like.title, 28) + "’ 세션을 따릅니다.")
-      : chosen ? chosen + " 모델로, 권한(승인, 샌드박스)은 " + CLIENT[fresh.client] + "의 기본 설정으로 시작합니다."
-      : CLIENT[fresh.client] + "의 기본 모델과 권한으로 시작합니다.";
+      : chosen ? chosen + " 모델로, " + rights + "은 " + CLIENT[fresh.client] + "의 기본 설정으로 시작합니다."
+      : CLIENT[fresh.client] + "의 기본 모델과 " + rights + "으로 시작합니다.";
   }
   pane().querySelectorAll<HTMLElement>(".client").forEach((one) => one.classList.toggle("on", one.dataset.client === fresh.client));
   // what the new session will be given besides the request: the pieces attached, each in the colour of where it came from
@@ -2447,13 +2456,35 @@ async function startNew() {
     // begun in a folder of a project that is not on the map (another one, or one of its own just made): that project
     // comes on the map beside what is there, so that the session can be seen on it
     if (made.project && !projectsOn().some((one) => one.id === made.project!.id)) await act.addProject(made.project.id);
-    const found = await seen(made.session);
+    // A session can be given its id and its first turn still come to nothing (the client is not let reach its
+    // model): its record then holds no request, and there is nothing to wait for but the reason.
+    let failed: string | null = null;
+    const turn = new EventSource("/api/turn/stream?turn=" + encodeURIComponent(made.turn));
+    turn.onmessage = (message) => {
+      const event = JSON.parse(message.data) as TurnEvent;
+      if (event.t !== "done") return;
+      turn.close();
+      if (!event.ok) failed = event.error ?? "첫 턴이 끝까지 가지 못했습니다";
+    };
+    turn.onerror = () => turn.close();
+    const found = await seen(made.session, () => failed !== null);
+    turn.close();
     starting = false;
     if (found) state.on.add(made.session);
     if (state.fresh !== fresh) return act.render(); // the pane has gone elsewhere meanwhile: the session is on the map all the same
     if (found) return act.openChat(made.session);
     wait.remove();
-    sending.append(h("div", "turn-error", "세션은 시작했지만 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
+    if (failed === null) sending.append(h("div", "turn-error", "세션은 시작했지만 기록이 아직 보이지 않습니다. 잠시 뒤 ‘기록 다시 읽기’를 눌러 주세요."));
+    else {
+      // what was typed and what went with it are put back, to be sent again once the trouble is seen to
+      sending.remove();
+      body.append(h("div", "turn-error", "시작하지 못했습니다: " + failed));
+      box.value = text;
+      for (const piece of along) state.attached.add(piece.id);
+      picked = going;
+      drawBasket();
+      drawPicked();
+    }
     tune();
   } catch (error) {
     starting = false;
@@ -2565,15 +2596,17 @@ export function drawNew() {
   const body = h("div", "talk fresh");
   const setup = claudeSetup();
   const pick = h("div", "client-pick");
-  for (const client of ["codex", "claude"] as const) {
+  for (const client of STARTING) {
     const one = h("button", "client");
     one.type = "button";
     one.dataset.client = client;
     one.append(h("span", "sw " + client), CLIENT[client]);
     if (client === "claude" || !state.clients[client]) {
       // The Claude tab can show setup instructions while its executable is missing.
-      one.disabled = client === "codex";
+      one.disabled = client !== "claude";
       if (client === "codex") one.title = "이 컴퓨터에서 Codex를 찾지 못했습니다. 설치돼 있으면 서버를 띄울 때 CONTEXT_FLOW_CODEX로 실행 파일을 알려 줍니다";
+      if (client === "agy") one.title = "이 컴퓨터에서 agy CLI를 찾지 못했습니다. Gemini 앱에 들어 있습니다. 다른 곳에 있으면 서버를 띄울 때 CONTEXT_FLOW_AGY로 실행 파일을 알려 줍니다";
+      if (client === "gemini") one.title = "이 컴퓨터에서 Gemini CLI를 찾지 못했습니다. 설치돼 있으면 서버를 띄울 때 CONTEXT_FLOW_GEMINI로 실행 파일을 알려 줍니다";
       const off = h("span", "client-off", "찾지 못함");
       off.hidden = state.clients[client];
       one.append(off);
@@ -2751,8 +2784,8 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   close.innerHTML = ICON.close;
   close.title = "닫기";
   close.onclick = closeChat;
-  head.append(title, ...(starts(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
-  if (starts(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
+  head.append(title, ...(forks(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
+  if (forks(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
   head.append(close);
   part("ties")!.replaceWith(ties(session));
   drawTabs(session);
