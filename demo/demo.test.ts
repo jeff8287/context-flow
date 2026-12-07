@@ -784,6 +784,56 @@ test("a Codex or a Claude Code session is summed up apart, on a copy that is not
   }
 });
 
+test("a plugin writes through the API with this user's key in place of the screen's origin; the pieces it takes go in a prompt it sends itself, the session's hook adds them to that prompt no second time, and they are a line", { skip }, async () => {
+  useDemoHomes();
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const post = async (path: string, payload: unknown, headers: Record<string, string>) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  const project = PROJECTS.api.id;
+  try {
+    const key = readFileSync(join(process.env.CONTEXT_FLOW_HOME!, "api-token"), "utf8").trim();
+    assert.match(key, /^[0-9a-f]{64}$/);
+    const before = await read();
+    const answer = [...before.bodies.values()].find((item) => item.sessionId === SESSIONS.tests.id && item.kind === "answer")!;
+    const piece = { sessionId: answer.sessionId, itemId: answer.id, start: 0, end: Math.min(40, answer.text.length) };
+    // neither another page's origin nor a wrong key is taken
+    assert.equal((await post("/api/queue", { project, session: SESSIONS.ci.id, pieces: [piece] }, { origin: "https://example.com" })).status, 403);
+    assert.equal((await post("/api/queue", { project, session: SESSIONS.ci.id, pieces: [piece] }, { "x-context-flow-token": "0".repeat(64) })).status, 403);
+    const keyed = { "x-context-flow-token": key };
+    const queued = await post("/api/queue", { project, session: SESSIONS.ci.id, pieces: [piece] }, keyed);
+    assert.equal(queued.status, 200, JSON.stringify(queued.body));
+    // taken for a prompt that did not go, the piece waits again
+    const first = await post("/api/take", { project, session: SESSIONS.ci.id, via: "herdr" }, keyed);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal((await read()).snapshot.waiting.length, 0);
+    assert.equal((await post("/api/take/end", { take: first.body.take, sent: false }, keyed)).status, 200);
+    assert.deepEqual((await read()).snapshot.waiting.map((one) => one.id), queued.body.queued);
+    // taken again with another piece picked, and the waiting one picked once more, and sent in the plugin's own
+    // prompt: the waiting piece goes once, and the hook finds nothing to add
+    const second = { ...piece, start: 0, end: Math.min(20, answer.text.length) };
+    const taken = await post("/api/take", { project, session: SESSIONS.ci.id, via: "herdr", pieces: [piece, second] }, keyed);
+    assert.equal(taken.body.pieces.length, 2);
+    assert.match(taken.body.context, new RegExp('<context-piece id="' + queued.body.queued[0] + '"'));
+    assert.match(say("ci", "이어서 해줘\n\n" + taken.body.context), /걸려 있던 조각은 없었습니다/);
+    assert.equal((await post("/api/take/end", { take: taken.body.take, sent: true }, keyed)).status, 200);
+    assert.equal((await post("/api/take/end", { take: taken.body.take, sent: true }, keyed)).status, 404);
+    const { snapshot } = await read();
+    for (const id of taken.body.pieces) {
+      const link = snapshot.links.find((one) => one.id === "transfer:" + id);
+      assert.deepEqual([link?.from.sessionId, link?.to.sessionId], [SESSIONS.tests.id, SESSIONS.ci.id]);
+      assert.equal(readTransfers().find((one) => one.id === id)?.via, "herdr");
+    }
+    assert.equal(snapshot.waiting.length, 0);
+    // with nothing waiting and nothing picked there is nothing to take
+    assert.deepEqual((await post("/api/take", { project, session: SESSIONS.ci.id, via: "orca" }, keyed)).body, { take: null, context: "", pieces: [] });
+  } finally {
+    await served.close();
+  }
+});
+
 test("a picture an answer names in its project's folder is served from there, and nothing else is", { skip }, async () => {
   useDemoHomes();
   const root = PROJECTS.api.root;

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header>
+      <div class="where">
+        <b id="project">Context Flow</b>
+        <span id="folder"></span>
+      </div>
+      <button id="full" type="button" title="Context Flow 화면에서 이 프로젝트의 전체 지도를 엽니다" disabled>전체 지도</button>
+      <button id="reload" type="button" title="기록을 다시 읽습니다">다시 읽기</button>
+    </header>
+    <p id="note" class="note" hidden></p>
+    <section id="map" aria-label="세션 지도"></section>
+    <p class="legend"><span class="solid"></span>기록된 전달 <span class="dashed"></span>붙여넣기 <span class="dotted"></span>걸어 둔 조각</p>
+    <section id="detail" hidden>
+      <div class="who">
+        <b id="title"></b>
+        <span id="state"></span>
+      </div>
+      <p id="focused" class="quiet"></p>
+      <nav>
+        <button id="tab-talk" type="button" class="tab on">대화</button>
+        <button id="tab-pieces" type="button" class="tab">조각</button>
+      </nav>
+      <div id="talk">
+        <div class="row sticky">
+          <button id="keep" type="button" disabled>고른 글 담기</button>
+          <span class="quiet">대화에서 글을 끌어 고릅니다</span>
+        </div>
+        <ol id="items"></ol>
+      </div>
+      <div id="pieces" hidden>
+        <h3>담아 둔 조각</h3>
+        <ul id="basket"></ul>
+        <div class="row">
+          <button id="queue" type="button" disabled>이 세션의 다음 말에 싣기</button>
+        </div>
+        <p id="hook" class="quiet"></p>
+        <h3>이 세션에 걸어 둔 조각</h3>
+        <ul id="waiting"></ul>
+      </div>
+    </section>
+    <details id="bizrouter">
+      <summary>BizRouter <span id="balance"></span></summary>
+      <p id="balance-why" class="quiet"></p>
+      <form id="key-form">
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-br-usage-v1-…" aria-label="BizRouter 사용량 조회 키" />
+        <button type="submit">저장</button>
+        <button id="forget" type="button">지우기</button>
+      </form>
+      <p id="key-state" class="quiet"></p>
+    </details>
+    <script src="panel.js"></script>
+  </body>
+</html>

@@ -2,7 +2,7 @@
 // on a session's talk, or begin a session, through the session's own client (talk.ts). What it writes itself is the pieces: the ones it
 // sent from one session to another, and the ones set to wait for a session's next prompt; and the summaries a session's
 // agent wrote to be handed on as pieces (store.ts).
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -25,7 +25,7 @@ import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { START_AGAIN } from "./service.ts";
@@ -118,14 +118,28 @@ interface Screen { key: string; interest: Interest; tell(event: unknown): void; 
 /** The server that was started: which port it took (the one asked for, or any when 0 was asked for), and how to end it. */
 export interface Served { ready: Promise<number>; close(): Promise<void> }
 
+/** Whether a request shows the key of this computer's user (store.ts apiToken), as a plugin does. */
+function keyed(request: IncomingMessage): boolean {
+  const shown = request.headers["x-context-flow-token"];
+  if (typeof shown !== "string") return false;
+  const key = Buffer.from(apiToken());
+  const given = Buffer.from(shown);
+  return given.length === key.length && timingSafeEqual(given, key);
+}
+
+/** Pieces a plugin took to put in a prompt it is about to send (/api/take), held until it says whether that went. */
+interface Taken { waited: ReturnType<typeof takePending>; transfers: Transfer[]; timer: ReturnType<typeof setTimeout> }
+
 /** checkout: the folder of the code this server runs, when the screen may bring the server and itself up to that code
  *  (update.ts). The server `cli.ts serve` starts is given it; the demo's and the tests' are not. */
 export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
+  const takes = new Map<string, Taken>();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let updating = false;
   let bound = port;
+  apiToken(); // made now, so that a plugin finds it as soon as the server is up
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
   const screens = new Set<Screen>();
@@ -212,11 +226,13 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     };
     try {
       // Only this machine's own page may talk to the API: a page from elsewhere could otherwise start a turn in a session.
+      // A program on this computer (the Orca and Herdr plugins) shows instead the key only this user can read. A page
+      // from elsewhere can neither read the key nor send that header: the browser first asks the server, which says no.
       const host = request.headers.host ?? "";
       const mine = host === "127.0.0.1:" + bound || host === "localhost:" + bound;
       if (url.pathname.startsWith("/api/") && !mine) return send(403, { error: "이 컴퓨터의 화면에서만 씁니다" });
       if (request.method === "POST") {
-        if (request.headers.origin !== "http://" + host || !String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(403, { error: "이 화면에서 보낸 요청만 받습니다" });
+        if ((request.headers.origin !== "http://" + host && !keyed(request)) || !String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(403, { error: "이 화면에서 보낸 요청만 받습니다" });
         const asked = await body(request);
         if (url.pathname === "/api/claude/plugin") {
           try {
@@ -494,6 +510,55 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           return send(200, { queued: rows.map((row) => row.id), hook: made!.snapshot.hooks[session.client] });
         }
         if (url.pathname === "/api/queue/cancel") return send(200, { ok: dropPending(String(asked.session ?? ""), String(asked.id ?? "")) });
+        if (url.pathname === "/api/take") {
+          // The plugin of the app a session runs in (Orca, Herdr) is about to send the session a prompt itself: the
+          // pieces set to wait for the session, and those picked with it, go in the prompt's own text. They are taken
+          // here as /api/send takes them, so that the client's hook, called for the same prompt, finds nothing to add
+          // a second time. They are held until the plugin says whether the prompt went (/api/take/end), and wait
+          // again after a minute without a word.
+          const via = asked.via === "orca" || asked.via === "herdr" ? (asked.via as "orca" | "herdr") : null;
+          if (!via) return send(400, { error: "어느 플러그인이 보내는지(via) 적어 주세요" });
+          const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
+          const made = await read(String(asked.project ?? ""));
+          const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
+          if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
+          const now = Date.now();
+          const waited = takePending(session.id);
+          // A piece picked again while it waits for this session goes once, as the one that waits.
+          const fresh = picked.filter((one) => !waited.rows.some((row) => row.from.itemId === one.itemId && row.from.start === one.start && row.from.end === one.end));
+          const pieces = await cut(read, made, fresh, { sessionId: session.id, where: placeOf(made, session) }, now);
+          if (!pieces) {
+            waited.back();
+            return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
+          }
+          const blocks = [...waited.rows.map((row) => row.block), ...pieces.map((piece) => pieceBlock(piece.block))];
+          if (!blocks.length) {
+            waited.done();
+            return send(200, { take: null, context: "", pieces: [] });
+          }
+          const transfers: Transfer[] = [...waited.rows.map(({ block: _, ...row }) => ({ ...row, via })), ...pieces.map((piece) => ({ ...piece.transfer, via }))];
+          const id = "tk" + randomUUID().replace(/-/g, "").slice(0, 12);
+          const timer = setTimeout(() => {
+            takes.delete(id);
+            waited.back();
+          }, 60_000);
+          timer.unref();
+          takes.set(id, { waited, transfers, timer });
+          // context: what goes after the words of the prompt, marks and all (links.ts withBlocks)
+          return send(200, { take: id, context: withBlocks("", blocks), pieces: transfers.map((one) => one.id) });
+        }
+        if (url.pathname === "/api/take/end") {
+          // sent: the prompt went, with the pieces in it. Otherwise they wait for the session's next prompt again.
+          const held = takes.get(String(asked.take ?? ""));
+          if (!held) return send(404, { error: "그런 조각 묶음이 없습니다. 1분이 지나 다시 기다리게 됐을 수 있습니다" });
+          takes.delete(String(asked.take));
+          clearTimeout(held.timer);
+          if (asked.sent === true) {
+            held.waited.done();
+            appendTransfers(held.transfers);
+          } else held.waited.back();
+          return send(200, { ok: true });
+        }
         if (url.pathname === "/api/summary") {
           // Have a session's agent write a summary of its talk so far, to be kept in the basket and handed on like a
           // piece. Only a Codex or Claude Code session is asked, apart from itself (talk.ts summarize). The summary is
@@ -785,9 +850,17 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   tidy();
   const tidying = setInterval(tidy, 600_000);
   tidying.unref();
-  // a turn's client must not outlive this server
+  // a turn's client must not outlive this server, and pieces a plugin took and never said went wait again
+  const letGo = () => {
+    for (const held of takes.values()) {
+      clearTimeout(held.timer);
+      held.waited.back();
+    }
+    takes.clear();
+  };
   const end = (code: number) => {
     for (const turn of turns.values()) if (!turn.done) turn.stop();
+    letGo();
     setTimeout(() => process.exit(code), 300);
   };
   const quit = () => end(0);
@@ -802,6 +875,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       clearInterval(looking);
       watcher.close();
       for (const turn of turns.values()) if (!turn.done) turn.stop();
+      letGo();
       server.close(() => resolve());
       server.closeAllConnections();
     }),
