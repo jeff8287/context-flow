@@ -83,3 +83,53 @@ test("the panel goes to the Orca terminal that runs a session", async () => {
   assert.equal(paramsOf(host, "terminal.focus")[0].terminalId, "t1");
   assert.equal((await worker.request("focus", { session: "nobody" })).focused, false);
 });
+
+test("the panel gets what the time flow and the way of a piece are worked out from, a talk around an item or a moment, and the way of a piece from the server", async () => {
+  const end = (sessionId, at, itemId, more = {}) => ({ sessionId, at, itemId, ...more });
+  const snapshot = {
+    sessions: [
+      { id: "s1", title: "원인 찾기", client: "codex", activity: "idle", origin: "user", parentId: null, startedAt: 1, updatedAt: 9, counts: { prompts: 1, answers: 1, changes: 0 } },
+      { id: "s2", title: "고치기", client: "claude", activity: "running", origin: "user", parentId: null, startedAt: 5, updatedAt: 8, counts: { prompts: 1, answers: 0, changes: 1 } },
+      { id: "a1", title: "서브에이전트", client: "claude", activity: "idle", origin: "subagent", parentId: "s2", startedAt: 6, updatedAt: 7, counts: { prompts: 0, answers: 1, changes: 0 } },
+    ],
+    items: [
+      { id: "s1:1", sessionId: "s1", turnId: null, kind: "prompt", at: 2, size: 10, label: "원인을 찾아줘" },
+      { id: "s1:2", sessionId: "s1", turnId: null, kind: "answer", at: 3, size: 40, label: "합계가 두 번 더해집니다", final: true },
+      { id: "s2:1", sessionId: "s2", turnId: null, kind: "change", at: 7, size: 5, label: "tally.py", path: "/repo/api/tally.py" },
+    ],
+    links: [{ id: "transfer:cf1", grade: "recorded", kind: "transfer", from: end("s1", 3, "s1:2", { start: 0, end: 5 }), to: end("s2", 6, "s2:0"), chars: 5, excerpt: "합계가 두" }],
+    waiting: [],
+    hooks: { codex: "ready", claude: "ready" },
+  };
+  const talk = Array.from({ length: 200 }, (_, n) => ({ id: "s1:" + n, sessionId: "s1", kind: n % 2 ? "answer" : "prompt", at: 1000 + n * 10, text: "말 " + n }));
+  const net = stand((url) => {
+    if (url.includes("/api/folders")) return [200, { of: { id: "p1", name: "api" } }];
+    if (url.includes("/api/snapshot")) return [200, snapshot];
+    if (url.includes("/api/talk")) return [200, { items: talk }];
+    if (url.includes("/api/trace")) return [200, { steps: [{ dir: "onward", depth: 1, link: snapshot.links[0] }], left: {} }];
+    return [404, { error: "없습니다" }];
+  });
+  try {
+    const worker = await mountWorker(main, { host: mockHost({ capabilities, settings, results: focused }) });
+    const map = await worker.request("map.read");
+    // every session, a subagent too (its line is drawn on the session it hangs off), the heads of what was said, and both ends of each line
+    assert.deepEqual(map.everyone.map((one) => [one.id, one.origin, one.parentId]), [["s1", "user", null], ["s2", "user", null], ["a1", "subagent", "s2"]]);
+    assert.deepEqual(map.items.map((one) => [one.id, one.kind, one.at, one.final ?? false, one.path ?? ""]), [["s1:1", "prompt", 2, false, ""], ["s1:2", "answer", 3, true, ""], ["s2:1", "change", 7, false, "/repo/api/tally.py"]]);
+    assert.deepEqual(map.ways[0].from, { sessionId: "s1", at: 3, itemId: "s1:2", start: 0, end: 5 });
+    assert.deepEqual(map.sessions.map((one) => one.id), ["s1", "s2"]); // the map keeps only the sessions of their own
+    // a talk is read at its end, around an item, or around what was said by a moment
+    const last = await worker.request("talk.read", { session: "s1" });
+    assert.deepEqual([last.items[0].id, last.items.length, last.before, last.after], ["s1:120", 80, 120, 0]);
+    const around = await worker.request("talk.read", { session: "s1", item: "s1:50" });
+    assert.deepEqual([around.items[0].id, around.before, around.after], ["s1:20", 20, 100]);
+    const by = await worker.request("talk.read", { session: "s1", at: 1505 });
+    assert.equal(by.items[30].id, "s1:50");
+    // the way of a piece is the server's
+    const way = await worker.request("trace.read", { project: "p1", item: "s1:2", start: 0, end: 5 });
+    assert.equal(way.steps[0].link.id, "transfer:cf1");
+    const asked = new URL(net.asked.find((one) => one.url.includes("/api/trace")).url);
+    assert.deepEqual(Object.fromEntries(asked.searchParams), { project: "p1", item: "s1:2", start: "0", end: "5" });
+  } finally {
+    net.done();
+  }
+});

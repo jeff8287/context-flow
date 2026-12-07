@@ -104,12 +104,31 @@ export default async function activate(orca) {
         .map((one) => ({ id: one.id, grade: one.grade, kind: one.kind, from: one.from.sessionId, to: one.to.sessionId, excerpt: (one.excerpt ?? "").slice(0, 160) })),
       waiting: snap.waiting.filter((one) => shown.has(one.to.sessionId)).map((one) => ({ id: one.id, from: one.from.sessionId, to: one.to.sessionId, excerpt: one.excerpt.slice(0, 160), missed: one.missed })),
       hooks: snap.hooks,
+      // What the time flow and the way of a piece are worked out from, as the screen works them out: every session (a
+      // subagent's or a side talk's line is drawn on the session it hangs off), the heads of what was said, and every
+      // line with both its ends.
+      everyone: snap.sessions.map((one) => ({ id: one.id, title: one.title, client: one.client, activity: one.activity, startedAt: one.startedAt, updatedAt: one.updatedAt, origin: one.origin, parentId: one.parentId, counts: one.counts, ...(one.importedAt ? { importedAt: one.importedAt } : {}) })),
+      items: snap.items.map((one) => ({ id: one.id, sessionId: one.sessionId, turnId: one.turnId, kind: one.kind, at: one.at, label: one.label, size: one.size, ...(one.final ? { final: true } : {}), ...(one.path ? { path: one.path } : {}) })),
+      ways: snap.links.map((one) => ({ id: one.id, grade: one.grade, kind: one.kind, from: one.from, to: one.to, ...(one.chars !== undefined ? { chars: one.chars } : {}), ...(one.excerpt ? { excerpt: one.excerpt.slice(0, 400) } : {}), ...(one.parts ? { parts: one.parts } : {}), ...(one.summary ? { summary: true } : {}) })),
     };
   });
 
-  orca.panels.handle("talk.read", async ({ session }) => {
+  // A session's talk: its end, or the stretch around an item (a stop of a way) or around what was said by a moment (the
+  // time flow's white line). The panel finds the item to open at among what it gets (playhead.js rowAt).
+  orca.panels.handle("talk.read", async ({ session, item, at }) => {
     const talk = await ask("/api/talk?session=" + encodeURIComponent(String(session)), await options());
-    return talk.items.slice(-80).map((one) => ({ id: one.id, sessionId: one.sessionId, kind: one.kind, at: one.at, text: one.text, more: one.more ?? 0 }));
+    const all = talk.items;
+    let near = item ? all.findIndex((one) => one.id === item) : -1;
+    if (near === -1 && typeof at === "number") near = Math.max(0, all.findLastIndex((one) => one.at <= at));
+    const from = near === -1 ? Math.max(0, all.length - 80) : Math.max(0, near - 30);
+    return { items: all.slice(from, from + 80).map((one) => ({ id: one.id, sessionId: one.sessionId, kind: one.kind, at: one.at, text: one.text, more: one.more ?? 0 })), before: from, after: Math.max(0, all.length - from - 80) };
+  });
+
+  // Where a piece came from and where it went (the server's /api/trace): its way, and what of it lies in what a
+  // session said and then left behind.
+  orca.panels.handle("trace.read", async ({ project, item, start, end }) => {
+    const query = new URLSearchParams({ project: String(project), item: String(item), start: String(start ?? 0), end: String(end ?? 1e9) });
+    return ask("/api/trace?" + query, await options());
   });
 
   // The basket is the one the Context Flow screen keeps: what is picked here is there too, and the other way.
