@@ -14,6 +14,7 @@ const request = (name, input) => orca.plugin.request(name, input ?? {}, { timeou
 const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" };
 const KIND = { prompt: "지시", answer: "답변", change: "변경" };
 const HOOKLESS = { absent: "이 클라이언트에 Context Flow 플러그인(훅)이 없어 걸어 둔 조각이 실리지 않습니다", untrusted: "Codex에서 Context Flow 훅을 승인해야 실립니다" };
+const CHAT = "Orca 채팅 화면에서 보낸 말은 어떤 hook도 거치지 않아 걸어 둔 조각이 실리지 않습니다. '터미널에서 계속'은 갈라진 새 세션을 만들므로, 터미널에 새로 생긴 세션을 골라 조각을 다시 걸어 주세요";
 /** A session's state in a word, and the colour of its dot. */
 const stateOf = (session) => {
   if (session.activity === "running") return session.needs ? [session.needs === "approval" ? "허용 기다림" : "입력 기다림", "blocked"] : ["작업 중", "running"];
@@ -98,7 +99,7 @@ function drawMap() {
     const [said, colour] = stateOf(session);
     const tile = h("button", "tile" + (session.id === chosen ? " on" : ""));
     tile.type = "button";
-    tile.append(h("span", "dot " + colour), h("span", "name", session.title || "(제목 없음)"), h("span", "sub", CLIENT[session.client] + " · " + said + (session.terminal ? " · 탭" : "")));
+    tile.append(h("span", "dot " + colour), h("span", "name", session.title || "(제목 없음)"), h("span", "sub", CLIENT[session.client] + " · " + said + (session.terminal ? " · 탭" : session.chat ? " · 채팅" : "")));
     tile.title = session.title + "\n" + CLIENT[session.client] + " · " + said + "\n마지막 기록 " + clock(session.updatedAt);
     tile.onclick = () => {
       chosen = session.id;
@@ -113,7 +114,7 @@ function drawMap() {
 /** Pressing a session on the map shows its agent's tab too, when an Orca terminal runs it. */
 async function goTo(session) {
   if (!session.terminal) {
-    $("focused").textContent = "이 세션을 돌리는 Orca 터미널이 이 작업 공간에 없습니다";
+    $("focused").textContent = session.chat ? "Orca의 채팅 탭은 플러그인이 옮길 수 없습니다. 탭을 직접 눌러 주세요" : "이 세션을 돌리는 Orca 터미널이 이 작업 공간에 없습니다";
     return;
   }
   try {
@@ -231,7 +232,7 @@ async function drawPieces(session) {
   }
   if (!basket.length) list.append(h("li", "quiet", "대화 탭에서 글을 골라 담으면 여기에 모입니다"));
   check();
-  $("hook").textContent = HOOKLESS[map.hooks?.[session.client]] ?? "이 세션에 다음 말을 치면(어디서 치든) 함께 갑니다";
+  $("hook").textContent = session.chat ? CHAT : HOOKLESS[map.hooks?.[session.client]] ?? "이 세션에 다음 말을 치면(어디서 치든) 함께 갑니다";
   const waiting = $("waiting");
   waiting.textContent = "";
   for (const piece of map.waiting.filter((one) => one.to === session.id)) {
@@ -256,7 +257,8 @@ $("queue").onclick = async () => {
   $("queue").disabled = true;
   try {
     const done = await request("queue", { project: map.project.id, session: chosen, ids });
-    $("hook").textContent = "조각 " + done.queued.length + "개를 걸었습니다. " + (HOOKLESS[done.hook] ?? "이 세션에 다음 말을 치면 함께 갑니다");
+    const chat = map.sessions.find((one) => one.id === chosen)?.chat;
+    $("hook").textContent = "조각 " + done.queued.length + "개를 걸었습니다. " + (chat ? CHAT : HOOKLESS[done.hook] ?? "이 세션에 다음 말을 치면 함께 갑니다");
     await load();
   } catch (error) {
     $("hook").textContent = "걸지 못했습니다: " + error.message;

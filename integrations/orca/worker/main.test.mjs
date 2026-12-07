@@ -32,6 +32,9 @@ const focused = {
   "terminal.focus": { focused: true },
 };
 
+/** What the worker asked Orca with method, in order. */
+const paramsOf = (host, method) => host.calls.filter((one) => one.method === method).map((one) => one.params);
+
 test("the status bar shows BizRouter's balance; a failed reading keeps the last one and says why; the key never reaches Orca's calls", async () => {
   let billing = [200, { credit_balance_krw: "12345" }];
   const net = stand(() => billing);
@@ -42,7 +45,7 @@ test("the status bar shows BizRouter's balance; a failed reading keeps the last 
     assert.equal(net.asked.at(-1).init.headers.authorization, "Bearer " + KEY);
     billing = [500, {}];
     assert.match(await worker.command("bizrouter-refresh"), /₩12,345 · \d\d:\d\d · 조회 실패 \(BizRouter가 500로 답했습니다\)$/);
-    const shown = host.callsOf("statusBar.update").at(-1).params;
+    const shown = paramsOf(host, "statusBar.update").at(-1);
     assert.equal(shown.tone, "warning");
     assert.match(shown.tooltip, /조회하지 못했습니다: BizRouter가 500로 답했습니다/);
     assert.ok(!JSON.stringify(host.calls.map((one) => one.params)).includes(KEY));
@@ -77,6 +80,6 @@ test("the panel goes to the Orca terminal that runs a session", async () => {
   const host = mockHost({ capabilities, settings, results: focused });
   const worker = await mountWorker(main, { host });
   assert.deepEqual(await worker.request("focus", { session: "s1" }), { focused: true });
-  assert.equal(host.callsOf("terminal.focus")[0].params.terminalId, "t1");
+  assert.equal(paramsOf(host, "terminal.focus")[0].terminalId, "t1");
   assert.equal((await worker.request("focus", { session: "nobody" })).focused, false);
 });

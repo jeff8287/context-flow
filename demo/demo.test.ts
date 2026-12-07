@@ -811,9 +811,10 @@ test("a plugin writes through the API with this user's key in place of the scree
     assert.equal((await read()).snapshot.waiting.length, 0);
     assert.equal((await post("/api/take/end", { take: first.body.take, sent: false }, keyed)).status, 200);
     assert.deepEqual((await read()).snapshot.waiting.map((one) => one.id), queued.body.queued);
-    // taken again with another piece picked, and sent in the plugin's own prompt: the hook finds nothing to add
+    // taken again with another piece picked, and the waiting one picked once more, and sent in the plugin's own
+    // prompt: the waiting piece goes once, and the hook finds nothing to add
     const second = { ...piece, start: 0, end: Math.min(20, answer.text.length) };
-    const taken = await post("/api/take", { project, session: SESSIONS.ci.id, via: "herdr", pieces: [second] }, keyed);
+    const taken = await post("/api/take", { project, session: SESSIONS.ci.id, via: "herdr", pieces: [piece, second] }, keyed);
     assert.equal(taken.body.pieces.length, 2);
     assert.match(taken.body.context, new RegExp('<context-piece id="' + queued.body.queued[0] + '"'));
     assert.match(say("ci", "이어서 해줘\n\n" + taken.body.context), /걸려 있던 조각은 없었습니다/);

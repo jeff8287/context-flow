@@ -86,6 +86,10 @@ export default async function activate(orca) {
     const snap = await ask("/api/snapshot?project=" + encodeURIComponent(project.id), reach);
     const { agents } = await call("agents.list");
     const terminalOf = new Map(agents.filter((one) => one.sessionId && one.terminalId).map((one) => [one.sessionId, one.terminalId]));
+    // An agent Orca runs as a chat has no terminal. What is said in a chat goes through neither Orca's prompt hook
+    // nor the hooks of the agent's own client, so pieces set to wait for its session do not go. Carrying the chat on
+    // in a terminal ("터미널에서 계속") starts a forked session, and pieces left for the chat stay behind with it.
+    const chats = new Set(agents.filter((one) => one.sessionId && !one.terminalId).map((one) => one.sessionId));
     const sessions = snap.sessions
       .filter((one) => one.activity !== "archived" && one.origin !== "subagent" && one.origin !== "side")
       .sort((one, other) => other.updatedAt - one.updatedAt)
@@ -95,7 +99,7 @@ export default async function activate(orca) {
       folder: place.path,
       project: { id: project.id, name: project.name },
       url: mapUrl(project.id, reach.base),
-      sessions: sessions.map((one) => ({ id: one.id, title: one.title, client: one.client, activity: one.activity, needs: one.needs ?? null, startedAt: one.startedAt, updatedAt: one.updatedAt, counts: one.counts, terminal: terminalOf.get(one.id) ?? null })),
+      sessions: sessions.map((one) => ({ id: one.id, title: one.title, client: one.client, activity: one.activity, needs: one.needs ?? null, startedAt: one.startedAt, updatedAt: one.updatedAt, counts: one.counts, terminal: terminalOf.get(one.id) ?? null, chat: chats.has(one.id) })),
       links: snap.links.filter((one) => shown.has(one.from.sessionId) && shown.has(one.to.sessionId) && one.from.sessionId !== one.to.sessionId)
         .map((one) => ({ id: one.id, grade: one.grade, kind: one.kind, from: one.from.sessionId, to: one.to.sessionId, excerpt: (one.excerpt ?? "").slice(0, 160) })),
       waiting: snap.waiting.filter((one) => shown.has(one.to.sessionId)).map((one) => ({ id: one.id, from: one.from.sessionId, to: one.to.sessionId, excerpt: one.excerpt.slice(0, 160), missed: one.missed })),
@@ -171,6 +175,7 @@ export default async function activate(orca) {
   const projects = new Map(); // folder -> project id
   orca.hooks.on("agent.prompt.before", async (event, next) => {
     const started = Date.now();
+    orca.log("agent.prompt.before: " + event.inputKind + " prompt to " + (event.agent ?? "an agent") + " in " + event.terminalId); // the words are not logged
     let run = runs.get(event.terminalId);
     if (!run) {
       const place = await focused();

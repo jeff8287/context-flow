@@ -22,20 +22,36 @@ function stateOf(session) {
 }
 const clock = (at) => new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
-/** How many columns a character takes in a terminal: two for Hangul, the CJK scripts and most emoji. */
+/** How many columns a character takes in a terminal: two for Hangul, the CJK scripts and most emoji. The marks this
+ *  pane prints whose width is ambiguous (· … ₩) are counted as two, as a terminal set for Korean draws them, so that a
+ *  line never runs past the pane's edge. */
+const AMBIGUOUS = new Set(["·", "…", "₩"]);
 const width = (char) => {
   const code = char.codePointAt(0);
-  return (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff)
+  return AMBIGUOUS.has(char) || (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff)
     || (code >= 0xfe30 && code <= 0xfe4f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) ? 2 : 1;
 };
+/** How many columns a text takes in a terminal. */
+const columns = (text) => [...String(text)].reduce((sum, char) => sum + width(char), 0);
 /** Text on one line of at most room columns, cut with … where it does not fit. */
 function fit(text, room) {
   const flat = String(text).replace(/\s+/g, " ");
   let used = 0;
   let out = "";
   for (const char of flat) {
-    if (used + width(char) > room - 1) return out + "…";
+    if (used + width(char) > room - width("…")) return out + "…";
     out += char;
+    used += width(char);
+  }
+  return out;
+}
+/** The end of a text that fits in room columns: a line being typed, with what was typed last in sight. */
+function tail(text, room) {
+  let used = 0;
+  let out = "";
+  for (const char of [...text].reverse()) {
+    if (used + width(char) > room) break;
+    out = char + out;
     used += width(char);
   }
   return out;
@@ -131,7 +147,9 @@ function draw() {
   const rows = out.rows || 30;
   const lines = [];
   const last = readLast();
-  lines.push(BOLD + fit("Context Flow · " + (map.project?.name ?? "지도"), cols - 32) + RESET + "  " + DIM + fit(balanceLine(last.balance, Boolean(last.failure)), 30) + RESET);
+  const money = balanceLine(last.balance, Boolean(last.failure));
+  const name = fit("Context Flow · " + (map.project?.name ?? "지도"), Math.max(16, cols - columns(money) - 2));
+  lines.push(BOLD + name + RESET + "  " + DIM + fit(money, cols - columns(name) - 2) + RESET);
   lines.push(DIM + fit(map.folder ?? "", cols) + RESET);
   if (map.note) lines.push(YELLOW + fit(map.note, cols) + RESET);
   let keys = "";
@@ -139,7 +157,7 @@ function draw() {
   else if (view === "talk") keys = drawTalk(lines, cols, rows);
   else if (view === "item") keys = drawItem(lines, cols, rows);
   else keys = drawBasket(lines, cols, rows);
-  const foot = [DIM + fit(keys, cols) + RESET, typing ? typing.label + typing.value + "▏" : fit(said, cols)];
+  const foot = [DIM + fit(keys, cols) + RESET, typing ? tail(typing.label + typing.value + "▏", cols) : fit(said, cols)];
   const body = lines.slice(0, Math.max(0, rows - foot.length));
   while (body.length < rows - foot.length) body.push("");
   out.write("\x1b[H" + [...body, ...foot].map((line) => line + "\x1b[K").join("\r\n"));
@@ -160,7 +178,8 @@ function drawMap(lines, cols, rows) {
     const agent = here.get(one.id);
     const right = CLIENT[one.client] + " · " + word + (agent ? " · " + agent.pane_id : "");
     const mark = start + at === chosen ? INVERSE : "";
-    lines.push(mark + colour + "●" + RESET + mark + " " + fit(one.title || "(제목 없음)", cols - right.length * 2 - 4) + "  " + DIM + right + RESET);
+    const title = fit(one.title || "(제목 없음)", Math.max(8, cols - columns(right) - 4));
+    lines.push(mark + colour + "●" + RESET + mark + " " + title + "  " + DIM + fit(right, cols - columns(title) - 4) + RESET);
   });
   if (!map.sessions.length && !map.note) lines.push(DIM + "세션이 없습니다" + RESET);
   for (const agent of strangers) lines.push(YELLOW + fit(agent.pane_id + " " + agent.agent + ": Herdr가 이 에이전트의 세션을 모릅니다. " + (integrationFor(agent) ?? "Herdr integration이 없는 에이전트입니다"), cols) + RESET);
@@ -365,7 +384,7 @@ async function press(key) {
 // ---- running
 
 function quit() {
-  out.write("\x1b[?25h\x1b[?1049l");
+  out.write("\x1b[?7h\x1b[?25h\x1b[?1049l");
   process.exit(0);
 }
 
@@ -390,7 +409,9 @@ async function listen() {
   }
 }
 
-out.write("\x1b[?1049h\x1b[?25l");
+// The pane's own screen, without a cursor, and without wrapping: a line longer than the pane is cut at its edge
+// instead of pushing the lines above it off the screen.
+out.write("\x1b[?1049h\x1b[?25l\x1b[?7l");
 process.on("SIGTERM", quit);
 process.on("SIGHUP", quit);
 out.on("resize", draw);

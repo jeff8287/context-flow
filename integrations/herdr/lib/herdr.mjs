@@ -2,8 +2,12 @@
 // pane to a Context Flow session: the native session id Herdr's official integrations report as agent_session.
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { flowHome, tell } from "./context-flow.mjs";
+
+/** This plugin's folder, where Herdr runs the plugin's own panes. */
+const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 
 /** A Herdr command's answer (.result). Throws an Error whose code is Herdr's (agent_blocked, not_found, …). */
 export function herdr(args) {
@@ -25,8 +29,16 @@ export function herdr(args) {
 
 /** The live agents of every workspace, each with its pane, its kind and, when an integration reported it, its session. */
 export const agents = () => herdr(["agent", "list"]).agents ?? [];
-/** The Context Flow session an agent runs: the id its client gives the session, which Context Flow reads too. */
-export const sessionOf = (agent) => agent?.agent_session?.value ?? null;
+/** The Context Flow session an agent runs: the id its client gives the session, which Context Flow reads too. An
+ *  integration reports either that id (kind "id") or the path of the session's record (kind "path"), whose file name
+ *  holds the id: <id>.jsonl for Claude Code, rollout-<time>-<id>.jsonl for Codex. */
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
+export function sessionOf(agent) {
+  const reported = agent?.agent_session;
+  if (!reported?.value) return null;
+  if (reported.kind !== "path") return reported.value;
+  return basename(reported.value).match(UUID)?.[0] ?? null;
+}
 /** The integration that makes Herdr report an agent's session, for an agent that runs none yet. */
 const INTEGRATION = { claude: "claude", codex: "codex", agy: "antigravity-cli" };
 export const integrationFor = (agent) => (INTEGRATION[agent?.agent] ? "herdr integration install " + INTEGRATION[agent.agent] : null);
@@ -50,33 +62,35 @@ export function reportWaiting(agent) {
   return count;
 }
 
-/** The folder of the workspace this plugin was called in: what Herdr says of the workspace, or else of the pane. */
-export function workspaceFolder() {
-  let context = {};
+/** What Herdr says of the place this plugin was called from (a pane entrypoint is given it as JSON). */
+function invocation() {
   try {
-    context = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || "{}");
-  } catch { /* none */ }
-  const workspace = context.workspace_id ?? context.workspace?.workspace_id ?? process.env.HERDR_WORKSPACE_ID;
-  const pane = context.pane_id ?? context.focused_pane_id ?? context.pane?.pane_id ?? process.env.HERDR_PANE_ID;
-  const tries = [() => context.workspace?.cwd, () => workspace && herdr(["workspace", "get", workspace]).workspace?.cwd, () => pane && herdr(["pane", "get", pane]).pane?.cwd];
-  for (const one of tries) {
-    try {
-      const folder = one();
-      if (folder) return folder;
-    } catch { /* the next */ }
+    return JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || "{}");
+  } catch {
+    return {};
   }
-  return null;
+}
+
+/** The folder of the workspace this plugin was called in. Herdr gives the focused pane's folder as the workspace's:
+ *  when that pane is one of this plugin's own (the map), the folder is that of another pane of the workspace, the
+ *  focused one first. */
+export function workspaceFolder() {
+  const context = invocation();
+  const said = context.workspace_cwd || context.focused_pane_cwd;
+  if (said && said !== ROOT) return said;
+  const workspace = context.workspace_id ?? process.env.HERDR_WORKSPACE_ID;
+  const folderOf = (pane) => pane.foreground_cwd ?? pane.cwd;
+  try {
+    const here = (herdr(["pane", "list"]).panes ?? []).filter((one) => (!workspace || one.workspace_id === workspace) && folderOf(one) && folderOf(one) !== ROOT);
+    const pane = here.find((one) => one.pane_id === focusedPane()) ?? here[0];
+    return pane ? folderOf(pane) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The pane that had the focus when this plugin was called. */
-export function focusedPane() {
-  try {
-    const context = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || "{}");
-    return context.focused_pane_id ?? context.pane_id ?? context.pane?.pane_id ?? process.env.HERDR_PANE_ID ?? null;
-  } catch {
-    return process.env.HERDR_PANE_ID ?? null;
-  }
-}
+export const focusedPane = () => invocation().focused_pane_id ?? process.env.HERDR_PANE_ID ?? null;
 
 /** Has Herdr type a prompt into an agent's pane now, with the pieces waiting for its session and those picked after
  *  its words. The pieces are taken from the Context Flow server first (/api/take), so that the hook in the agent's

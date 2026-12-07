@@ -1,5 +1,6 @@
-# ~/.config/herdr/config.toml에 더할 것. <plugin>은 이 폴더의 경로, <state>는 `herdr plugin list --json`이 알려 주는
-# 이 플러그인의 상태 폴더입니다. 바꾼 뒤 `herdr server reload-config`.
+# ~/.config/herdr/config.toml에 더할 것. <plugin>은 이 폴더의 경로, <state>는 Herdr가 이 플러그인의 명령에 주는
+# 상태 폴더(HERDR_PLUGIN_STATE_DIR)로, Herdr 0.9.5에서는 ~/.local/state/herdr/plugins/context-flow입니다.
+# 바꾼 뒤 `herdr server reload-config`.
 
 [ui]
 # BizRouter 잔액. 5분마다 조회하고, 실패하면 마지막 값을 '조회 실패'와 함께 보입니다.

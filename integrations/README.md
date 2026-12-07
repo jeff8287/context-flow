@@ -6,7 +6,7 @@ Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플�
 |---|---|---|
 | BizRouter 잔액 상시 표시 | 상태 표시줄 항목. 누르면 다시 조회하고, 실패한 까닭은 항목의 설명에 나옵니다 | 탭 줄 오른쪽(`[ui] tab_bar_right`의 command 항목) |
 | Context Flow 지도 | 사이드바 패널 | `placement = "split"` pane의 터미널 화면 |
-| 조각을 받을 에이전트의 프롬프트에 싣기 | 패널에서 걸어 두면, Orca가 그 에이전트에 보내는 프롬프트(`agent.prompt.before`)나 에이전트 쪽 Context Flow 훅이 싣습니다 | pane에서 걸어 두면 에이전트 쪽 Context Flow 훅이 싣고, 바로 보낼 때는 `herdr agent prompt`로 보냅니다 |
+| 조각을 받을 에이전트의 프롬프트에 싣기 | 패널에서 걸어 두면, Orca가 그 에이전트의 터미널에 보내는 프롬프트(`orca terminal send` 등)에는 워커가 붙이고(`agent.prompt.before`), 사람이 터미널에 친 말에는 에이전트 쪽 Context Flow 훅이 싣습니다. Orca 채팅 화면의 말에는 실리지 않습니다 | pane에서 걸어 두면 에이전트 쪽 Context Flow 훅이 싣고, 바로 보낼 때는 `herdr agent prompt`로 보냅니다 |
 
 모델 계정은 각 공식 CLI(Codex, Claude Code, agy)에 로그인한 그대로 씁니다. 두 플러그인은 구독 로그인 토큰을 읽거나 넘기지 않습니다.
 
@@ -23,9 +23,11 @@ Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플�
 
 ## 지금 상태 (2026-12-07)
 
-확인한 것과 하지 못한 것입니다. 확인하는 대로 고칩니다.
+Orca 1.4.295, Herdr 0.9.5, Claude Code 2.1.337(Haiku)로 확인한 것과 하지 못한 것입니다.
 
-- 확인함. `npm run check`, `npm run build`, 모든 스크립트의 `node --check`, BizRouter 조회를 fetch 대역으로 돌린 것(선불, 후불, 401).
-- 아직 못 함. 127.0.0.1에 서버를 여는 `npm test`(새 시험 둘 포함), Orca의 `plugin validate/test/check/shot`, Herdr의 `plugin link`와 action·pane·로그·탭 줄·사이드바, 실제 Codex나 Claude Code 세션에 조각을 보내 실선이 생기는지. 작업한 컴퓨터에 Orca와 Herdr가 없었고, 샌드박스 밖 실행의 자동 승인이 응답하지 않았습니다.
-- BizRouter `/billing`의 주소(`BILLING_URL`)와 응답 필드 이름(`credit_balance_krw`, `outstanding_balance_krw`)은 문서 원문으로 아직 확인하지 못했습니다. 확인한 것은 후불 조직의 `outstanding_balance_krw`가 문서의 예시에 있다는 것뿐입니다. 실제 키로도 조회해 보지 않았습니다.
-- Orca의 `agent.prompt.before`가 구조화 채팅 입력창에서 사람이 보낸 메시지에도 불리는지는 실험하지 못했습니다. Orca 문서는 사람이 보낸 프롬프트는 이 훅을 거치지 않는다고 적고 있어, 그 경우에는 에이전트 쪽 Context Flow 훅이 싣습니다.
+- 검사. `npm run check`, `npm run build`, `npm test`가 모두 통과합니다. Orca의 `plugin validate`, `plugin test`(3개), `plugin check`도 통과합니다.
+- Orca에서 실선. 한 세션의 답 한 문장을 패널에서 바구니에 담아 Orca 터미널 탭의 Claude Code 세션에 걸고 `orca terminal send`로 말을 보냈습니다. 워커의 `agent.prompt.before`가 조각을 표식과 함께 붙였고, Claude가 그 문장을 답했습니다. 전달은 `via: orca`로 적혔고 지도에 실선이 생겼습니다. 표식은 받는 세션 기록의 사용자 말에 한 번만 있습니다.
+- Herdr에서 실선. Herdr pane의 Claude Code 세션에 지도 pane에서 같은 조각을 걸자(w) 사이드바 Agent 행에 `조각 1`이 떴습니다. 걸어 둔 그 조각을 다시 골라 지금 보내기(s)로 보냈는데 조각은 한 번만 실렸고, Claude가 그 문장을 답했습니다. 전달은 `via: herdr`로 적혔고 Herdr 지도와 Orca 패널 양쪽에 실선이 생겼습니다. `plugin link`, `plugin action list`·`invoke`(map, send-now, bizrouter-key), `plugin pane open`, `plugin log list`, 단축키 `prefix+m`도 확인했습니다.
+- BizRouter. 실제 키가 없어 대역 서버(`CONTEXT_FLOW_BIZROUTER_URL`)와 가짜 키로 시험했습니다. Herdr 탭 줄과 지도 머리에 `BizRouter ₩48,211 · 20:42`가 떴고, 대역 서버를 끄자 마지막 값에 '조회 실패'가 붙었고, 키를 지우자 '키 없음'이 됐습니다. 키는 플러그인 로그와 상태 파일에 남지 않았습니다. Orca 상태 표시줄은 '키 없음'까지만 화면에서 봤고, 값 표시는 워커 시험의 대역으로만 확인했습니다. Orca 워커에는 조회 주소를 바꾸는 설정이 없습니다.
+- 확인하지 못한 것. BizRouter `/billing`의 주소(`BILLING_URL`)와 응답 필드 이름(`credit_balance_krw`, `outstanding_balance_krw`)은 실제 키나 문서 원문으로 확인하지 못했습니다. 후불 조직의 `outstanding_balance_krw`만 문서 예시에서 봤습니다. Codex 세션으로는 시험하지 않았습니다. 사람이 Orca 터미널에 직접 친 말에 에이전트 쪽 Context Flow 훅이 싣는 길도 시험하지 못했습니다. 시험한 컴퓨터에서는 Claude Code의 Context Flow 플러그인이 불러지지 않았습니다.
+- Orca에서 막힌 것은 [orca/README.md](orca/README.md#orca에서-막힌-것)에 있습니다.

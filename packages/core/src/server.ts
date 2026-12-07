@@ -523,9 +523,14 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
           const now = Date.now();
-          const pieces = await cut(read, made, picked, { sessionId: session.id, where: placeOf(made, session) }, now);
-          if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
           const waited = takePending(session.id);
+          // A piece picked again while it waits for this session goes once, as the one that waits.
+          const fresh = picked.filter((one) => !waited.rows.some((row) => row.from.itemId === one.itemId && row.from.start === one.start && row.from.end === one.end));
+          const pieces = await cut(read, made, fresh, { sessionId: session.id, where: placeOf(made, session) }, now);
+          if (!pieces) {
+            waited.back();
+            return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
+          }
           const blocks = [...waited.rows.map((row) => row.block), ...pieces.map((piece) => pieceBlock(piece.block))];
           if (!blocks.length) {
             waited.done();

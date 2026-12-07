@@ -27,10 +27,10 @@ Herdr TUI(0.9.5 이상)에 Context Flow를 붙이는 플러그인입니다. 이 
 ```sh
 herdr plugin link integrations/herdr
 herdr plugin action list --plugin context-flow
-herdr plugin action invoke context-flow.bizrouter-key   # 키를 키체인에 넣는 popup
+herdr plugin action invoke bizrouter-key --plugin context-flow   # 키를 키체인에 넣는 popup
 ```
 
-그다음 [config.example.toml](config.example.toml)의 두 부분을 `~/.config/herdr/config.toml`에 더하고 `herdr server reload-config`를 돌립니다. 지도는 action 'map'으로 엽니다. 키를 붙이려면 이렇게 씁니다.
+그다음 [config.example.toml](config.example.toml)의 두 부분을 `~/.config/herdr/config.toml`에 더하고 `herdr server reload-config`를 돌립니다. 이 플러그인의 상태 폴더는 Herdr 0.9.5에서 `~/.local/state/herdr/plugins/context-flow`입니다. 지도는 action 'map'으로 엽니다. 키를 붙이려면 이렇게 씁니다.
 
 ```toml
 [[keys.command]]
