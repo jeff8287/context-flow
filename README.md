@@ -74,6 +74,7 @@ npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 코드 구조, 데이터의 꼴, 로컬 API |
 | [docs/EXPORT.md](docs/EXPORT.md) | 실험용 내보내기 |
 | [plugin/README.md](plugin/README.md) | 걸어 둔 조각을 다음 말에 싣는 훅 |
+| [integrations/README.md](integrations/README.md) | Orca 플러그인과 Herdr 플러그인. BizRouter 잔액, 지도 패널, 조각 싣기 |
 
 ## 지금 상태
 

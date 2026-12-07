@@ -166,8 +166,9 @@ export interface Transfer {
   to: { sessionId: string; where?: Place };
   /** The piece as it was when it was sent. */
   text: string;
-  /** hook: it was set to wait, and the client's hook put it with the next thing said to the session. */
-  via?: "hook";
+  /** hook: it was set to wait, and the client's hook put it with the next thing said to the session.
+   *  orca, herdr: the plugin of the app the session runs in put it in a prompt that app sent the session (/api/take). */
+  via?: "hook" | "orca" | "herdr";
 }
 
 /** A piece set to go with the next thing said to a session, wherever that is typed (the desktop app, a terminal,

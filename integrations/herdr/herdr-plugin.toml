@@ -1,0 +1,56 @@
+id = "context-flow"
+name = "Context Flow"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "BizRouter 잔액을 탭 줄에, 작업 공간 폴더의 Context Flow 지도를 pane에 보여 주고, 고른 조각을 에이전트의 다음 프롬프트에 싣습니다"
+platforms = ["macos"]
+
+# The number of pieces waiting for each agent's session, as $cf in the sidebar's Agent rows (bin/tokens.mjs).
+[[startup]]
+command = ["sh", "bin/run.sh", "tokens.mjs"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "bin/run.sh", "tokens.mjs"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "bin/run.sh", "tokens.mjs"]
+
+[[actions]]
+id = "map"
+title = "Context Flow: 지도 열기"
+contexts = ["workspace"]
+command = ["sh", "bin/run.sh", "open.mjs", "map"]
+
+[[actions]]
+id = "send-now"
+title = "Context Flow: 이 에이전트에 걸어 둔 조각을 지금 보내기"
+contexts = ["workspace"]
+command = ["sh", "bin/run.sh", "send.mjs"]
+
+[[actions]]
+id = "bizrouter-key"
+title = "Context Flow: BizRouter 사용량 조회 키 넣기"
+contexts = ["workspace"]
+command = ["sh", "bin/run.sh", "open.mjs", "key"]
+
+[[actions]]
+id = "refresh"
+title = "Context Flow: 사이드바의 조각 수 다시 읽기"
+contexts = ["workspace"]
+command = ["sh", "bin/run.sh", "tokens.mjs"]
+
+[[panes]]
+id = "map"
+title = "Context Flow"
+placement = "split"
+command = ["sh", "bin/run.sh", "map.mjs"]
+
+[[panes]]
+id = "key"
+title = "BizRouter 키"
+placement = "popup"
+width = 76
+height = 14
+command = ["sh", "bin/key.sh"]

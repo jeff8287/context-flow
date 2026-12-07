@@ -14,6 +14,9 @@
 //                                   sidebar's, or ones found from the folders): their ids, to be shown apart and put back
 //   summaries/<id>.json             the summaries a session's agent wrote of its talk when the screen asked for one, to be
 //                                   handed on like a piece: the session, the item it was written after, and the text
+//   api-token                       the key a program on this computer (the Orca and Herdr plugins) shows to write through
+//                                   the API without being the screen: made the first time it is asked for, readable by
+//                                   this user only
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
@@ -23,6 +26,22 @@ import { HOME } from "./home.ts";
 const home = () => process.env.CONTEXT_FLOW_HOME ?? join(HOME, ".context-flow");
 const file = () => join(home(), "transfers.jsonl");
 const pending = () => join(home(), "pending");
+
+/** The key a program on this computer shows (as X-Context-Flow-Token) to write through the API from outside the screen.
+ *  It is read again each time, so that a key made by another server, or made anew by deleting the file, counts at once. */
+export function apiToken(): string {
+  const path = join(home(), "api-token");
+  try {
+    const kept = readFileSync(path, "utf8").trim();
+    if (/^[0-9a-f]{64}$/.test(kept)) return kept;
+  } catch { /* not made yet */ }
+  mkdirSync(home(), { recursive: true });
+  const made = randomBytes(32).toString("hex");
+  const part = join(home(), ".api-token.part"); // written whole or not at all, and never readable by anyone else
+  writeFileSync(part, made + "\n", { mode: 0o600 });
+  renameSync(part, path);
+  return made;
+}
 
 /** The pieces kept on the screen, as the screen gave them. */
 export function readBasket(): unknown[] {

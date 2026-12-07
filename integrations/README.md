@@ -1,0 +1,31 @@
+# Orca와 Herdr에서 쓰기
+
+Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플러그인 둘입니다. 둘 다 같은 세 가지를 합니다.
+
+| | Orca (`orca/`) | Herdr (`herdr/`) |
+|---|---|---|
+| BizRouter 잔액 상시 표시 | 상태 표시줄 항목. 누르면 다시 조회하고, 실패한 까닭은 항목의 설명에 나옵니다 | 탭 줄 오른쪽(`[ui] tab_bar_right`의 command 항목) |
+| Context Flow 지도 | 사이드바 패널 | `placement = "split"` pane의 터미널 화면 |
+| 조각을 받을 에이전트의 프롬프트에 싣기 | 패널에서 걸어 두면, Orca가 그 에이전트에 보내는 프롬프트(`agent.prompt.before`)나 에이전트 쪽 Context Flow 훅이 싣습니다 | pane에서 걸어 두면 에이전트 쪽 Context Flow 훅이 싣고, 바로 보낼 때는 `herdr agent prompt`로 보냅니다 |
+
+모델 계정은 각 공식 CLI(Codex, Claude Code, agy)에 로그인한 그대로 씁니다. 두 플러그인은 구독 로그인 토큰을 읽거나 넘기지 않습니다.
+
+## 두 플러그인이 함께 쓰는 것
+
+- **Context Flow 서버.** 지도, 대화, 바구니, 조각 걸기는 모두 서버의 로컬 API(`http://127.0.0.1:8801`)로 합니다. 쓰기 요청에는 서버가 만든 키(`~/.context-flow/api-token`)를 보입니다([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)의 '로컬 API').
+- **조각의 길.** 어느 길로 가든 조각은 Context Flow의 표식(`<context-piece id="…">`)과 함께 받는 세션의 프롬프트에 들어가고, 그 세션의 기록에서 표식이 발견될 때 지도에 실선이 생깁니다. 걸어 둔 조각은 서버의 대기함(`~/.context-flow/pending`)에 있고, 먼저 가져가는 쪽(플러그인의 `/api/take` 또는 에이전트 쪽 훅)만 싣습니다. 그래서 둘이 함께 설치돼 있어도 한 번만 실립니다.
+- **바구니.** Context Flow 화면과 같은 바구니입니다. 한쪽에서 담은 조각이 다른 쪽에도 보입니다.
+- **BizRouter 조회.** [shared/bizrouter.mjs](shared/bizrouter.mjs) 한 곳에 있습니다. 사용량 조회 전용 키(`sk-br-usage-v1-`)로 `GET /billing`을 부르고, 선불 조직은 보유 크레딧을, 후불 조직은 미청구 사용액을 `BizRouter ₩12,345 · 14:32` 꼴로 보입니다. 키는 로그와 화면에 남기지 않습니다.
+
+`shared/`의 파일은 각 플러그인 폴더에 사본으로 들어 있습니다. 두 폴더를 각각 다른 저장소로 옮겨도 그대로 돌게 하려는 것입니다. `shared/`를 고친 뒤에는 `node integrations/sync.mjs`로 사본을 맞춥니다. 사본이 다르면 `npm test`가 실패합니다.
+
+설치와 쓰는 법은 [orca/README.md](orca/README.md), [herdr/README.md](herdr/README.md)에 있습니다.
+
+## 지금 상태 (2026-12-07)
+
+확인한 것과 하지 못한 것입니다. 확인하는 대로 고칩니다.
+
+- 확인함. `npm run check`, `npm run build`, 모든 스크립트의 `node --check`, BizRouter 조회를 fetch 대역으로 돌린 것(선불, 후불, 401).
+- 아직 못 함. 127.0.0.1에 서버를 여는 `npm test`(새 시험 둘 포함), Orca의 `plugin validate/test/check/shot`, Herdr의 `plugin link`와 action·pane·로그·탭 줄·사이드바, 실제 Codex나 Claude Code 세션에 조각을 보내 실선이 생기는지. 작업한 컴퓨터에 Orca와 Herdr가 없었고, 샌드박스 밖 실행의 자동 승인이 응답하지 않았습니다.
+- BizRouter `/billing`의 주소(`BILLING_URL`)와 응답 필드 이름(`credit_balance_krw`, `outstanding_balance_krw`)은 문서 원문으로 아직 확인하지 못했습니다. 확인한 것은 후불 조직의 `outstanding_balance_krw`가 문서의 예시에 있다는 것뿐입니다. 실제 키로도 조회해 보지 않았습니다.
+- Orca의 `agent.prompt.before`가 구조화 채팅 입력창에서 사람이 보낸 메시지에도 불리는지는 실험하지 못했습니다. Orca 문서는 사람이 보낸 프롬프트는 이 훅을 거치지 않는다고 적고 있어, 그 경우에는 에이전트 쪽 Context Flow 훅이 싣습니다.

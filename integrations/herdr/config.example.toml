@@ -1,0 +1,15 @@
+# ~/.config/herdr/config.toml에 더할 것. <plugin>은 이 폴더의 경로, <state>는 `herdr plugin list --json`이 알려 주는
+# 이 플러그인의 상태 폴더입니다. 바꾼 뒤 `herdr server reload-config`.
+
+[ui]
+# BizRouter 잔액. 5분마다 조회하고, 실패하면 마지막 값을 '조회 실패'와 함께 보입니다.
+tab_bar_right = [
+  { type = "command", command = "HERDR_PLUGIN_STATE_DIR='<state>' sh '<plugin>/bin/run.sh' balance.mjs", interval_seconds = 300, timeout_seconds = 20 },
+]
+
+# Agent 행의 둘째 줄에 그 에이전트에 걸려 있는 조각 수($cf). 첫 줄과 둘째 줄의 나머지는 Herdr의 기본값입니다.
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent", { token = "$cf", fg = "#61afef" }],
+]

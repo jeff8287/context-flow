@@ -1,0 +1,89 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "context-flow",
+  "name": "Context Flow",
+  "version": "0.1.0",
+  "description": "BizRouter 잔액을 상태 표시줄에, 작업 공간 폴더의 Context Flow 지도를 사이드바에 보여 주고, 고른 조각을 에이전트의 다음 프롬프트에 싣습니다.",
+  "repository": "https://github.com/jeff8287/context-flow",
+  "engines": {
+    "orca": ">=1.4.260"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "map",
+        "title": "Context Flow",
+        "icon": "link",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "bizrouter-refresh",
+        "title": "Context Flow: BizRouter 잔액 다시 조회"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bizrouter",
+        "text": "BizRouter …",
+        "icon": "gauge",
+        "tooltip": "BizRouter 잔액",
+        "command": "bizrouter-refresh"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.prompt.before"
+      }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "Context Flow 서버 주소",
+        "description": "npm run serve나 서비스로 띄운 Context Flow 서버",
+        "type": "string",
+        "default": "http://127.0.0.1:8801"
+      },
+      {
+        "key": "bizrouterMinutes",
+        "title": "BizRouter 잔액을 다시 조회하는 간격(분)",
+        "type": "integer",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 120
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
