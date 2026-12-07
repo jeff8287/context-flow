@@ -158,6 +158,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   writeFileSync(join(CODEX, "config.toml"), '[hooks.state."context-flow@demo:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted = true\n');
   mkdirSync(join(CLAUDE, "plugins"), { recursive: true });
   writeFileSync(join(CLAUDE, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "context-flow@demo": [{ scope: "user" }] } }));
+  writeFileSync(join(CLAUDE, "plugins", "known_marketplaces.json"), JSON.stringify({ demo: { source: { source: "directory", path: join(ROOT, "plugin") }, installLocation: join(ROOT, "plugin") } }));
   mkdirSync(join(GEMINI, "extensions", "context-flow"), { recursive: true });
   writeFileSync(join(GEMINI, "extensions", "context-flow", ".gemini-extension-install.json"), JSON.stringify({ source: join(ROOT, "plugin"), type: "link" }));
   // the Gemini app keeps its plugins beside its records, as `agy plugin install` puts them in ~/.gemini/config

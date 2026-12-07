@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, makeBundle, maskBundle, readBundle } from "../src/bundle.ts";
 import { folderName, readClaudeSessions, stoodAfter, stoodBefore } from "../src/claude.ts";
-import { claudeBlock, claudeStatus, findClaude } from "../src/claude-client.ts";
+import { claudeBlock, claudePluginReady, claudeStatus, findClaude } from "../src/claude-client.ts";
 import { freshPlan } from "../src/fresh.ts";
 import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
 import { hookStates } from "../src/hooks.ts";
@@ -260,10 +260,35 @@ test("the hook is ready in Codex only once it is installed and approved, and not
   writeFileSync(join(codex, "config.toml"), '[plugins."context-flow@some-market"]\nenabled = true\n\n[hooks.state."context-flow@some-market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
+  writeFileSync(join(claude, "plugins", "known_marketplaces.json"), JSON.stringify({ "context-flow": { source: { source: "directory", path: scratchDir }, installLocation: scratchDir } }));
   assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" });
   // what Codex itself says of the hook (the server asks it) stands over the approval kept in config.toml
   const held = (trust: string | null) => hookStates(codex, claude, undefined, undefined, () => trust).codex;
   assert.deepEqual([held("trusted"), held("managed"), held("modified"), held("untrusted"), held(null)], ["ready", "ready", "untrusted", "untrusted", "absent"]);
+});
+
+test("the hook is ready in Claude Code only while the folder of the marketplace it came from and its own folder are there, as Claude Code loads it", () => {
+  const claude = join(scratchDir, "claude-home-m");
+  const market = join(scratchDir, "claude-market");
+  const cached = join(claude, "plugins", "cache", "context-flow", "context-flow", "0.1.2");
+  mkdirSync(cached, { recursive: true });
+  mkdirSync(market, { recursive: true });
+  writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{ scope: "user", installPath: cached }] } }));
+  assert.equal(claudePluginReady(claude), false); // installed from a marketplace Claude Code does not know
+  writeFileSync(join(claude, "plugins", "known_marketplaces.json"), JSON.stringify({ "context-flow": { source: { source: "directory", path: market }, installLocation: market } }));
+  assert.equal(claudePluginReady(claude), true);
+  // the checkout the marketplace was added from moved away: Claude Code lists the plugin as failed to load
+  rmSync(market, { recursive: true });
+  assert.equal(claudePluginReady(claude), false);
+  assert.equal(hookStates(join(scratchDir, "codex-home-m"), claude).claude, "absent");
+  mkdirSync(market);
+  rmSync(cached, { recursive: true });
+  assert.equal(claudePluginReady(claude), false);
+  mkdirSync(cached, { recursive: true });
+  writeFileSync(join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "context-flow@context-flow": false } }));
+  assert.equal(claudePluginReady(claude), false);
+  writeFileSync(join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "context-flow@context-flow": true } }));
+  assert.equal(hookStates(join(scratchDir, "codex-home-m"), claude).claude, "ready");
 });
 
 test("the hook is ready in Gemini CLI once its extension is installed or linked and not turned off, and in the Gemini app and its agy CLI once its plugin is installed and on", () => {

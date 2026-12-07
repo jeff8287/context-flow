@@ -33,6 +33,8 @@ claude plugin install context-flow@context-flow
 
 사용자 범위로 설치됩니다. 마켓플레이스와 켬 표시가 `~/.claude/settings.json`(`extraKnownMarketplaces`, `enabledPlugins`)에 적힙니다. Codex와 달리 훅을 따로 승인하는 단계는 없습니다. 다만 터미널에서 처음 여는 폴더는 Claude Code가 폴더를 신뢰하는지 먼저 묻습니다.
 
+Claude Code는 마켓플레이스를 추가한 폴더를 그 경로 그대로 읽습니다. 저장소를 옮기거나 지우면 플러그인은 설치 목록에 남아도 불러지지 않고(`claude plugin list`의 failed to load), 화면도 Claude Code에 훅이 없다고 보입니다. 그때는 `claude plugin marketplace remove context-flow`를 실행한 뒤 위의 두 명령을 새 경로로 다시 실행하거나, 화면의 설치 단추를 누릅니다.
+
 PATH에 `claude`가 없고 Claude 데스크톱 앱만 있으면, 화면의 **새 세션 → Claude Code → Context Flow 플러그인 설치**를 누릅니다. 서버가 앱에 든 Claude Code로 위의 두 명령을 사용자 범위로 실행합니다.
 
 Gemini CLI
