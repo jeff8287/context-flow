@@ -1,6 +1,5 @@
 // What ties sessions together, from what the records say outright, and the pieces this tool itself sent.
 // (Pastes found by matching text come later.)
-import { basename } from "node:path";
 import type { FarLink, Item, Link, LinkKind, Origin, Overlap, Project, Session, Transfer } from "./model.ts";
 
 /** What says, in the text a session was given, which piece this is. */
@@ -132,7 +131,7 @@ export function handoffLinks(sessions: Session[], items: Item[]): Link[] {
   const byRecord = new Map(sessions.flatMap((session) => (session.recordPath ? [[session.recordPath, session] as const] : [])));
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const recordOf = (path: string) => {
-    const name = basename(path).replace(/\.[^.]+$/, "");
+    const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, ""); // (no node:path: the screen is built from this file too)
     return byRecord.get(path) ?? byId.get(name) ?? byId.get(name.slice(-36));
   };
   const links: Link[] = [];
