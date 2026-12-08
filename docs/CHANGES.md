@@ -72,7 +72,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 ## 알아 둘 것
 
-- **서비스로 띄워 둔 서버는 `npm run service -- install`을 한 번 다시 돌립니다.** 서비스가 macOS의 background 우선순위(`ProcessType` `Background`)로 돌아서, 서버가 막 뜬 뒤 큰 프로젝트의 첫 지도가 세 배쯤 늦게 만들어졌고 Orca 패널과 Herdr pane이 '서버가 답하지 않습니다'를 띄웠습니다. 이제 보통 우선순위(`Standard`)로 등록합니다. 업데이트 단추와 `restart`는 등록 파일을 다시 쓰지 않으므로 이번 한 번은 손으로 돌립니다.
+- **서비스로 띄워 둔 서버는 `npm run service -- install`을 한 번 다시 돌립니다.** 서비스가 macOS의 background 우선순위(`ProcessType` `Background`)로 돌아서, 서버가 막 뜬 뒤 큰 프로젝트의 첫 지도가 세 배쯤 늦게 만들어졌고 Orca 패널과 Herdr pane이 '서버가 답하지 않습니다'를 띄웠습니다. 이제 보통 우선순위(`Standard`)로 등록합니다. 업데이트 단추와 `restart`는 등록 파일을 다시 쓰지 않으므로 이번 한 번은 손으로 돌립니다([#134](https://github.com/jeff8287/context-flow/pull/134)).
 - **시간 흐름의 갈라진 자리가 옮겨 갈 수 있습니다.** 앞의 답에서 나중에 갈라 낸 세션의 마름모는 이제 그 답이 든 턴의 끝에 찍히고, 누르면 그 턴이 열립니다. 전에는 갈라 낸 시각에 찍히고 다음 요청이 열렸습니다. 지도를 가까이 볼 때의 동그라미와 같은 턴입니다([#95](https://github.com/jeff8287/context-flow/issues/95)).
 - 보이는 세션이 없는 프로젝트(보관된 세션만 있는 것 등)를 지도에 함께 올리면 지도가 그려지지 않고 프로젝트 단추도 그대로이던 것을 고쳤습니다([#46](https://github.com/jeff8287/context-flow/pull/46)).
 - 타일 아래 줄을 다시 짰습니다. 상태는 작업 중일 때 말고는 잘리지 않습니다. 작은 표시는 한 묶음에 담기고 수는 둘 이상일 때만 붙습니다. 클라이언트 이름 글자는 줄 끝의 모양으로 바뀌었습니다. 동그라미가 Codex, 네모가 Claude Code이고 지도 범례에도 있습니다([#42](https://github.com/jeff8287/context-flow/pull/42)).
