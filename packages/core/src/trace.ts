@@ -32,7 +32,7 @@ export function tracePiece(piece: Piece, links: Link[], bodies: Map<string, Item
     return session?.id ?? id;
   };
   const moved = links.filter((link) => link.kind === "transfer" || link.kind === "paste");
-  const whole = links.filter((link) => link.kind === "fork" || link.kind === "import");
+  const whole = links.filter((link) => link.kind === "fork" || link.kind === "import" || link.kind === "handoff");
   const cut = (itemId: string | undefined, start?: number, end?: number) => {
     const item = itemId ? bodies.get(itemId) ?? left.get(itemId) : undefined;
     if (!item) return "";

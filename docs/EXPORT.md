@@ -59,7 +59,7 @@ npm run export -- <프로젝트> --out 가림.html --mask --mask-words 낱말,�
   "view": { "on": [처음 켜질 세션 id], "theme": "light|dark", "spots": [[세션 id, x, y], …] } }
 ```
 
-- `links[].grade`는 `recorded`(기록에 남은 것) 또는 `paste`(글자를 견줘 찾은 것)입니다. `kind`는 fork, spawn, subagent, side, import, transfer, paste 가운데 하나입니다.
+- `links[].grade`는 `recorded`(기록에 남은 것) 또는 `paste`(글자를 견줘 찾은 것)입니다. `kind`는 fork, spawn, subagent, side, import, handoff, transfer, paste 가운데 하나입니다.
 - `links[].from`과 `to`는 세션, 항목, 글자 범위(`start`, `end`)입니다. 붙여넣기는 `parts`에 맞은 구간들이 있습니다.
 - `colourHistory`는 일부 세션을 내보낼 때 들어갑니다. `starts`는 색을 계산하는 순서대로 익명 번호를 부여하고, 각 시작의 부모·사본 여부와 당시 사용 중이던 앞선 세션을 담습니다. `shown`은 그 번호와 실제로 내보낸 세션을 잇습니다.
 - `view.spots`는 손으로 옮긴 타일의 자리(지도 좌표)입니다. 옮긴 것이 없으면 없습니다.

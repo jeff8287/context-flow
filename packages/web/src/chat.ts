@@ -1941,7 +1941,7 @@ async function rejoin(id: string) {
 
 // ---------- context: what a session took and gave, and what went along a line ----------
 
-const STANDS: Partial<Record<Link["kind"], string>> = { fork: "갈라져 나올 때까지의 대화 전체", spawn: "새 세션을 만들며 건넨 요청", import: "가져와 이어 쓴 대화 전체" };
+const STANDS: Partial<Record<Link["kind"], string>> = { fork: "갈라져 나올 때까지의 대화 전체", spawn: "새 세션을 만들며 건넨 요청", import: "가져와 이어 쓴 대화 전체", handoff: "Orca에서 넘겨받은 대화 전체(기록 파일)" };
 /** Whether a link is of a piece of text (and not of a whole conversation). */
 const ofText = (link: Link) => link.kind === "transfer" || link.kind === "paste";
 const fromSpan = (link: Link): Span | undefined => (link.from.start !== undefined && link.from.end !== undefined ? { start: link.from.start, end: link.from.end, parts: link.parts?.map((part) => part.from) } : undefined);
