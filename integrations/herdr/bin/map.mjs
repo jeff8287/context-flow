@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { ask, flowUrl, mapUrl, projectOf, tell } from "../lib/context-flow.mjs";
 import { balanceLine } from "../lib/bizrouter.mjs";
 import { agents, herdr, integrationFor, reportWaiting, sendNow, sessionOf, workspaceFolder } from "../lib/herdr.mjs";
-import { Axis, fold } from "../lib/web/axis.mjs";
+import { Axis, fold, marks, MINUTE, unitFor } from "../lib/web/axis.mjs";
 import { crowded, levelOf, runs as runsOf, runWords } from "../lib/web/digest.mjs";
 import { crossingsOf, doingWords, marksOf, momentsOf, movedOf, SPLIT, stretchesOf as workOf } from "../lib/web/lanework.mjs";
 import { rowAt, turn } from "../lib/web/playhead.mjs";
@@ -34,6 +34,7 @@ function stateOf(session) {
 }
 const clock = (at) => new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 const hhmm = (at) => new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+const day = (at) => { const date = new Date(at); return String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0"); };
 
 /** How many columns a character takes in a terminal: two for Hangul, the CJK scripts and most emoji. The marks this
  *  pane prints whose width is ambiguous (· … ₩) are counted as two, as a terminal set for Korean draws them, so that a
@@ -298,7 +299,9 @@ function drawWay(lines, cols, rows) {
     const shape = (row.far ? DIM : known.colour(row.sessionId)) + (SHAPE[row.far?.client ?? known.everyone.get(row.sessionId)?.client] ?? "●") + RESET;
     const who = row.far ? row.far.title || "다른 프로젝트의 세션" : titleOf(row.sessionId);
     const pane = !row.far && here.get(known.owner(row.sessionId) ?? row.sessionId);
-    drawn.push({ stop: true, picked, line: indent + shape + " " + mark + (row.self ? BOLD : "") + fit(who + " · " + clock(row.at) + (pane ? " · " + pane.pane_id : ""), cols - indent.length - 2) + RESET });
+    // a long title is cut, and when it was said stays in sight
+    const when = " · " + clock(row.at) + (pane ? " · " + pane.pane_id : "");
+    drawn.push({ stop: true, picked, line: indent + shape + " " + mark + (row.self ? BOLD : "") + fit(who, Math.max(8, cols - indent.length - 2 - columns(when))) + when + RESET });
     drawn.push({ line: indent + "  " + DIM + fit(row.far ? farNote(row.far) : row.note, cols - indent.length - 2) + RESET });
     if (row.text) drawn.push({ line: indent + "  " + fit(row.text, cols - indent.length - 2) });
   }
@@ -368,15 +371,27 @@ function drawTime(lines, cols, rows) {
   const cursorCol = col(lanes.cursor);
   const items = map.snap.items;
   const ids = new Set(shown.map((one) => one.id));
-  // the clock: where a span of work begins, and the edges of what is seen
+  // the clock, as the screen's: where each span begins and, between, marks in the finest step that leaves room for
+  // its words, with the day where it changes; a word that would touch the one before, or say the same day again, is
+  // left out
+  const unit = unitFor(axis.k, 7 * CELL);
+  const offset = (at) => new Date(at).getTimezoneOffset();
   const clockRow = Array(cells).fill(" ");
-  const write = (at, text) => {
+  let lastDay = "";
+  let taken = -2;
+  const label = (at) => {
     const from = col(at);
-    if (from < 0 || from + text.length > cells || clockRow.slice(from, from + text.length + 1).some((char) => char !== " ")) return;
+    const today = day(at);
+    const text = unit >= 1440 * MINUTE ? today : today !== lastDay ? today + " " + hhmm(at) : hhmm(at);
+    if (from < 0 || from <= taken + 1 || from + text.length > cells || text === lastDay) return;
     [...text].forEach((char, n) => (clockRow[from + n] = char));
+    lastDay = today;
+    taken = from + text.length - 1;
   };
-  write(axis.at(0), hhmm(axis.at(0)));
-  spans.forEach((span) => write(span.a, hhmm(span.a)));
+  spans.forEach((span) => {
+    label(span.a);
+    for (const mark of marks(span, unit, offset)) label(mark);
+  });
   const foldRow = Array(cells).fill(false);
   spans.forEach((span, n) => { if (n) { const at = Math.floor((axis.x(span.a) - 11) / CELL); if (at >= 0 && at < cells) foldRow[at] = true; } });
   lines.push(BOLD + "시간 흐름" + RESET + DIM + " · " + (axis.fitted ? "전체" : clock(axis.at(0)) + " – " + clock(axis.at(axis.room))) + " · 하얀 선 " + clock(lanes.cursor) + RESET);
@@ -693,9 +708,15 @@ process.on("SIGHUP", quit);
 out.on("resize", draw);
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (key) => {
-  if (key === "\x03") quit();
-  press(key).catch((error) => (said = error.message)).finally(draw);
+/** The keys in what the terminal sent at once: a key held down, or keys pressed fast, come several to a piece. Words
+ *  being typed go as they came, since a paste is one piece. */
+const keysIn = (chunk) => (typing ? [chunk] : chunk.match(/\x1b\[[0-9;]*[~A-Za-z]|\x1bO.|\x1b|[^\x1b]/gsu) ?? []);
+let pressing = Promise.resolve();
+process.stdin.on("data", (chunk) => {
+  for (const key of keysIn(chunk)) {
+    if (key === "\x03") quit();
+    pressing = pressing.then(() => press(key)).catch((error) => (said = error.message)).finally(draw);
+  }
 });
 await load().catch((error) => (map.note = error.message));
 draw();
