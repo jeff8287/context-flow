@@ -16,7 +16,8 @@ const h = (tag, cls, text) => {
   if (text !== undefined) node.textContent = text;
   return node;
 };
-const request = (name, input) => orca.plugin.request(name, input ?? {}, { timeoutMs: 20_000 });
+// Orca takes only JSON as a request's input: a field left undefined (a talk opened at no item or moment) is left out
+const request = (name, input) => orca.plugin.request(name, JSON.parse(JSON.stringify(input ?? {})), { timeoutMs: 20_000 });
 const HOOKLESS = { absent: "이 클라이언트에 Context Flow 플러그인(훅)이 없어 걸어 둔 조각이 실리지 않습니다", untrusted: "Codex에서 Context Flow 훅을 승인해야 실립니다" };
 const CHAT = "Orca 채팅 화면에서 보낸 말은 어떤 hook도 거치지 않아 걸어 둔 조각이 실리지 않습니다. '터미널에서 계속'은 갈라진 새 세션을 만들므로, 터미널에 새로 생긴 세션을 골라 조각을 다시 걸어 주세요";
 /** A session's state in a word, and the colour of its dot. */
