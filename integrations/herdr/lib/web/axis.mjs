@@ -2,9 +2,10 @@
 // The time axis of the drawer, worked out without a page so that it can be tried (test/axis.test.ts).
 // Time where none of the shown sessions did anything for a while is folded: each stretch where something was done
 // (a span) takes room for its own length, and between two spans there is a fold of a fixed width on the screen. The
-// axis is zoomed as a video editor's timeline is: along time only, the folds keeping their width, so that a zoomed
-// view never fills with days nobody worked. What is seen is kept as the moments at its two edges (View), not as
-// pixels, so that it outlives a drawing again with other sessions or new records.
+// folds together take at most half the room: with more spans than that leaves room for, each is narrower, so that
+// everything still fits. The axis is zoomed as a video editor's timeline is: along time only, the folds keeping their
+// width, so that a zoomed view never fills with days nobody worked. What is seen is kept as the moments at its two
+// edges (View), not as pixels, so that it outlives a drawing again with other sessions or new records.
 
 export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
@@ -12,7 +13,7 @@ export const MINUTE = 60 * SECOND;
 export const GAP = 30 * MINUTE;
 /** A span is never shorter than this, so that a lone moment has some room. */
 export const LEAST = 4 * MINUTE;
-/** How wide a fold is on the screen, at every zoom. */
+/** How wide a fold is on the screen, at every zoom, while the folds take no more than half the room (Axis.fold). */
 export const FOLD = 22;
 /** The closest the axis goes: a second is this many pixels. */
 export const MOST = 40 / SECOND;
@@ -53,6 +54,8 @@ export class Axis {
            spans        ;
            left        ;
            room        ;
+  /** How wide a fold is on this axis: FOLD, or less when the folds would take more than half the room. */
+           fold        ;
   /** Pixels for a millisecond of folded time. */
            k        ;
   /** Where the left edge is, in pixels of the whole axis laid out at k from its beginning. */
@@ -64,16 +67,18 @@ export class Axis {
     this.spans = spans;
     this.left = left;
     this.room = Math.max(1, room);
+    const folds = Math.max(0, spans.length - 1);
+    this.fold = folds ? Math.min(FOLD, this.room / 2 / folds) : FOLD;
     const total = this.total;
-    this.fitK = total > 0 ? Math.max(1e-9, this.room - FOLD * Math.max(0, spans.length - 1)) / total : 1;
+    this.fitK = total > 0 ? (this.room - this.fold * folds) / total : 1;
     if (!view || !spans.length) {
       this.k = this.fitK;
       this.p0 = 0;
       return;
     }
-    const folds = this.spanOf(view.to) - this.spanOf(view.from);
+    const between = this.spanOf(view.to) - this.spanOf(view.from);
     const length = this.u(view.to) - this.u(view.from);
-    const k = length > 0 ? (this.room - FOLD * folds) / length : this.fitK;
+    const k = length > 0 ? (this.room - this.fold * between) / length : this.fitK;
     this.k = Math.min(MOST, Math.max(this.fitK, Number.isFinite(k) && k > 0 ? k : this.fitK));
     this.p0 = this.clampP0(this.pos(view.from));
   }
@@ -108,11 +113,11 @@ export class Axis {
     if (!this.spans.length) return 0;
     const i = this.spanOf(at);
     const span = this.spans[i];
-    return (span.u + Math.min(Math.max(at - span.a, 0), span.len)) * k + FOLD * i;
+    return (span.u + Math.min(Math.max(at - span.a, 0), span.len)) * k + this.fold * i;
   }
 
   /** How wide the whole axis is at this k. */
-  width(k = this.k)         { return this.total * k + FOLD * Math.max(0, this.spans.length - 1); }
+  width(k = this.k)         { return this.total * k + this.fold * Math.max(0, this.spans.length - 1); }
 
           clampP0(p0        , k = this.k)         {
     return Math.min(Math.max(p0, 0), Math.max(0, this.width(k) - this.room));
@@ -126,16 +131,16 @@ export class Axis {
     if (!this.spans.length) return 0;
     const p = x - this.left + p0;
     let i = 0;
-    for (let j = 0; j < this.spans.length; j += 1) if (this.spans[j].u * k + FOLD * j <= p) i = j;
+    for (let j = 0; j < this.spans.length; j += 1) if (this.spans[j].u * k + this.fold * j <= p) i = j;
     const span = this.spans[i];
-    const start = span.u * k + FOLD * i;
+    const start = span.u * k + this.fold * i;
     const into = (p - start) / k;
     if (into <= span.len) return span.a + Math.max(0, into);
     // in the fold after it
     const next = this.spans[i + 1];
     if (!next) return span.a + span.len;
     const end = start + span.len * k;
-    return p - end < FOLD / 2 ? span.a + span.len : next.a;
+    return p - end < this.fold / 2 ? span.a + span.len : next.a;
   }
 
   /** What is seen at a k and a left edge, as the moments at the two edges; everything seen: none. */
@@ -159,7 +164,7 @@ export class Axis {
     const [from, to] = a <= b ? [a, b] : [b, a];
     const length = this.u(to) - this.u(from);
     const folds = this.spanOf(to) - this.spanOf(from);
-    const k = Math.min(MOST, Math.max(this.fitK, length > 0 ? (this.room - FOLD * folds) / length : MOST));
+    const k = Math.min(MOST, Math.max(this.fitK, length > 0 ? (this.room - this.fold * folds) / length : MOST));
     const mid = (this.pos(from, k) + this.pos(to, k)) / 2;
     return this.viewAt(k, mid - this.room / 2);
   }

@@ -7,7 +7,7 @@
 // line there, and the talk goes to what was said by then.
 // Left out for the narrow panel: the range bar under the lanes, picking a stretch by dragging along the clock, dragging
 // the white line by its head, and the words of what a stretch of work was asked to do.
-import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor } from "./web/axis.js";
+import { Axis, cluster, fold, marks, MINUTE, unitFor } from "./web/axis.js";
 import { crowded, levelOf, runs as runsOf, runWords } from "./web/digest.js";
 import { crossingsOf, marksOf, momentsOf, movedOf, SPLIT, stretchesOf } from "./web/lanework.js";
 import { turn } from "./web/playhead.js";
@@ -198,7 +198,7 @@ function draw() {
   };
   spans.forEach((span, at) => {
     if (at) {
-      const folded = x(span.a) - FOLD / 2;
+      const folded = x(span.a) - X.fold / 2;
       if (folded > left - 4 && folded < right + 4) titled(make("path", { class: "lane-fold", d: "M" + folded + " 22 V" + bottom }, plot), "30분 넘게 아무도 일하지 않은 시간을 접었습니다");
     }
     label(span.a, true);

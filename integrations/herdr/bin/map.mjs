@@ -393,7 +393,7 @@ function drawTime(lines, cols, rows) {
     for (const mark of marks(span, unit, offset)) label(mark);
   });
   const foldRow = Array(cells).fill(false);
-  spans.forEach((span, n) => { if (n) { const at = Math.floor((axis.x(span.a) - 11) / CELL); if (at >= 0 && at < cells) foldRow[at] = true; } });
+  spans.forEach((span, n) => { if (n) { const at = Math.floor((axis.x(span.a) - axis.fold / 2) / CELL); if (at >= 0 && at < cells) foldRow[at] = true; } });
   lines.push(BOLD + "시간 흐름" + RESET + DIM + " · " + (axis.fitted ? "전체" : clock(axis.at(0)) + " – " + clock(axis.at(axis.room))) + " · 하얀 선 " + clock(lanes.cursor) + RESET);
   lines.push(" ".repeat(NAMES) + " " + DIM + clockRow.join("") + RESET);
   // each lane: what was said, the stretches of work, where context crossed, and what came in from another lane
@@ -467,7 +467,11 @@ function drawTime(lines, cols, rows) {
 function nudge(by) {
   const { axis, whole } = laneAxis(out.columns || 80);
   if (!whole) return;
-  const x = axis.x(lanes.cursor ?? whole.to) + by * CELL;
+  const from = lanes.cursor ?? whole.to;
+  const start = axis.x(from);
+  // a column into a fold wider than two columns is still the moment at its near edge: the line goes on until it is past
+  let x = start + by * CELL;
+  while (axis.at(x) === from && Math.abs(x - start) <= axis.fold + CELL) x += by * CELL;
   const dx = turn(x, 0, axis.room);
   const next = Math.min(Math.max(x, 0), axis.room);
   lanes.cursor = axis.at(next);

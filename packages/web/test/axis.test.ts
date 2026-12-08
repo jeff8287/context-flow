@@ -20,6 +20,23 @@ test("idle time is folded: each span takes its own length, and a fold between tw
   near(axis.x(T + 10 * MINUTE + GAP + 1) - axis.x(T + 10 * MINUTE), FOLD, 1e-6);
 });
 
+test("with more spans than folds of the full width leave room for, the folds take half the room, everything fits and zooming goes closer", () => {
+  // 80 spans, a day apart: 79 folds of the full width would be wider than the room
+  const spans = fold(Array.from({ length: 80 }, (_, n) => T + n * 24 * 60 * MINUTE));
+  const axis = new Axis(spans, 0, 800, null);
+  assert.ok(axis.fold < FOLD);
+  near(axis.fold * 79, 400, 1e-6);
+  assert.ok(axis.fitted);
+  near(axis.x(T), 0);
+  near(axis.x(T + 79 * 24 * 60 * MINUTE + LEAST), 800); // the last span ends at the right edge
+  const view = axis.zoom(1.6, 400)!;
+  assert.ok(view);
+  const zoomed = new Axis(spans, 0, 800, view);
+  assert.ok(!zoomed.fitted);
+  assert.equal(zoomed.fold, axis.fold); // a fold keeps its width when zoomed
+  near(zoomed.x(axis.at(400)), 400, 2);
+});
+
 test("the place a moment is drawn at gives the moment back", () => {
   const spans = fold([T, T + 20 * MINUTE, T + 5 * 60 * MINUTE, T + 5 * 60 * MINUTE + 8 * MINUTE]);
   for (const view of [null, { from: T + 2 * MINUTE, to: T + 5 * 60 * MINUTE + MINUTE }]) {

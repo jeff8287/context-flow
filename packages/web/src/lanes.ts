@@ -12,7 +12,7 @@
 // what went along it, as on the map.
 import * as d3 from "d3";
 import type { ItemHead, Session } from "../../core/src/model.ts";
-import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
+import { Axis, cluster, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
 import { crossingsOf, marksOf, momentsOf, movedOf, SPLIT, stretchesOf } from "./lanework.ts";
 import { turn } from "./playhead.ts";
@@ -293,7 +293,7 @@ export function drawLanes() {
   };
   spans.forEach((span, at) => {
     if (at) {
-      const fold = x(span.a) - FOLD / 2;
+      const fold = x(span.a) - X.fold / 2;
       if (fold > left - 4 && fold < right + 4) plot.append("path").attr("class", "lane-fold").attr("d", "M" + fold + " 24 V" + bottom);
     }
     label(span.a, true);
