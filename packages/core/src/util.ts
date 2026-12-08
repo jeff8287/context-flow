@@ -77,3 +77,23 @@ export function ms(value: unknown): number {
   }
   return 0;
 }
+
+/** make, done one at a time for each key. Whoever asks while one is being made waits for the next, which starts when
+ *  that one is done and is shared by all who asked meanwhile. So each gets one made after it asked, and many asking at
+ *  once (the screens of a project, after the server starts or its records change) cost two makes at most. */
+export function oneAtATime<T>(make: (key: string) => Promise<T>): (key: string) => Promise<T> {
+  const lines = new Map<string, { now: Promise<T>; next?: Promise<T> }>();
+  const start = (key: string): Promise<T> => {
+    const now = make(key).finally(() => {
+      if (lines.get(key)?.now === now) lines.delete(key);
+    });
+    lines.set(key, { now });
+    return now;
+  };
+  return (key) => {
+    const line = lines.get(key);
+    if (!line) return start(key);
+    line.next ??= line.now.then(() => start(key), () => start(key));
+    return line.next;
+  };
+}

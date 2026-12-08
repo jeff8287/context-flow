@@ -28,7 +28,7 @@ import { standalonePage } from "../src/standalone.ts";
 import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
 import { acpFailure, startNew, type Turn } from "../src/talk.ts";
 import { update, updateState } from "../src/update.ts";
-import { forks, keepsModel, runsLike, starts, talks, typed } from "../src/util.ts";
+import { forks, keepsModel, oneAtATime, runsLike, starts, talks, typed } from "../src/util.ts";
 import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
@@ -42,6 +42,36 @@ const session = (id: string, more: Partial<Session> = {}): Session => ({
 test("what the client wraps around a prompt is not what the user typed", () => {
   assert.equal(typed("<environment_context>\n  <cwd>/x</cwd>\n</environment_context>\n<note a=\"1\">y</note>\n이 줄만 남는다"), "이 줄만 남는다");
   assert.equal(typed("a < b 인 경우를 고쳐줘"), "a < b 인 경우를 고쳐줘");
+});
+
+test("a map is made one at a time for each project: who asks meanwhile shares the next, made after they asked, and a failure is only its asker's", async () => {
+  const calls: { key: string; finish: (fail?: boolean) => void }[] = [];
+  const read = oneAtATime((key: string) => new Promise<string>((resolve, reject) => {
+    const n = calls.length + 1;
+    calls.push({ key, finish: (fail = false) => (fail ? reject(new Error("no " + n)) : resolve(key + n)) });
+  }));
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const first = read("a");
+  const meanwhile = [read("a"), read("a"), read("a")];
+  const beside = read("b");
+  assert.deepEqual(calls.map((one) => one.key), ["a", "b"]); // the three wait; another project is made beside it
+  calls[0].finish();
+  assert.equal(await first, "a1");
+  await tick();
+  assert.deepEqual(calls.map((one) => one.key), ["a", "b", "a"]); // one more, for all three
+  calls[2].finish();
+  assert.deepEqual(await Promise.all(meanwhile), ["a3", "a3", "a3"]);
+  calls[1].finish();
+  assert.equal(await beside, "b2");
+  // with none being made it starts at once; one that fails fails its asker, and who waited for the next still gets one
+  const failing = read("a");
+  const after = read("a");
+  assert.equal(calls.length, 4);
+  calls[3].finish(true);
+  await assert.rejects(failing, /no 4/);
+  await tick();
+  calls[4].finish();
+  assert.equal(await after, "a5");
 });
 
 test("a Codex rollout gives prompts, answers and one change per file, and says where it was forked from", async () => {

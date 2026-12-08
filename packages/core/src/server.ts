@@ -30,7 +30,7 @@ import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
-import { forks, oneLine, STARTING, starts, talks, within } from "./util.ts";
+import { forks, oneAtATime, oneLine, STARTING, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -191,7 +191,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     });
   };
   // wanted: a project (its id, a folder of it, or its name), or several put on one map (their ids, joined by commas)
-  const read = async (wanted: string): Promise<Built | null> => {
+  const build = async (wanted: string): Promise<Built | null> => {
     const { projects, assigned, from } = readProjects();
     const chosen = findProjects(wanted, projects);
     if (!chosen.length) return null;
@@ -215,6 +215,11 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     for (const screen of screens) if (screen.key === made.snapshot.project.id) screen.interest.settle(knownOf(made));
     return made;
   };
+  // A map is made from every record of its projects. A record read before is kept while its file stays the same, but
+  // the first map after the server starts takes a few seconds in a big project, and the screens of a project ask for it
+  // together (after the server starts, when its records change). One is made at a time, and those who ask while it is
+  // made share the next, so that they do not each read every record at once and hold each other up.
+  const read = oneAtATime(build);
   // A session can be on several maps that were read (its project alone, and beside another). The one read last knows
   // the most, so that is the one asked about a session or an item.
   const newestFirst = () => [...built.values()].sort((one, other) => other.snapshot.madeAt - one.snapshot.madeAt);
