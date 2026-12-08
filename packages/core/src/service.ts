@@ -42,7 +42,9 @@ export function servicePlist(options: { node: string; cli: string; port: number;
     "  <key>RunAtLoad</key><true/>",
     // brought up again if it falls over, left alone when it was stopped on purpose
     "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
-    "  <key>ProcessType</key><string>Background</string>",
+    // an ordinary process's share of the CPU and the disk, since the screens and the plugins wait for what it reads. As
+    // a Background one macOS slowed its first map of a big project about threefold (16 seconds where it takes 5).
+    "  <key>ProcessType</key><string>Standard</string>",
     "  <key>StandardOutPath</key><string>" + xml(options.log) + "</string>",
     "  <key>StandardErrorPath</key><string>" + xml(options.log) + "</string>",
     "</dict>",

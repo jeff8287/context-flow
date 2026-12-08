@@ -826,6 +826,7 @@ test("the agent that keeps the server up says what to run, where, and with which
   assert.ok(plist.includes("<key>PATH</key><string>/opt/n&amp;v/bin:/usr/bin</string>")); // written so that the file stays well formed
   assert.ok(plist.includes("<key>CONTEXT_FLOW_CLAUDE</key><string>/claude &amp; tools/bin/claude</string>") && plist.includes("<key>CLAUDE_CONFIG_DIR</key><string>/my profile</string>"));
   assert.ok(plist.includes("<key>RunAtLoad</key><true/>") && plist.includes("<key>SuccessfulExit</key><false/>")); // up at login, up again after a fall, not after being stopped
+  assert.ok(plist.includes("<key>ProcessType</key><string>Standard</string>")); // macOS does not slow it as it does a background job
   // Preserve the chosen Claude program even when Node's directory also has one.
   const bin = join(scratchDir, "claude-bin");
   mkdirSync(bin, { recursive: true });
