@@ -10,14 +10,18 @@ import { join } from "node:path";
 export const flowHome = () => process.env.CONTEXT_FLOW_HOME ?? join(homedir(), ".context-flow");
 /** The server's address: the one given, CONTEXT_FLOW_URL, or the one "npm run serve" and the service use. */
 export const flowUrl = (url = process.env.CONTEXT_FLOW_URL) => (url || "http://127.0.0.1:8801").replace(/\/+$/, "");
+/** How long a request waits for the server's answer. The server makes the map (for pieces set to wait and pieces sent
+ *  too) from every record of the project: the first one after it starts takes a few seconds in a big project, and up to
+ *  twice that while the screens of the project ask for it together. The Orca panel waits for its worker 20 seconds. */
+const WAIT = 15_000;
 
 /** GET a path of the API and its answer. Throws with the server's own reason when it says no. */
-export async function ask(path, { base = flowUrl(), timeoutMs = 8000 } = {}) {
+export async function ask(path, { base = flowUrl(), timeoutMs = WAIT } = {}) {
   return answerOf(await reach(() => fetch(base + path, { signal: AbortSignal.timeout(timeoutMs) }), base));
 }
 
 /** POST to a path of the API, with the key, and its answer. */
-export async function tell(path, payload, { base = flowUrl(), timeoutMs = 8000 } = {}) {
+export async function tell(path, payload, { base = flowUrl(), timeoutMs = WAIT } = {}) {
   let key;
   try {
     key = readFileSync(join(flowHome(), "api-token"), "utf8").trim();

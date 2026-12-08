@@ -14,7 +14,7 @@ Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플�
 
 ## 두 플러그인이 함께 쓰는 것
 
-- **Context Flow 서버.** 지도, 대화, 바구니, 조각 걸기는 모두 서버의 로컬 API(`http://127.0.0.1:8801`)로 합니다. 쓰기 요청에는 서버가 만든 키(`~/.context-flow/api-token`)를 보입니다([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)의 '로컬 API').
+- **Context Flow 서버.** 지도, 대화, 바구니, 조각 걸기는 모두 서버의 로컬 API(`http://127.0.0.1:8801`)로 합니다. 쓰기 요청에는 서버가 만든 키(`~/.context-flow/api-token`)를 보입니다([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)의 '로컬 API'). 서버의 답은 15초까지 기다립니다. 서버가 막 뜬 뒤 큰 프로젝트의 지도는 처음 만드는 데 몇 초가 걸리고, 같은 프로젝트를 여러 화면이 함께 물으면 앞의 지도가 끝나기를 기다렸다가 다음 지도를 함께 받기 때문입니다. Orca 패널이 워커를 기다리는 20초보다는 짧습니다.
 - **조각의 길.** 어느 길로 가든 조각은 Context Flow의 표식(`<context-piece id="…">`)과 함께 받는 세션의 프롬프트에 들어가고, 그 세션의 기록에서 표식이 발견될 때 지도에 실선이 생깁니다. 걸어 둔 조각은 서버의 대기함(`~/.context-flow/pending`)에 있고, 먼저 가져가는 쪽(플러그인의 `/api/take` 또는 에이전트 쪽 훅)만 싣습니다. 그래서 둘이 함께 설치돼 있어도 한 번만 실립니다.
 - **바구니.** Context Flow 화면과 같은 바구니입니다. 한쪽에서 담은 조각이 다른 쪽에도 보입니다.
 - **BizRouter 조회.** [shared/bizrouter.mjs](shared/bizrouter.mjs) 한 곳에 있습니다. 사용량 조회 전용 키(`sk-br-usage-v1-`)로 `GET /billing`을 부르고, 선불 조직은 보유 크레딧을, 후불 조직은 미청구 사용액을 `BizRouter ₩12,345 · 14:32` 꼴로 보입니다. 키는 로그와 화면에 남기지 않습니다.
@@ -34,4 +34,5 @@ Orca 1.4.295, Herdr 0.9.5, Claude Code 2.1.337(Haiku)로 확인한 것과 하지
 - BizRouter. 실제 키가 없어 대역 서버(`CONTEXT_FLOW_BIZROUTER_URL`)와 가짜 키로 시험했습니다. Herdr 탭 줄과 지도 머리에 `BizRouter ₩48,211 · 20:42`가 떴고, 대역 서버를 끄자 마지막 값에 '조회 실패'가 붙었고, 키를 지우자 '키 없음'이 됐습니다. 키는 플러그인 로그와 상태 파일에 남지 않았습니다. Orca 상태 표시줄은 '키 없음'까지만 화면에서 봤고, 값 표시는 워커 시험의 대역으로만 확인했습니다. Orca 워커에는 조회 주소를 바꾸는 설정이 없습니다.
 - 사람이 친 말. Orca 패널에서 Orca 터미널 탭의 Claude Code 세션에 조각을 걸고, 그 터미널에 사람이 말을 쳤습니다. Orca의 `agent.prompt.before`는 불리지 않았고, Claude Code의 Context Flow 훅이 조각을 실어 Claude가 그 문장을 답했습니다. 전달은 `via: hook`으로 적혔고 지도에 실선이 생겼습니다.
 - 확인하지 못한 것. BizRouter `/billing`의 주소(`BILLING_URL`)와 응답 필드 이름(`credit_balance_krw`, `outstanding_balance_krw`)은 실제 키나 문서 원문으로 확인하지 못했습니다. 후불 조직의 `outstanding_balance_krw`만 문서 예시에서 봤습니다. Codex 세션으로는 시험하지 않았습니다.
+- 큰 프로젝트에서 '서버가 답하지 않습니다'. 서버가 막 뜬 뒤 여러 화면이 같은 프로젝트의 지도를 함께 물으면, 서버가 화면마다 지도를 따로 만들며 서로 늦춰 8초를 넘겼습니다. 이 컴퓨터의 기록으로 서버를 새로 띄우고 플러그인의 `ask()`로 지도를 동시에 물었습니다. dataviz(세션 161개)를 여섯 번 물으면 고치기 전에는 여섯 모두 8초에 '답하지 않습니다'로 끝났고, 지금은 모두 2.7초에 받습니다. dataviz와 SIGMOD 2027(세션 129개)을 여섯 번씩 함께 물으면 고치기 전에는 열두 번 모두 끊겼고, 지금은 4.3초와 5.5초에 받습니다. 한 프로젝트를 처음 읽는 데는 가장 큰 SIGMOD 2027이 3.4초 걸렸습니다. Herdr pane과 Orca 패널을 띄워 놓고 재현하지는 않았습니다(2026-12-08).
 - Orca에서 막힌 것은 [orca/README.md](orca/README.md#orca에서-막힌-것)에 있습니다.
