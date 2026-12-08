@@ -8,6 +8,7 @@ import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
+import { offerTour, settleTour } from "./tour.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
@@ -1067,6 +1068,7 @@ function wireUpdate() {
 }
 
 (async function start() {
+  settleTour(); // before the screen's settings are read: the person's own are put back once a tour is over
   theme();
   // in a very narrow window the list of sessions would leave the map no room: it starts folded away, behind its button
   if (window.innerWidth < 600) el<HTMLElement>("app").classList.add("side-off");
@@ -1094,6 +1096,7 @@ function wireUpdate() {
   icon("io", ICON.io);
   icon("refresh", ICON.refresh);
   icon("new-float", ICON.fresh);
+  icon("tour", ICON.help);
   el<HTMLElement>("new-session").innerHTML = ICON.fresh + "<span>새 세션</span>";
   el<HTMLElement>("new-session").onclick = openNew;
   el<HTMLElement>("new-float").onclick = openNew;
@@ -1110,6 +1113,7 @@ function wireUpdate() {
     document.title = "맥락 흐름 · " + state.bundle.snapshot.project.name;
     el<HTMLElement>("io").hidden = true;
   }
+  if (!state.alone) void offerTour(); // first of all until it was walked through or skipped (tour.ts)
   icon("theme", ICON.theme);
   icon("fit", ICON.fit);
   icon("zoom-in", ICON.plus);

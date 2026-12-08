@@ -28,6 +28,7 @@ import { standalonePage } from "./standalone.ts";
 import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
+import { makeTour, markTour } from "./tour.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
 import { forks, oneAtATime, oneLine, STARTING, starts, talks, within } from "./util.ts";
@@ -140,6 +141,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   let updating = false;
   let bound = port;
   apiToken(); // made now, so that a plugin finds it as soon as the server is up
+  // the first-run tour is offered by the server that knows the code it runs: its own process is started from there
+  const tour = checkout ? makeTour(join(checkout, "demo", "tour.ts"), webDir, () => bound) : null;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
   const screens = new Set<Screen>();
@@ -236,9 +239,41 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       const host = request.headers.host ?? "";
       const mine = host === "127.0.0.1:" + bound || host === "localhost:" + bound;
       if (url.pathname.startsWith("/api/") && !mine) return send(403, { error: "이 컴퓨터의 화면에서만 씁니다" });
+      // A screen on the first-run tour is answered by the tour's own server, but for what is asked of the tour itself
+      // (tour.ts). The cookie of a tour that is over is taken off, and the screen is answered from the person's records.
+      if (tour && !url.pathname.startsWith("/api/tour")) {
+        const on = tour.carries(request);
+        if (on === "stale") response.setHeader("set-cookie", tour.end(request));
+        else if (on) {
+          if (request.method === "POST" && request.headers.origin !== "http://" + host) return send(403, { error: "이 화면에서 보낸 요청만 받습니다" });
+          return tour.forward(request, response);
+        }
+      }
       if (request.method === "POST") {
         if ((request.headers.origin !== "http://" + host && !keyed(request)) || !String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(403, { error: "이 화면에서 보낸 요청만 받습니다" });
         const asked = await body(request);
+        if (url.pathname.startsWith("/api/tour/")) {
+          if (!tour) return send(404, { error: "이 서버에는 둘러보기가 없습니다" });
+          if (url.pathname === "/api/tour/progress") {
+            const progress = tour.reach(request, asked.app, asked.value);
+            return progress ? send(200, { progress }) : send(400, { error: "둘러보는 중인 화면이 아닙니다" });
+          }
+          if (url.pathname === "/api/tour/end") {
+            // walked through to its end, or left before it: either way it is not offered first again
+            markTour(asked.how === "done" ? "done" : "skipped");
+            response.setHeader("set-cookie", tour.end(request));
+            return send(200, { ok: true });
+          }
+          if (url.pathname === "/api/tour/start") {
+            try {
+              response.setHeader("set-cookie", await tour.start());
+              return send(200, { ok: true });
+            } catch (error) {
+              return send(500, { error: error instanceof Error ? error.message : String(error) });
+            }
+          }
+          return send(404, { error: "없습니다" });
+        }
         if (url.pathname === "/api/claude/plugin") {
           try {
             await installClaudePlugin();
@@ -623,6 +658,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       }
       if (request.method !== "GET") return send(405, { error: "받지 않는 요청입니다" });
       if (url.pathname === "/api/basket") return send(200, { pieces: readBasket() });
+      if (url.pathname === "/api/tour") return send(200, tour ? tour.state(request) : { offered: false });
       if (url.pathname === "/api/update") return checkout ? send(200, await updateState(checkout)) : send(404, { error: "없습니다" });
       if (url.pathname === "/api/folders") {
         // The folders in one, for choosing where a session is begun from the disk (the first one, or one outside the
@@ -879,6 +915,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       clearInterval(tidying);
       clearInterval(looking);
       watcher.close();
+      tour?.stop();
       for (const turn of turns.values()) if (!turn.done) turn.stop();
       letGo();
       server.close(() => resolve());

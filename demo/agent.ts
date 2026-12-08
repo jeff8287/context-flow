@@ -12,6 +12,8 @@
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
 //                                 Gemini app's conversation is spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
+// The first-run tour (demo/tour.ts) names a file of answers set beforehand in CONTEXT_FLOW_DEMO_ANSWERS: a request
+// that has one of its words in it is given that answer instead.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -76,8 +78,19 @@ function hooked(session: string, prompt: string, cwd: string, record: string, cl
   }
 }
 
-/** The answer: the request and the pieces, said back. */
+/** The answer set beforehand for a request, if there is a file of them (CONTEXT_FLOW_DEMO_ANSWERS) and one fits:
+ *  when: words the request has in it; say: the answer. */
+function setAnswer(prompt: string): string | null {
+  const path = process.env.CONTEXT_FLOW_DEMO_ANSWERS;
+  if (!path) return null;
+  const set: { when: string; say: string }[] = JSON.parse(readFileSync(path, "utf8"));
+  return set.find((one) => typedOf(prompt).includes(one.when))?.say ?? null;
+}
+
+/** The answer: the request and the pieces, said back (or the answer set beforehand for it). */
 function answer(prompt: string, added: string, edited: "done" | "refused" | null, extra: Extra = { pictures: [] }): string {
+  const set = setAnswer(prompt);
+  if (set !== null) return set;
   const pieces = [...(prompt + "\n" + added).matchAll(PIECE)].map((found) => ({ from: found[2], kind: found[3], text: found[4] }));
   const typed = typedOf(prompt);
   const out = ["(데모 에이전트의 답입니다. 실제 모델은 돌지 않고, 받은 것을 그대로 되짚어 말합니다.)", ""];
