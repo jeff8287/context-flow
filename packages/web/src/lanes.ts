@@ -11,12 +11,13 @@
 // of sight; dragged by its head, the talk goes along with it. A line of context that moved, pressed, shows in the pane
 // what went along it, as on the map.
 import * as d3 from "d3";
-import type { ItemHead, Link, Session } from "../../core/src/model.ts";
-import { Axis, cluster, FOLD, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
+import type { ItemHead, Session } from "../../core/src/model.ts";
+import { Axis, cluster, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
+import { crossingsOf, marksOf, momentsOf, movedOf, SPLIT, stretchesOf } from "./lanework.ts";
 import { turn } from "./playhead.ts";
 import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
-import { endPlace, turnsBySession } from "./turns.ts";
+import { turnsBySession } from "./turns.ts";
 
 const PITCH = 32;
 /** Marks or stretches of work nearer than this on the screen are drawn as one. */
@@ -25,8 +26,6 @@ const APART = 6;
 const STEP = 1.6;
 /** Room under the lanes for the range bar. */
 const BAR = 18;
-/** What split a session off: what a lane zoomed out furthest still shows. */
-const SPLIT = new Set<Link["kind"]>(["fork", "spawn"]);
 
 /** What is seen; none: everything. */
 let view: View | null = null;
@@ -242,7 +241,7 @@ export function drawLanes() {
   // work is doing something now.
   const now = Date.now();
   const busy = chosen.some((session) => session.activity === "running");
-  const spans = fold(heads.map((item) => item.at).concat(chosen.map((session) => session.startedAt), busy ? [now] : []));
+  const spans = fold(momentsOf(snap.items, chosen, now));
   const left = width < 620 ? 136 : 212;
   const right = width - 22;
   const room = right - left;
@@ -294,7 +293,7 @@ export function drawLanes() {
   };
   spans.forEach((span, at) => {
     if (at) {
-      const fold = x(span.a) - FOLD / 2;
+      const fold = x(span.a) - X.fold / 2;
       if (fold > left - 4 && fold < right + 4) plot.append("path").attr("class", "lane-fold").attr("d", "M" + fold + " 24 V" + bottom);
     }
     label(span.a, true);
@@ -315,14 +314,8 @@ export function drawLanes() {
   // where context went to or came from another session, by session: the places a lane zoomed out keeps. Each is at the
   // turn the map's dot for it is at (turns.ts): a fork made later from an earlier answer stands at the end of that answer's turn.
   const turns = turnsBySession(snap.items);
-  const moves = new Map<string, { at: number; item?: string; link: Link; other: string; out: boolean }[]>();
-  for (const link of snap.links) {
-    const from = owner(link.from.sessionId);
-    const to = owner(link.to.sessionId);
-    if (!from || !to || from.id === to.id) continue;
-    if (ids.has(from.id)) moves.set(from.id, [...(moves.get(from.id) ?? []), { ...endPlace(link, "from", turns.get(from.id) ?? []), link, other: to.id, out: true }]);
-    if (ids.has(to.id)) moves.set(to.id, [...(moves.get(to.id) ?? []), { ...endPlace(link, "to", turns.get(to.id) ?? []), link, other: from.id, out: false }]);
-  }
+  const ownerId = (id: string) => owner(id)?.id;
+  const moves = crossingsOf(snap.links, ids, ownerId, turns);
   const levels = new Map<string, Level>();
 
   for (const session of chosen) {
@@ -345,16 +338,11 @@ export function drawLanes() {
     marked.append("path").attr("class", "lane-line").attr("d", "M" + x(mine[0].at) + " " + y + " H" + x(mine[mine.length - 1].at));
     // a stretch of work runs from a request to what came of it, until the next request; stretches nearer than a few
     // pixels are one, so that zooming in parts them
-    const stretches: { a: number; b: number; first: ItemHead }[] = [];
-    for (const item of mine) {
-      const last = stretches[stretches.length - 1];
-      if (last && item.kind !== "prompt") last.b = item.at;
-      else stretches.push({ a: item.at, b: item.at, first: item });
-    }
+    const stretches = stretchesOf(mine);
     // with too little room for its turns, the lane is drawn by where context moved, or only by where it was split (digest.ts)
     const inside = (at: number) => Math.min(Math.max(x(at), left), right);
     const wide = inside(mine[mine.length - 1].at) - inside(mine[0].at);
-    const places = (moves.get(session.id) ?? []).sort((a, b) => a.at - b.at);
+    const places = moves.get(session.id) ?? [];
     const level = levelOf(wide, stretches.filter((stretch) => seen(stretch.a, 0)).length, places.filter((place) => seen(place.at, 0)).length);
     levels.set(session.id, level);
     if (level !== "turns") {
@@ -414,8 +402,7 @@ export function drawLanes() {
       }
     }
     // marks nearer than a few pixels are one mark; pressed, it zooms in on them
-    const kinds = { prompt: [] as ItemHead[], answer: [] as ItemHead[], change: [] as ItemHead[] };
-    for (const item of mine) if (item.kind !== "answer" || item.final) kinds[item.kind].push(item);
+    const kinds = marksOf(mine);
     for (const [kind, items] of Object.entries(kinds) as [keyof typeof kinds, ItemHead[]][]) {
       for (const group of cluster(items.filter((item) => seen(item.at)), (item) => x(item.at), APART)) {
         const at = x(group[0].at);
@@ -439,11 +426,12 @@ export function drawLanes() {
     }
   }
   // context that moved, drawn where it arrived in time
-  for (const link of snap.links) {
-    const child = owner(link.to.sessionId);
-    const parent = owner(link.from.sessionId);
-    if (!child || !parent || child.id === parent.id || link.to.sessionId !== child.id) continue;
-    if (!ids.has(child.id) || !ids.has(parent.id) || !seen(link.to.at)) continue;
+  const byId = new Map(chosen.map((session) => [session.id, session]));
+  for (const moved of movedOf(snap.links, ids, ownerId)) {
+    const link = moved.link;
+    const child = byId.get(moved.to)!;
+    const parent = byId.get(moved.from)!;
+    if (!seen(moved.at)) continue;
     // a lane drawn by its splits only has no place for other context that moved
     if (!SPLIT.has(link.kind) && (levels.get(child.id) === "splits" || levels.get(parent.id) === "splits")) continue;
     const to = 46 + chosen.indexOf(child) * PITCH;

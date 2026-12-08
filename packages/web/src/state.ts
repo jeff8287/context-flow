@@ -4,9 +4,9 @@ import { assignColours, colourHistory, emptySession as empty, mainSession as top
 import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 
 import { receivedBands, type ReceivedBand } from "./received.ts";
+import { CLIENT, KIND, LINK } from "./words.ts";
 
-export const KIND = { prompt: "지시", answer: "답변", change: "변경" } as const;
-export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" } as const;
+export { CLIENT, KIND, LINK };
 /** What each client calls what carries this tool's hook. */
 export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
@@ -14,8 +14,6 @@ export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "
 export const stateWord = (session: Session) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : STATUS[session.activity]);
 /** For how many minutes a session at work has written nothing: a long command, or a wait nobody has noticed. */
 export const quietFor = (session: Session, now: number) => (session.activity === "running" ? Math.max(0, Math.floor((now - session.updatedAt) / 60_000)) : 0);
-/** A link's kind in a word, for the label on its line. */
-export const LINK: Record<LinkKind, string> = { fork: "갈라짐", spawn: "새로 만듦", subagent: "서브에이전트", side: "곁가지", import: "가져옴", handoff: "넘기기", transfer: "전달", paste: "붙여넣기" };
 export const MINUTE = 60_000;
 
 /** Context that moved from one session to another: every recorded link between the two, in that direction. One line on the map.

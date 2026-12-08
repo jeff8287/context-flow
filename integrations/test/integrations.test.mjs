@@ -1,12 +1,12 @@
 // The Orca and the Herdr plugin carry their own copies of the files they share, and read BizRouter's balance the same
 // way: from a stand-in that answers as BizRouter's /billing does, since a test has no key of its own.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { COPIES } from "../sync.mjs";
+import { asScript, COPIES, SCREEN, SCREEN_PLACES } from "../sync.mjs";
 import { BalanceError, balanceLine, readBalance } from "../shared/bizrouter.mjs";
 
 const here = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,6 +17,18 @@ test("each plugin's copy of a shared file is the file itself (node integrations/
     const source = readFileSync(join(here, "shared", name), "utf8");
     for (const place of places) assert.equal(readFileSync(join(here, place), "utf8"), source, place + " differs from shared/" + name);
   }
+});
+
+test("each plugin's copy of the screen's modules is the module with its types taken out, and nothing else is kept beside them", async () => {
+  for (const [place, ending] of Object.entries(SCREEN_PLACES)) {
+    const made = SCREEN.map((source) => basename(source, ".ts") + ending);
+    assert.deepEqual(readdirSync(join(here, place)).sort(), [...made].sort(), place + " holds other files than the screen's modules");
+    for (const source of SCREEN) assert.equal(readFileSync(join(here, place, basename(source, ".ts") + ending), "utf8"), asScript(source, ending), place + "/" + basename(source, ".ts") + ending + " differs from " + source + " (node integrations/sync.mjs)");
+  }
+  // the copies run as they are: the way of a piece, worked out by the Herdr pane's copy as the screen works it out
+  const way = await import("../herdr/lib/web/way.mjs");
+  const rows = way.wayOf({ piece: { sessionId: "b", itemId: "b:1", start: 0, end: 2 }, text: "합계", steps: [] }, new Map([["b:1", { id: "b:1", sessionId: "b", kind: "prompt", at: 5 }]]), 0);
+  assert.deepEqual(rows.map((row) => row.note), ["따라가는 조각 · 지시"]);
 });
 
 test("BizRouter's balance is read with the usage key alone: credit held, or used and not yet billed; a failure says why without the key", async () => {

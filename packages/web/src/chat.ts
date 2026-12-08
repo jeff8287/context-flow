@@ -18,10 +18,12 @@ import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
-import { GAP } from "./axis.ts";
 import { INLINE } from "./inline.ts";
-import { doingAt, rowAt, topOf } from "./playhead.ts";
+import { doingWords } from "./lanework.ts";
+import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
+import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
+import { ofText, STANDS } from "./words.ts";
 
 type Said = Item & { more?: number };
 const TICK = String.fromCharCode(96);
@@ -103,8 +105,7 @@ let othersShut = false;
 /** What a session was doing at the moment of the white line, in a line; nothing: it was idle then. */
 function doing(id: string): string {
   if (moment === null || !state.snap) return "";
-  const done = doingAt(state.snap.items.filter((item) => item.sessionId === id), moment, GAP);
-  return done ? KIND[done.kind] + " · " + done.label : "";
+  return doingWords(state.snap.items, id, moment);
 }
 
 /** The other sessions on the time drawer, folded over the talk: each a line, pressed to open it at the moment of the
@@ -1941,11 +1942,6 @@ async function rejoin(id: string) {
 
 // ---------- context: what a session took and gave, and what went along a line ----------
 
-const STANDS: Partial<Record<Link["kind"], string>> = { fork: "갈라져 나올 때까지의 대화 전체", spawn: "새 세션을 만들며 건넨 요청", import: "가져와 이어 쓴 대화 전체", handoff: "Orca에서 넘겨받은 대화 전체(기록 파일)" };
-/** Whether a link is of a piece of text (and not of a whole conversation). */
-const ofText = (link: Link) => link.kind === "transfer" || link.kind === "paste";
-const fromSpan = (link: Link): Span | undefined => (link.from.start !== undefined && link.from.end !== undefined ? { start: link.from.start, end: link.from.end, parts: link.parts?.map((part) => part.from) } : undefined);
-const toSpan = (link: Link): Span | undefined => (link.to.start !== undefined && link.to.end !== undefined ? { start: link.to.start, end: link.to.end, parts: link.parts?.map((part) => part.to) } : undefined);
 /** Follow the piece a link carried. */
 const follow_ = (link: Link) => act.openTrace({ sessionId: link.from.sessionId, itemId: link.from.itemId!, start: link.from.start ?? 0, end: link.from.end ?? 1e9 }, link.excerpt ?? "");
 
@@ -2169,25 +2165,19 @@ export function drawTrace() {
   head.append(title, close);
   const list = h("div", "ctx trace");
   const heads = new Map(state.snap!.items.map((item) => [item.id, item]));
-  const where = (itemId?: string) => {
-    const item = itemId ? heads.get(itemId) : undefined;
-    if (item) return KIND[item.kind] + (item.kind === "change" && item.path ? " · " + item.path.split("/").pop() : "");
-    // a stop in what its session said and then left behind: it is in no snapshot, and the way says what it is
-    const behind = itemId ? trace.left?.[itemId] : undefined;
-    return behind ? KIND[behind.kind] + " · 고치거나 되감기 전의 말" : "";
-  };
-  /** far: the stop is a session of a project that is not on the map. The way ends there for now: a press puts that
-   *  project on the map and follows the piece again, on through it. */
-  const stop = (sessionId: string, itemId: string | undefined, at: number, text: string, span: Span | undefined, note: string, depth = 0, self = false, far?: TraceStep["far"]) => {
-    const card = h("button", "trace-stop" + (self ? " self" : "") + (far ? " far" : ""));
-    card.style.setProperty("--c", far ? "var(--tie)" : colorOf(mapId(sessionId)));
-    card.style.marginLeft = depth * 16 + "px";
+  /** A stop of a project that is not on the map ends the way for now: a press puts that project on the map and
+   *  follows the piece again, on through it. */
+  const stop = (row: Stop) => {
+    const far = row.far;
+    const card = h("button", "trace-stop" + (row.self ? " self" : "") + (far ? " far" : ""));
+    card.style.setProperty("--c", far ? "var(--tie)" : colorOf(mapId(row.sessionId)));
+    card.style.marginLeft = row.depth * 16 + "px";
     const meta = h("span", "trace-meta");
-    meta.append(h("span", "sw " + (far?.client ?? state.sessions.get(sessionId)?.client ?? "codex")), h("b", "", far ? far.title || "다른 프로젝트의 세션" : name(mapId(sessionId))), h("span", "ctx-when", day(at) + " " + clock(at)));
+    meta.append(h("span", "sw " + (far?.client ?? state.sessions.get(row.sessionId)?.client ?? "codex")), h("b", "", far ? far.title || "다른 프로젝트의 세션" : name(mapId(row.sessionId))), h("span", "ctx-when", day(row.at) + " " + clock(row.at)));
     card.append(meta);
-    if (far) card.append(h("span", "trace-note", "프로젝트 " + (far.projectName || "다른 곳") + " · 지도에 없음 · 누르면 함께 올려 이어 따라갑니다"));
-    else if (note) card.append(h("span", "trace-note", note));
-    if (text) card.append(h("span", "trace-text", text));
+    if (far) card.append(h("span", "trace-note", farNote(far) + " · 누르면 함께 올려 이어 따라갑니다"));
+    else if (row.note) card.append(h("span", "trace-note", row.note));
+    if (row.text) card.append(h("span", "trace-text", row.text));
     if (far) {
       card.title = "프로젝트 ‘" + far.projectName + "’를 지도에 함께 올리고, 이 조각의 길을 그 안까지 이어 따라갑니다";
       card.onclick = async () => {
@@ -2198,31 +2188,21 @@ export function drawTrace() {
       return card;
     }
     card.title = "이 대화의 그 자리 열기";
-    card.onclick = () => act.openChat(sessionId, itemId, span);
-    card.onpointerenter = () => act.hover(mapId(sessionId));
+    card.onclick = () => act.openChat(row.sessionId, row.itemId, row.span);
+    card.onpointerenter = () => act.hover(mapId(row.sessionId));
     card.onpointerleave = () => act.hover(null);
     return card;
   };
-  const hop = (step: TraceStep, depth = 0) => {
-    const link = step.link;
-    const row = h("div", "trace-hop" + (link.grade === "paste" ? " found" : "") + (step.dir === "onward" ? " on" : ""));
-    row.style.setProperty("--c", step.far && step.dir === "back" ? "var(--tie)" : colorOf(mapId(link.from.sessionId))); // what came from off the map has no colour here
-    row.style.marginLeft = 16 + depth * 16 + "px";
-    row.append(link.kind === "paste" ? "붙여넣기 흔적 · " + (link.chars ?? 0).toLocaleString() + "자 같음" : link.kind === "transfer" ? "조각으로 보냄" + (step.far ? " · 프로젝트 사이" : "") : LINK[link.kind]);
-    return row;
+  const hop = (row: Hop) => {
+    const made = h("div", "trace-hop" + (row.found ? " found" : "") + (row.onward ? " on" : ""));
+    made.style.setProperty("--c", row.from ? colorOf(mapId(row.from)) : "var(--tie)");
+    made.style.marginLeft = 16 + row.depth * 16 + "px";
+    made.append(row.words);
+    return made;
   };
-  const carried = (link: Link) => (ofText(link) ? link.excerpt ?? "" : STANDS[link.kind] ?? "");
-  back.forEach((step, at) => {
-    const link = step.link;
-    list.append(stop(link.from.sessionId, link.from.itemId, link.from.at, carried(link), fromSpan(link), (at === 0 ? "처음 나온 곳 · " : "") + where(link.from.itemId), 0, false, step.far), hop(step));
-  });
   const self = state.sessions.get(trace.piece.sessionId);
-  list.append(stop(trace.piece.sessionId, trace.piece.itemId, heads.get(trace.piece.itemId)?.at ?? trace.left?.[trace.piece.itemId]?.at ?? self?.updatedAt ?? 0, trace.text, { start: trace.piece.start, end: trace.piece.end }, "따라가는 조각 · " + where(trace.piece.itemId), 0, true));
-  for (const step of onward) {
-    const link = step.link;
-    // each place it went hangs, set in, under the place it went from: several under one are several ways out of it
-    list.append(hop(step, step.depth - 1), stop(link.to.sessionId, link.to.itemId, link.to.at, carried(link), toSpan(link), where(link.to.itemId) || "세션을 시작하며", step.depth, false, step.far));
-  }
+  // each place it went hangs, set in, under the place it went from: several under one are several ways out of it
+  for (const row of wayOf(trace, heads, self?.updatedAt ?? 0)) list.append(row.stop ? stop(row) : hop(row));
   if (!trace.steps.length) list.append(h("div", "ctx-none", "이 조각이 다른 세션에서 왔거나 다른 세션으로 간 흔적은 찾지 못했습니다."));
   box.append(head, list);
 }

@@ -1,7 +1,13 @@
 // The Context Flow panel. Its frame has no network, so everything comes from the plugin's own worker
 // (worker/main.mjs) through orca.plugin.request: the map of the focused workspace's folder, a session's talk, the
-// basket, and setting pieces to wait for a session.
-"use strict";
+// basket, setting pieces to wait for a session, and the way of a piece. The time flow and the way of a piece are
+// worked out by the screen's own modules (web/, copied by integrations/sync.mjs), so that they say what the screen says.
+import { drawTime, fitAll, readAt, setTime, STEP, timeAt, zoomBy } from "./time.js";
+import { doingWords } from "./web/lanework.js";
+import { rowAt, topOf } from "./web/playhead.js";
+import { assignColours, colourHistory, paint, sessionOwner } from "./web/session-colours.js";
+import { farNote, wayOf } from "./web/way.js";
+import { CLIENT, KIND } from "./web/words.js";
 
 const $ = (id) => document.getElementById(id);
 const h = (tag, cls, text) => {
@@ -10,9 +16,8 @@ const h = (tag, cls, text) => {
   if (text !== undefined) node.textContent = text;
   return node;
 };
-const request = (name, input) => orca.plugin.request(name, input ?? {}, { timeoutMs: 20_000 });
-const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" };
-const KIND = { prompt: "지시", answer: "답변", change: "변경" };
+// Orca takes only JSON as a request's input: a field left undefined (a talk opened at no item or moment) is left out
+const request = (name, input) => orca.plugin.request(name, JSON.parse(JSON.stringify(input ?? {})), { timeoutMs: 20_000 });
 const HOOKLESS = { absent: "이 클라이언트에 Context Flow 플러그인(훅)이 없어 걸어 둔 조각이 실리지 않습니다", untrusted: "Codex에서 Context Flow 훅을 승인해야 실립니다" };
 const CHAT = "Orca 채팅 화면에서 보낸 말은 어떤 hook도 거치지 않아 걸어 둔 조각이 실리지 않습니다. '터미널에서 계속'은 갈라진 새 세션을 만들므로, 터미널에 새로 생긴 세션을 골라 조각을 다시 걸어 주세요";
 /** A session's state in a word, and the colour of its dot. */
@@ -26,6 +31,25 @@ let map = null; // what the worker read: the project, its sessions, the links be
 let chosen = null; // the session picked on the map
 let tab = "talk";
 let pick = null; // the stretch of the talk selected now, as a piece
+let view = "map"; // the map, or the time flow
+let way = null; // the piece being followed: what /api/trace said of it, with the piece and its text
+let onWay = new Set(); // the sessions on its way, by the session each is drawn on
+let known = { everyone: new Map(), heads: new Map(), owner: (id) => id, colour: () => "var(--muted)" };
+
+// ---- what the map holds, as the screen reads it: whose line a session's is, its colour, the items by id
+
+function derive() {
+  const everyone = new Map((map.everyone ?? []).map((one) => [one.id, one]));
+  const owner = (id) => sessionOwner(everyone, id)?.id;
+  const palette = new Map();
+  try {
+    for (const [id, { hue, step }] of assignColours(colourHistory({ sessions: map.everyone ?? [], items: map.items ?? [], links: map.ways ?? [] }))) {
+      palette.set(id, "light-dark(" + paint("light", hue, step) + ", " + paint("dark", hue, step) + ")");
+    }
+  } catch { /* no colours: the lanes are drawn in the muted colour */ }
+  known = { everyone, heads: new Map((map.items ?? []).map((item) => [item.id, item])), owner, colour: (id) => palette.get(owner(id) ?? id) ?? "var(--muted)" };
+}
+const titleOf = (id) => known.everyone.get(known.owner(id) ?? id)?.title ?? "";
 
 // ---- the map: one row a session, the oldest at the top; on the left, a line for each way context went
 
@@ -35,16 +59,26 @@ const LANE = 7; // between two lines side by side
 async function load() {
   try {
     map = await request("map.read");
+    // the heads of what was said come in parts, since a big project's are more than one answer holds
+    map.items = [];
+    for (let from = map.made ? 0 : null; from !== null; ) {
+      const part = await request("items.read", { made: map.made, from });
+      map.items.push(...part.items);
+      from = part.next;
+    }
   } catch (error) {
     map = { note: error.message };
   }
+  derive();
   $("project").textContent = map.project?.name ?? "Context Flow";
   $("folder").textContent = map.folder ?? "";
   $("note").hidden = !map.note;
   $("note").textContent = map.note ?? "";
   $("full").disabled = !map.url;
-  if (chosen && !map.sessions?.some((one) => one.id === chosen)) chosen = null;
+  if (chosen && !known.everyone.has(chosen)) chosen = null;
+  if (way) onWay = wayIds();
   drawMap();
+  drawView();
   await drawDetail();
 }
 
@@ -97,12 +131,15 @@ function drawMap() {
   box.append(svg);
   for (const session of sessions) {
     const [said, colour] = stateOf(session);
-    const tile = h("button", "tile" + (session.id === chosen ? " on" : ""));
+    // a session on the way of the piece being followed stands out
+    const tile = h("button", "tile" + (session.id === chosen ? " on" : "") + (onWay.has(session.id) ? " way" : ""));
     tile.type = "button";
+    tile.style.setProperty("--c", known.colour(session.id));
     tile.append(h("span", "dot " + colour), h("span", "name", session.title || "(제목 없음)"), h("span", "sub", CLIENT[session.client] + " · " + said + (session.terminal ? " · 탭" : session.chat ? " · 채팅" : "")));
-    tile.title = session.title + "\n" + CLIENT[session.client] + " · " + said + "\n마지막 기록 " + clock(session.updatedAt);
+    tile.title = session.title + "\n" + CLIENT[session.client] + " · " + said + "\n마지막 기록 " + clock(session.updatedAt) + (onWay.has(session.id) ? "\n따라가는 조각의 길 위에 있습니다" : "");
     tile.onclick = () => {
       chosen = session.id;
+      if (tab === "way") tab = "talk";
       drawMap();
       void drawDetail();
       void goTo(session);
@@ -125,35 +162,90 @@ async function goTo(session) {
   }
 }
 
-// ---- the session picked: its talk, to pick pieces from, and the pieces to set to wait for it
+// ---- the time flow: the sessions on the map, one lane each (time.js), and what each was doing at the white line
 
-async function drawDetail() {
-  const session = map.sessions?.find((one) => one.id === chosen);
+function drawView() {
+  $("view-map").classList.toggle("on", view === "map");
+  $("view-time").classList.toggle("on", view === "time");
+  $("map-view").hidden = view !== "map";
+  $("time-view").hidden = view !== "time";
+  if (view === "time") drawLanes();
+}
+
+function drawLanes() {
+  const shown = (map?.sessions ?? []).map((one) => ({ ...one, ...known.everyone.get(one.id) })).sort((one, other) => one.startedAt - other.startedAt);
+  drawTime({ shown, items: map?.items ?? [], links: map?.ways ?? [], owner: known.owner, colour: known.colour, title: titleOf, onWay, now: Date.now() });
+  drawDoing();
+}
+
+/** What each other session on the lanes was doing at the white line: pressed, it opens there. */
+function drawDoing() {
+  const at = timeAt();
+  const list = $("doing");
+  list.textContent = "";
+  $("time-at").textContent = at === null ? "레인을 누르면 하얀 선이 그 시각에 섭니다" : "하얀 선 " + clock(at);
+  const others = (map?.sessions ?? []).filter((one) => one.id !== chosen).sort((one, other) => one.startedAt - other.startedAt);
+  $("others-count").textContent = String(others.length);
+  for (const session of others) {
+    const li = h("li");
+    const button = h("button");
+    button.type = "button";
+    button.append(h("span", "sw " + session.client), h("b", "", session.title || "(제목 없음)"), h("span", "doing", at === null ? "" : doingWords(map.items, session.id, at)));
+    button.title = at === null ? "그 대화를 엽니다" : "그 대화를 하얀 선의 시각에 한 말에서 엽니다";
+    button.onclick = () => void openTalk(session.id, { at: at ?? undefined });
+    li.append(button);
+    list.append(li);
+  }
+}
+
+// ---- the session picked: its talk, to pick pieces from, the pieces to set to wait for it, and the way of a piece
+
+let talkNow = null; // the talk shown: whose, and what of it was read
+let steered = NaN; // where the talk was scrolled to by this panel, so that it is not taken for reading
+
+async function drawDetail(focus) {
+  const session = map?.sessions?.find((one) => one.id === chosen) ?? known.everyone.get(chosen);
   $("detail").hidden = !session;
   if (!session) return;
   const [said] = stateOf(session);
   $("title").textContent = session.title || "(제목 없음)";
-  $("state").textContent = CLIENT[session.client] + " · " + said + " · 지시 " + session.counts.prompts + " · 답변 " + session.counts.answers;
-  $("tab-talk").classList.toggle("on", tab === "talk");
-  $("tab-pieces").classList.toggle("on", tab === "pieces");
-  $("talk").hidden = tab !== "talk";
-  $("pieces").hidden = tab !== "pieces";
-  if (tab === "talk") await drawTalk(session);
-  else await drawPieces(session);
+  $("state").textContent = CLIENT[session.client] + " · " + said + (session.counts ? " · 지시 " + session.counts.prompts + " · 답변 " + session.counts.answers : "");
+  $("tab-way").hidden = !way;
+  for (const one of ["talk", "pieces", "way"]) {
+    $("tab-" + one).classList.toggle("on", tab === one);
+    $(one).hidden = tab !== one;
+  }
+  if (tab === "talk") await drawTalk(session, focus);
+  else if (tab === "pieces") await drawPieces(session);
+  else drawWay();
 }
 
-async function drawTalk(session) {
+/** Open a session's talk: at an item (and a stretch of it), or at what was said by a moment. */
+async function openTalk(sessionId, focus = {}) {
+  chosen = sessionId;
+  tab = "talk";
+  drawMap();
+  if (view === "time") drawDoing();
+  await drawDetail(focus);
+}
+
+async function drawTalk(session, focus) {
   const list = $("items");
   list.textContent = "";
-  let items;
+  CSS.highlights?.delete("piece");
+  let got;
   try {
-    items = await request("talk.read", { session: session.id });
+    got = await request("talk.read", { session: session.id, item: focus?.item, at: focus?.at });
   } catch (error) {
     list.append(h("li", "note", "대화를 읽지 못했습니다: " + error.message));
     return;
   }
-  for (const item of items) {
+  talkNow = { session: session.id, ...got };
+  if (got.before) list.append(h("li", "quiet", "앞의 " + got.before.toLocaleString("ko-KR") + "개는 줄였습니다"));
+  for (const item of got.items) {
     const li = h("li");
+    li.dataset.at = String(item.at);
+    li.dataset.item = item.id;
     li.append(h("span", "kind", KIND[item.kind] + " · " + clock(item.at)));
     const text = h("pre", "", item.text); // one text node: a selection in it is a stretch of the item's text
     text.dataset.item = item.id;
@@ -162,7 +254,61 @@ async function drawTalk(session) {
     if (item.more) li.append(h("span", "more", "…(" + item.more.toLocaleString("ko-KR") + "자 더 있음. 앞부분에서 고를 수 있습니다)"));
     list.append(li);
   }
-  list.lastElementChild?.scrollIntoView({ block: "end" });
+  if (got.after) list.append(h("li", "quiet", "뒤의 " + got.after.toLocaleString("ko-KR") + "개는 줄였습니다"));
+  // where it opens: the item asked for, or the last thing said by the moment asked for (as the screen's talk does), or its end
+  const asked = focus?.item ? got.items.find((item) => item.id === focus.item) : undefined;
+  const target = asked ?? (focus?.at !== undefined ? rowAt(got.items, focus.at) : null);
+  if (!target) {
+    list.scrollTop = list.scrollHeight;
+    steered = list.scrollTop;
+    return;
+  }
+  const li = list.querySelector('li[data-item="' + CSS.escape(target.id) + '"]');
+  if (!li) return;
+  // the end of a short talk can stop it short of the item: where it stopped is kept, so that this scroll is not taken for reading
+  list.scrollTop = li.offsetTop;
+  steered = list.scrollTop;
+  if (asked && focus.span && "highlights" in CSS) {
+    const node = li.querySelector("pre")?.firstChild;
+    if (node) {
+      const range = new Range();
+      range.setStart(node, Math.min(focus.span.start, node.data.length));
+      range.setEnd(node, Math.min(focus.span.end, node.data.length));
+      CSS.highlights.set("piece", new Highlight(range));
+    }
+  }
+  // a stop of a way opens at its item, and the white line goes there; opened at a moment, the line stays at that moment
+  if (view === "time") {
+    if (asked) readAt(target.at);
+    drawDoing();
+  }
+}
+
+/** The talk is read: in the time flow, the white line goes to the moment of what is at its top. */
+$("items").addEventListener("scroll", () => {
+  const list = $("items");
+  if (Math.abs(list.scrollTop - steered) < 2) return;
+  steered = NaN;
+  if (view !== "time") return;
+  const rows = [...list.querySelectorAll("li[data-at]")].map((li) => ({ top: li.offsetTop, bottom: li.offsetTop + li.offsetHeight, at: Number(li.dataset.at) }));
+  const at = topOf(rows, list.scrollTop);
+  if (at === null) return;
+  readAt(at);
+  drawDoing();
+}, { passive: true });
+
+/** The white line was put somewhere on the lanes: the talk goes to what was said by then. */
+function moveTalkTo(at) {
+  drawDoing();
+  if (!chosen || tab !== "talk" || !talkNow || talkNow.session !== chosen) return;
+  const items = talkNow.items;
+  const inside = items.length && (at >= items[0].at || !talkNow.before) && (at <= items[items.length - 1].at || !talkNow.after);
+  if (!inside) return void drawDetail({ at });
+  const target = rowAt(items, at);
+  const li = target && $("items").querySelector('li[data-item="' + CSS.escape(target.id) + '"]');
+  if (!li) return;
+  $("items").scrollTop = li.offsetTop;
+  steered = $("items").scrollTop;
 }
 
 /** The selection, as a piece of one item: null when it is not inside one item's text. */
@@ -183,12 +329,15 @@ function selected() {
 document.addEventListener("selectionchange", () => {
   pick = selected();
   $("keep").disabled = !pick;
+  $("follow").disabled = !pick;
   $("keep").textContent = pick ? "고른 글 담기 (" + (pick.end - pick.start).toLocaleString("ko-KR") + "자)" : "고른 글 담기";
 });
-$("keep").onmousedown = (event) => event.preventDefault(); // pressing the button leaves the selection as it was
+// pressing a button leaves the selection as it was
+$("keep").onmousedown = (event) => event.preventDefault();
+$("follow").onmousedown = (event) => event.preventDefault();
 $("keep").onclick = async () => {
   if (!pick) return;
-  const session = map.sessions.find((one) => one.id === pick.sessionId);
+  const session = known.everyone.get(pick.sessionId);
   const where = { project: map.project.id, projectName: map.project.name, title: session?.title ?? "", client: session?.client ?? "codex" };
   try {
     await request("basket.add", { piece: pick, where });
@@ -198,6 +347,7 @@ $("keep").onclick = async () => {
     $("keep").textContent = "담지 못했습니다: " + error.message;
   }
 };
+$("follow").onclick = () => { if (pick) void follow(pick, pick.text); };
 
 async function drawPieces(session) {
   const list = $("basket");
@@ -221,13 +371,17 @@ async function drawPieces(session) {
     const label = h("label");
     label.htmlFor = box.id;
     label.append(h("span", "excerpt", piece.text), h("span", "from", "‘" + (piece.where?.title ?? "") + "’ " + (CLIENT[piece.where?.client] ?? "") + " · " + KIND[piece.kind]));
+    const buttons = h("span", "buttons");
+    // a piece of another project is followed in its own project, where its lines are; a summary is no stretch of anything said
+    if (!piece.summary && (!piece.where?.project || piece.where.project === map.project?.id)) buttons.append(followButton(piece, piece.text));
     const drop = h("button", "", "빼기");
     drop.type = "button";
     drop.onclick = async () => {
       await request("basket.remove", { id: piece.id });
       await drawPieces(session);
     };
-    li.append(box, label, drop);
+    buttons.append(drop);
+    li.append(box, label, buttons);
     list.append(li);
   }
   if (!basket.length) list.append(h("li", "quiet", "대화 탭에서 글을 골라 담으면 여기에 모입니다"));
@@ -250,7 +404,28 @@ async function drawPieces(session) {
     waiting.append(li);
   }
   if (!waiting.childElementCount) waiting.append(h("li", "quiet", "없습니다"));
+  // what came into this session from another one: a piece sent, or a paste found
+  const received = $("received");
+  received.textContent = "";
+  const came = (map.ways ?? []).filter((link) => (link.kind === "transfer" || link.kind === "paste") && known.owner(link.to.sessionId) === session.id && known.owner(link.from.sessionId) !== session.id).sort((one, other) => other.to.at - one.to.at);
+  for (const link of came) {
+    const li = h("li");
+    const text = h("label");
+    text.append(h("span", "excerpt", link.excerpt ?? ""), h("span", "from", "‘" + titleOf(link.from.sessionId) + "’에서 · " + (link.kind === "paste" ? "붙여넣기(찾아낸 것)" : "전달") + " · " + clock(link.to.at)));
+    li.append(text);
+    if (link.from.itemId && !link.summary) li.append(followButton({ sessionId: link.from.sessionId, itemId: link.from.itemId, start: link.from.start ?? 0, end: link.from.end ?? 1e9 }, link.excerpt ?? ""));
+    received.append(li);
+  }
+  if (!came.length) received.append(h("li", "quiet", "없습니다"));
 }
+
+const followButton = (piece, text) => {
+  const button = h("button", "", "되짚기");
+  button.type = "button";
+  button.title = "이 조각이 처음 나온 곳까지 거슬러 가고, 그 뒤 어디로 갔는지 봅니다";
+  button.onclick = () => void follow(piece, text);
+  return button;
+};
 
 $("queue").onclick = async () => {
   const ids = [...$("basket").querySelectorAll("input:checked")].map((box) => box.value);
@@ -265,10 +440,94 @@ $("queue").onclick = async () => {
   }
 };
 
+// ---- the way of a piece (the screen's '조각의 길'): read from the server, listed in the rows the screen draws
+
+/** The sessions on the way, by the session each is drawn on. Stops of a project not on the map are on no tile. */
+const wayIds = () => new Set(wayOf(way, known.heads, 0).filter((row) => row.stop && !row.far).map((row) => known.owner(row.sessionId) ?? row.sessionId));
+
+async function follow(piece, text) {
+  try {
+    const got = await request("trace.read", { project: map.project.id, item: piece.itemId, start: piece.start, end: piece.end });
+    way = { piece: { sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end }, text: String(text).slice(0, 600), steps: got.steps, left: got.left };
+  } catch (error) {
+    $("focused").textContent = "되짚지 못했습니다: " + error.message;
+    return;
+  }
+  onWay = wayIds();
+  tab = "way";
+  drawMap();
+  if (view === "time") drawLanes();
+  await drawDetail();
+}
+
+function drawWay() {
+  const list = $("way-rows");
+  list.textContent = "";
+  if (!way) return;
+  const back = way.steps.filter((step) => step.dir === "back").length;
+  $("way-sum").textContent = "온 길 " + back + " · 간 길 " + (way.steps.length - back);
+  const self = known.everyone.get(way.piece.sessionId);
+  for (const row of wayOf(way, known.heads, self?.updatedAt ?? 0)) {
+    if (!row.stop) {
+      const hop = h("li", "hop" + (row.found ? " found" : "") + (row.onward ? " on" : ""), row.words);
+      hop.style.marginLeft = 14 + row.depth * 12 + "px";
+      hop.style.setProperty("--c", row.from ? known.colour(row.from) : "var(--muted)");
+      list.append(hop);
+      continue;
+    }
+    const stop = h("li", "stop" + (row.self ? " self" : "") + (row.far ? " far" : ""));
+    stop.style.marginLeft = row.depth * 12 + "px";
+    stop.style.setProperty("--c", row.far ? "var(--muted)" : known.colour(row.sessionId));
+    const meta = h("div", "meta");
+    meta.append(h("span", "sw " + (row.far?.client ?? known.everyone.get(row.sessionId)?.client ?? "codex")), h("b", "", row.far ? row.far.title || "다른 프로젝트의 세션" : titleOf(row.sessionId) || "(제목 없음)"), h("span", "when", clock(row.at)));
+    stop.append(meta, h("span", "note", row.far ? farNote(row.far) : row.note));
+    if (row.text) stop.append(h("span", "text", row.text));
+    if (!row.far) {
+      const buttons = h("div", "row");
+      const open = h("button", "", "그 자리 열기");
+      open.type = "button";
+      open.onclick = () => void openTalk(row.sessionId, { item: row.itemId, at: row.at, span: row.span });
+      buttons.append(open);
+      const tile = map.sessions?.find((one) => one.id === (known.owner(row.sessionId) ?? row.sessionId));
+      if (tile?.terminal) {
+        const go = h("button", "", "터미널로");
+        go.type = "button";
+        go.title = "이 세션을 돌리는 Orca 터미널로 옮깁니다";
+        go.onclick = () => void goTo(tile);
+        buttons.append(go);
+      }
+      stop.append(buttons);
+    }
+    list.append(stop);
+  }
+  if (!way.steps.length) list.append(h("li", "quiet", "이 조각이 다른 세션에서 왔거나 다른 세션으로 간 흔적은 찾지 못했습니다."));
+}
+
+$("way-end").onclick = () => {
+  way = null;
+  onWay = new Set();
+  tab = "talk";
+  drawMap();
+  if (view === "time") drawLanes();
+  void drawDetail();
+};
+
 $("tab-talk").onclick = () => { tab = "talk"; void drawDetail(); };
 $("tab-pieces").onclick = () => { tab = "pieces"; void drawDetail(); };
+$("tab-way").onclick = () => { tab = "way"; void drawDetail(); };
+$("view-map").onclick = () => { view = "map"; drawView(); };
+$("view-time").onclick = () => { view = "time"; drawView(); };
+$("zoom-in").onclick = () => zoomBy(STEP);
+$("zoom-out").onclick = () => zoomBy(1 / STEP);
+$("zoom-all").onclick = () => fitAll();
 $("full").onclick = () => { if (map?.url) void orca.shell.openExternal(map.url); };
 $("reload").onclick = () => void load();
+setTime($("lanes"), { open: (session, item, at) => void openTalk(session, { item, at }), moment: (at) => moveTalkTo(at) });
+let laid = 0;
+window.addEventListener("resize", () => {
+  clearTimeout(laid);
+  laid = setTimeout(() => { if (view === "time" && map) drawLanes(); }, 150);
+});
 
 // ---- BizRouter: the key is handed to the worker, which keeps it in the plugin's secrets and never gives it back
 

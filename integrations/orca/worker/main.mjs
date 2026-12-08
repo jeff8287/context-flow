@@ -13,6 +13,9 @@ const KEY = "bizrouterKey";
 const LAST = "bizrouter";
 /** At most this many sessions are put on the panel's map, the latest first. */
 const MOST = 30;
+/** Orca answers a plugin.request with at most 1 MiB. What may be more is sent in parts of at most this many bytes. */
+const PART = 600_000;
+const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 const clock = (at) => new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -76,6 +79,10 @@ export default async function activate(orca) {
   };
   const local = (row) => row.hostId === null || row.hostId === "local";
 
+  // The heads of what was said in the maps read last, by the snapshot they came in: the panel asks for them in parts
+  // (items.read), since a big project has more than one answer holds.
+  const heads = new Map();
+
   orca.panels.handle("map.read", async () => {
     const place = await focused();
     if (!place) return { note: "작업 공간을 고르면 그 폴더의 지도를 보여 줍니다" };
@@ -95,6 +102,9 @@ export default async function activate(orca) {
       .sort((one, other) => other.updatedAt - one.updatedAt)
       .slice(0, MOST);
     const shown = new Set(sessions.map((one) => one.id));
+    const made = project.id + "@" + snap.madeAt;
+    heads.set(made, snap.items.map((one) => ({ id: one.id, sessionId: one.sessionId, turnId: one.turnId, kind: one.kind, at: one.at, label: one.label, size: one.size, ...(one.final ? { final: true } : {}), ...(one.path ? { path: one.path } : {}) })));
+    if (heads.size > 2) heads.delete(heads.keys().next().value);
     return {
       folder: place.path,
       project: { id: project.id, name: project.name },
@@ -104,12 +114,55 @@ export default async function activate(orca) {
         .map((one) => ({ id: one.id, grade: one.grade, kind: one.kind, from: one.from.sessionId, to: one.to.sessionId, excerpt: (one.excerpt ?? "").slice(0, 160) })),
       waiting: snap.waiting.filter((one) => shown.has(one.to.sessionId)).map((one) => ({ id: one.id, from: one.from.sessionId, to: one.to.sessionId, excerpt: one.excerpt.slice(0, 160), missed: one.missed })),
       hooks: snap.hooks,
+      // What the time flow and the way of a piece are worked out from, as the screen works them out: every session (a
+      // subagent's or a side talk's line is drawn on the session it hangs off), every line with both its ends, and the
+      // heads of what was said, which come in parts under made (items.read).
+      everyone: snap.sessions.map((one) => ({ id: one.id, title: one.title, client: one.client, activity: one.activity, startedAt: one.startedAt, updatedAt: one.updatedAt, origin: one.origin, parentId: one.parentId, counts: one.counts, ...(one.importedAt ? { importedAt: one.importedAt } : {}) })),
+      ways: snap.links.map((one) => ({ id: one.id, grade: one.grade, kind: one.kind, from: one.from, to: one.to, ...(one.chars !== undefined ? { chars: one.chars } : {}), ...(one.excerpt ? { excerpt: one.excerpt.slice(0, 400) } : {}), ...(one.parts ? { parts: one.parts } : {}), ...(one.summary ? { summary: true } : {}) })),
+      made,
     };
   });
 
-  orca.panels.handle("talk.read", async ({ session }) => {
+  // The heads of a map's items from the one at from on, as many as go in a part; next: where the next part begins.
+  orca.panels.handle("items.read", async ({ made, from = 0 }) => {
+    const all = heads.get(made);
+    if (!all) throw Object.assign(new Error("지도를 다시 읽어 주세요"), { code: "stale" });
+    const items = [];
+    let bytes = 0;
+    for (let at = from; at < all.length; at += 1) {
+      bytes += bytesOf(all[at]);
+      if (bytes > PART && items.length) return { items, next: at };
+      items.push(all[at]);
+    }
+    return { items, next: null };
+  });
+
+  // A session's talk: its end, or the stretch around an item (a stop of a way) or around what was said by a moment (the
+  // time flow's white line). The panel finds the item to open at among what it gets (playhead.js rowAt). Long items
+  // make the stretch shorter, from the end further from the item asked for, so that it goes in one answer.
+  orca.panels.handle("talk.read", async ({ session, item, at }) => {
     const talk = await ask("/api/talk?session=" + encodeURIComponent(String(session)), await options());
-    return talk.items.slice(-80).map((one) => ({ id: one.id, sessionId: one.sessionId, kind: one.kind, at: one.at, text: one.text, more: one.more ?? 0 }));
+    const all = talk.items;
+    let near = item ? all.findIndex((one) => one.id === item) : -1;
+    if (near === -1 && typeof at === "number") near = Math.max(0, all.findLastIndex((one) => one.at <= at));
+    const shape = (one) => ({ id: one.id, sessionId: one.sessionId, kind: one.kind, at: one.at, text: one.text, more: one.more ?? 0 });
+    let from = near === -1 ? Math.max(0, all.length - 80) : Math.max(0, near - 30);
+    let to = Math.min(all.length, from + 80);
+    const anchor = near === -1 ? to - 1 : near;
+    let bytes = 0;
+    for (let one = from; one < to; one += 1) bytes += bytesOf(shape(all[one]));
+    while (bytes > PART && to - from > 1) {
+      const dropped = to - 1 - anchor >= anchor - from ? (to -= 1) : from++;
+      bytes -= bytesOf(shape(all[dropped]));
+    }
+    return { items: all.slice(from, to).map(shape), before: from, after: all.length - to };
+  });
+
+  // Where a piece came from and where it went (the server's /api/trace): its way, and what of it lies in what a
+  // session said and then left behind.
+  orca.panels.handle("trace.read", async ({ project, item, start, end }) => {
+    const query = new URLSearchParams({ project: String(project), item: String(item), start: String(start ?? 0), end: String(end ?? 1e9) });
+    return ask("/api/trace?" + query, await options());
   });
 
   // The basket is the one the Context Flow screen keeps: what is picked here is there too, and the other way.
