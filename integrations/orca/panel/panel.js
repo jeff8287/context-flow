@@ -259,14 +259,15 @@ async function drawTalk(session, focus) {
   const asked = focus?.item ? got.items.find((item) => item.id === focus.item) : undefined;
   const target = asked ?? (focus?.at !== undefined ? rowAt(got.items, focus.at) : null);
   if (!target) {
-    steered = list.scrollHeight;
     list.scrollTop = list.scrollHeight;
+    steered = list.scrollTop;
     return;
   }
   const li = list.querySelector('li[data-item="' + CSS.escape(target.id) + '"]');
   if (!li) return;
-  steered = li.offsetTop;
+  // the end of a short talk can stop it short of the item: where it stopped is kept, so that this scroll is not taken for reading
   list.scrollTop = li.offsetTop;
+  steered = list.scrollTop;
   if (asked && focus.span && "highlights" in CSS) {
     const node = li.querySelector("pre")?.firstChild;
     if (node) {
@@ -306,8 +307,8 @@ function moveTalkTo(at) {
   const target = rowAt(items, at);
   const li = target && $("items").querySelector('li[data-item="' + CSS.escape(target.id) + '"]');
   if (!li) return;
-  steered = li.offsetTop;
   $("items").scrollTop = li.offsetTop;
+  steered = $("items").scrollTop;
 }
 
 /** The selection, as a piece of one item: null when it is not inside one item's text. */
