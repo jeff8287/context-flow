@@ -114,6 +114,43 @@ export function farLinks(transfers: Transfer[], sessions: Session[], items: Item
 
 const KIND: Record<Origin, LinkKind | null> = { user: null, fork: "fork", spawned: "spawn", subagent: "subagent", side: "side", imported: "import" };
 
+/** How a request Orca wrote to hand a session on to another agent begins: its first line (the one for a new session,
+ *  or the one for a chat the saved history goes along with), then the line that says the old session is only read. */
+const HANDOFF = ["Continue work from the prior Orca session using the context below.", "The saved chat history below provides context for the new user message that follows it."]
+  .map((first) => first + "\nThe prior provider session is read-only context; do not resume or modify it.\n");
+
+/** A path Orca puts in such a request, alone between fences: the record of the session handed on. (When it handed on
+ *  a chat of its own, the path is of a copy it saved, which is no session's record, and nothing is drawn.) */
+const FENCED_PATH = /^(`{3,})text\n(\/[^\n]+)\n\1$/gm;
+
+/** A line from each session that Orca handed on to another agent, to the request that began the new session. The
+ *  new session was given the old one's record to read, so the line is of the whole talk until then, and it leaves
+ *  the last thing the old session had said by that time. The record is known by its path, or by the session's id at
+ *  the end of the file's name (a Codex thread can be in more than one file). */
+export function handoffLinks(sessions: Session[], items: Item[]): Link[] {
+  const byRecord = new Map(sessions.flatMap((session) => (session.recordPath ? [[session.recordPath, session] as const] : [])));
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  const recordOf = (path: string) => {
+    const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, ""); // (no node:path: the screen is built from this file too)
+    return byRecord.get(path) ?? byId.get(name) ?? byId.get(name.slice(-36));
+  };
+  const links: Link[] = [];
+  for (const prompt of items) {
+    if (prompt.kind !== "prompt" || !HANDOFF.some((start) => prompt.text.startsWith(start))) continue;
+    const handed = [...prompt.text.matchAll(FENCED_PATH)].map((match) => recordOf(match[2])).find((session) => session && session.id !== prompt.sessionId);
+    if (!handed) continue;
+    const last = items.findLast((item) => item.sessionId === handed.id && item.at <= prompt.at);
+    links.push({
+      id: "handoff:" + handed.id + ">" + prompt.id,
+      grade: "recorded",
+      kind: "handoff",
+      from: last ? { sessionId: handed.id, itemId: last.id, at: last.at } : { sessionId: handed.id, at: prompt.at },
+      to: { sessionId: prompt.sessionId, itemId: prompt.id, at: prompt.at },
+    });
+  }
+  return links;
+}
+
 /** What a fork was given when it was made, as its client's record tells it. turn (Codex): the last turn of the
  *  parent that it keeps. request (Claude Code): the last request it was given, by the id of that request's record. */
 export interface Kept { turn?: string; request?: string }

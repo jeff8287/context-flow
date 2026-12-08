@@ -14,7 +14,7 @@ import { freshPlan } from "../src/fresh.ts";
 import { applyRollout, forkAfter, forkPoint, keptTurn, readCodexThreads, readRollout, recordFiles, type RecordFiles } from "../src/codex.ts";
 import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
-import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
+import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, handoffLinks, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
@@ -118,6 +118,38 @@ test("a parent outside the project is counted, not drawn", () => {
   const { links, outside } = recordedLinks([session("a"), session("b", { origin: "fork", parentId: "a", startedAt: 5000 }), session("c", { origin: "subagent", parentId: "elsewhere" })]);
   assert.deepEqual(links.map((link) => [link.kind, link.from.sessionId, link.to.sessionId, link.to.at]), [["fork", "a", "b", 5000]]);
   assert.equal(outside, 1);
+});
+
+test("a session Orca handed on to another agent is a recorded line from the last thing it said, by the record its request names", () => {
+  // the request as Orca 1.4 writes it for "에이전트에게 넘기기" (latest state), with the record of the Codex thread handed on
+  const rollout = "/home/me/.codex/sessions/2026/12/07/rollout-2026-12-07T16-20-25-01a24f60-112e-7341-ae9f-e12be2609e9d.jsonl";
+  const handOn = (path: string) => [
+    "Continue work from the prior Orca session using the context below.",
+    "The prior provider session is read-only context; do not resume or modify it.",
+    "",
+    "Original agent: codex",
+    "Session: Flavor 축 순서",
+    "",
+    "The complete original session transcript is available at this path:",
+    "```text", path, "```",
+    "",
+    "Latest Orca status hints:",
+    "Last assistant update: 3D 개선안 선택판을 만들던 중이었어요.",
+  ].join("\n");
+  const codex = session("01a24f60-112e-7341-ae9f-e12be2609e9d", { recordPath: "/elsewhere/rollout-moved-01a24f60-112e-7341-ae9f-e12be2609e9d.jsonl" });
+  const agy = session("df20958a", { client: "agy" });
+  const said: Item[] = [
+    { id: codex.id + ":12", sessionId: codex.id, turnId: null, kind: "answer", at: 40, text: "3D 개선안 선택판을 만들던 중이었어요." },
+    { id: codex.id + ":13", sessionId: codex.id, turnId: null, kind: "answer", at: 90, text: "그 뒤에 한 말" },
+    { id: "df20958a:1", sessionId: "df20958a", turnId: null, kind: "prompt", at: 60, text: handOn(rollout) },
+    { id: "df20958a:2", sessionId: "df20958a", turnId: null, kind: "prompt", at: 70, text: "Orca가 쓴 말을 옮겨 적었을 뿐인 요청\n" + handOn(rollout) },
+    { id: "df20958a:3", sessionId: "df20958a", turnId: null, kind: "prompt", at: 80, text: handOn("/home/me/.orca/chat-snapshots/x.md") },
+  ];
+  const links = handoffLinks([codex, agy], said);
+  // known by the id at the end of the file's name, though the record now lies elsewhere; only Orca's own request counts,
+  // and a copy Orca saved of a chat is no session's record
+  assert.deepEqual(links.map((link) => [link.id, link.kind, link.grade, link.from.itemId, link.from.at, link.to.itemId, link.to.at]),
+    [["handoff:" + codex.id + ">df20958a:1", "handoff", "recorded", codex.id + ":12", 40, "df20958a:1", 60]]);
 });
 
 test("a file is an overlap only when two sessions changed it; a burst of changes is one touch", () => {

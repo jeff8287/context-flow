@@ -15,7 +15,7 @@ export const stateWord = (session: Session) => (session.activity === "running" &
 /** For how many minutes a session at work has written nothing: a long command, or a wait nobody has noticed. */
 export const quietFor = (session: Session, now: number) => (session.activity === "running" ? Math.max(0, Math.floor((now - session.updatedAt) / 60_000)) : 0);
 /** A link's kind in a word, for the label on its line. */
-export const LINK: Record<LinkKind, string> = { fork: "갈라짐", spawn: "새로 만듦", subagent: "서브에이전트", side: "곁가지", import: "가져옴", transfer: "전달", paste: "붙여넣기" };
+export const LINK: Record<LinkKind, string> = { fork: "갈라짐", spawn: "새로 만듦", subagent: "서브에이전트", side: "곁가지", import: "가져옴", handoff: "넘기기", transfer: "전달", paste: "붙여넣기" };
 export const MINUTE = 60_000;
 
 /** Context that moved from one session to another: every recorded link between the two, in that direction. One line on the map.

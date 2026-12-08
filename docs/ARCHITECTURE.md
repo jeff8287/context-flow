@@ -92,7 +92,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `Session` | id, 클라이언트(`codex` / `claude`), 프로젝트, 작업 폴더, 제목, 모델, 생긴 내력(`user`, `fork`, `spawned`, `subagent`, `side`, `imported`), 부모, 상태(`running`, `waiting`, `idle`, `archived`), 사람을 기다리는 이유(`approval` / `input`), 지금 고치는 파일, 요청·답변·변경의 수 |
 | `Item` | 세션에서 맥락을 잘라 낼 수 있는 하나. 종류는 `prompt`, `answer`, `change`. id는 `<세션 id>:<번호>`이고, 한 번 쓴 번호는 다른 항목에 다시 쓰지 않습니다 |
 | `Piece` | 항목의 한 구간. 세션, 항목, 시작과 끝 글자 |
-| `Link` | 두 세션을 잇는 것. 등급 `recorded` 또는 `paste`. 종류 `fork`, `spawn`, `subagent`, `side`, `import`, `transfer`, `paste`. 양 끝은 세션, 항목, 글자 범위. 붙여넣기에는 맞은 구간들(`parts`)이 달립니다. 갈라짐의 나온 쪽 항목은 원래 세션의 어느 요청 앞에서 갈라졌는지입니다 |
+| `Link` | 두 세션을 잇는 것. 등급 `recorded` 또는 `paste`. 종류 `fork`, `spawn`, `subagent`, `side`, `import`, `handoff`, `transfer`, `paste`. 양 끝은 세션, 항목, 글자 범위. 붙여넣기에는 맞은 구간들(`parts`)이 달립니다. 갈라짐의 나온 쪽 항목은 원래 세션의 어느 요청 앞에서 갈라졌는지입니다. `handoff`는 Orca의 '에이전트에게 넘기기'로 시작한 세션의 첫 요청이 원래 세션의 기록 파일을 가리킬 때이고, 원래 세션이 그때까지 마지막으로 한 말에서 나갑니다 |
 | `Overlap` | 두 세션 이상이 고친 파일과 누가 언제 고쳤는지. 연결이 아닙니다 |
 | `Transfer` | 이 도구가 보낸 조각. 도구가 적어 두는 것이고, 받은 기록에 표식이 있을 때만 `Link`가 됩니다 |
 | `Gone` | 세션에서 오간 뒤 버려진 말 한 토막(고치거나 되감기 전의 요청과 답)과, 대화의 어느 요청 앞에 보일지. 스냅숏의 항목에 들어가지 않습니다. 조각은 거기서도 잘라 보낼 수 있고, 그 조각의 선은 나온 쪽 항목으로 이 토막의 항목을 가리킵니다 |

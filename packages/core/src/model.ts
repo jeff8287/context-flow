@@ -101,9 +101,11 @@ export interface End {
   end?: number;
 }
 
-/** recorded: the record says so. paste: found by matching text. (Overlap is not a link; see Overlap.) */
+/** recorded: the record says so. paste: found by matching text. (Overlap is not a link; see Overlap.)
+ *  handoff: Orca handed a session on to another agent ("에이전트에게 넘기기"): the new session's first request names the
+ *  record of the one it carries on. */
 export type Grade = "recorded" | "paste";
-export type LinkKind = "fork" | "spawn" | "subagent" | "side" | "import" | "transfer" | "paste";
+export type LinkKind = "fork" | "spawn" | "subagent" | "side" | "import" | "handoff" | "transfer" | "paste";
 
 export interface Link {
   id: string;
