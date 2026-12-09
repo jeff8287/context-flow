@@ -47,6 +47,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `server.ts` | 로컬 API와 화면 파일. 127.0.0.1에만 엽니다 |
 | `service.ts` | macOS에서 서버를 launchd에 맡깁니다 |
 | `update.ts` | 서버와 화면을 그 코드에 맞춥니다. upstream에서 받을 커밋과, 서버가 뜬 뒤나 화면을 빌드한 뒤에 고친 코드를 알아봅니다. 맞출 때는 `git pull --ff-only`, 필요하면 `npm install`, `npm run build`를 돌립니다. `cli.ts serve`가 띄운 서버만 합니다 |
+| `tour.ts` | 처음 열면 나오는 둘러보기의 서버 쪽. 권할지(`tour.json`), 예시 기록으로 도는 자식 프로세스(`demo/tour.ts`) 띄우기와 끝내기, 둘러보는 창의 cookie가 붙은 요청을 그 프로세스로 넘기기, 화면마다 어디까지 했는지. `cli.ts serve`가 띄운 서버만 합니다 |
 | `cli.ts` | `scan`, `serve`, `export`, `service` |
 
 ## 화면 (`packages/web/src`)
@@ -59,6 +60,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `route.ts` | 타일을 돌아가는 선의 길. 순수 함수 |
 | `turns.ts` | 세션의 턴과, 선의 두 끝이 어느 턴에 붙는지. 가까이 본 지도의 동그라미와 시간 흐름이 같이 씁니다. 순수 함수 |
 | `chat.ts` | 오른쪽 창. 대화, 입력칸, 조각 담기, 맥락 탭, 승인 카드, 역추적, 새 세션 창 |
+| `tour.ts` | 둘러보기를 권하는 창, 맥락 흐름 화면의 단계(안내 카드, 누를 곳의 고리, 끌어다 놓을 길), 둘러보는 동안 화면 설정을 따로 두었다 되돌리기. Claude와 ChatGPT를 흉내 낸 두 화면과 그 단계는 `public/tour/`에 있습니다 |
 | `notice.ts` | 기록을 두 번 읽은 것을 견줘 알릴 것(끝난 세션, 사람을 기다리는 세션)을 찾습니다. 순수 함수 |
 | `drag.ts` | 조각을 끌어다 놓기 |
 | `lanes.ts` | 시간 흐름 서랍. 그리기와 확대하는 입력(휠, 키, 범위 막대, 눈금 끌기) |
@@ -215,6 +217,8 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 
 Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Origin 대신 키를 보입니다. 서버는 뜰 때 `~/.context-flow/api-token`에 키를 만들어 두고(이 사용자만 읽을 수 있습니다, `store.ts`의 `apiToken`), POST의 `X-Context-Flow-Token` 헤더가 그 키와 같으면 Origin을 보지 않습니다. 다른 사이트의 페이지는 그 파일을 읽을 수 없고, 그 헤더를 붙인 요청은 브라우저가 먼저 서버에 허락을 묻는데(OPTIONS) 서버가 받지 않으므로 보낼 수도 없습니다. Host와 JSON 검사는 그대로입니다.
 
+둘러보는 창(cookie `cf-tour-<포트>`가 붙은 창)의 요청은 `/api/tour` 아래를 빼고 모두 둘러보기의 자식 프로세스로 넘깁니다. 같은 Host 검사와 Origin 검사를 거친 뒤에 넘기고, 끝난 둘러보기의 cookie는 지웁니다([TOUR.md](TOUR.md)).
+
 읽기 (GET)
 
 | 경로 | 내주는 것 |
@@ -228,6 +232,7 @@ Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Orig
 | `/api/trace?project=&item=&start=&end=` | 그 구간이 지나온 길(`steps`)과, 길 위의 자리 가운데 버려진 말인 것(`left`) |
 | `/api/export?project=&sessions=&as=&mask=1&words=&spots=&theme=&view=1` | 내보낸 파일. `as`는 `html` 또는 `json` |
 | `/api/basket` | 담아 둔 조각 |
+| `/api/tour` | 둘러보기를 권할지(`offered`, 끝냈거나 건너뛴 것 `seen`)와 이 창이 둘러보는 중인지(`on`). 둘러보는 창에는 화면마다 어디까지 했는지(`progress`)와 예시 기록의 이야기(`story`)도 줍니다 |
 | `/api/update` | 업데이트할 것. 브랜치의 upstream과 거기서 받을 커밋 수(`upstream`, `behind`), 화면과 서버보다 새 코드가 있는지(`screen`, `server`), launchd가 돌리는 서버인지(`service`), 화면을 빌드한 때와 서버가 뜬 때(`built`, `started`). upstream에는 10분에 한 번까지 묻습니다. `cli.ts serve`가 띄운 서버만 답하고, 데모와 시험의 서버는 404입니다 |
 | `/api/models?client=` | 그 클라이언트가 내주는 모델. Codex에는 앱 서버의 `model/list`로 묻습니다 |
 | `/api/events?project=` | 그 프로젝트의 기록이 바뀌었다는 알림(SSE). 바뀌었다는 것만 말하고, 화면이 스냅숏을 다시 읽습니다 |
@@ -252,6 +257,8 @@ Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Orig
 | `/api/take/end` | 그 프롬프트가 갔는지(`sent`)를 받습니다. 갔으면 조각을 `transfers.jsonl`에 `via`와 함께 적고, 아니면 다시 기다리게 합니다. 1분 안에 오지 않으면 다시 기다리게 하고, 그 뒤의 `/api/take/end`는 404입니다 |
 | `/api/summary` | Codex나 Claude Code 세션의 요약을 받아 `summaries/`에 두고, 요약(`id`, 요약한 마지막 항목 `itemId`, 글)을 돌려줍니다. 다른 클라이언트의 세션은 400, 같은 세션을 요약하는 중이면 409, 요약하지 못하면 502입니다 |
 | `/api/basket` | 바구니를 저장합니다 |
+| `/api/tour/start`, `/api/tour/end` | 둘러보기를 시작합니다(예시 기록을 새로 만들고 자식 프로세스를 띄우고 cookie를 붙입니다). 끝내면(`how`: `done` 또는 `skipped`) `tour.json`에 적고 프로세스를 끝내고 cookie를 지웁니다 |
+| `/api/tour/progress` | 둘러보는 창이 어디까지 했는지(`app`: `claude`, `chatgpt`, `map`, `value`: 마친 단계 수) |
 | `/api/update` | 업데이트합니다. 한 일(`did`), 서버를 다시 띄울지(`restart`는 `now`, `by-hand`, `no`), 이 서버가 뜬 때(`started`)를 돌려줍니다. `now`이면 응답을 보낸 뒤 서버가 종료 코드 75로 끝나고, 잘 끝나지 않은 서비스를 다시 띄우는 launchd(`KeepAlive`)가 곧 다시 띄웁니다. 직전에 뜬 지 10초가 안 됐으면 10초를 채운 뒤입니다. 이 서버가 돌리는 턴이 있거나 이미 업데이트하는 중이면 409, 명령이 실패하면 500과 그 명령이 마지막에 한 말입니다 |
 | `/api/turn/answer` | 승인 요청에 허용 또는 거절로 답합니다 |
 | `/api/turn/stop` | 턴을 멈춥니다 |
@@ -332,6 +339,9 @@ Claude Code는 대화를 마지막 요약부터만 다시 잡습니다. 요약�
 | `shots.ts` | `npm run demo:shots`. 데모를 자기 기록 폴더로 띄우고, DEMO.md의 단계를 헤드리스 Chrome으로 눌러 가며 `docs/img`의 그림을 찍습니다. 단계가 문서대로 나오지 않으면 멈춥니다 |
 | `chrome.ts` | `shots.ts`가 쓰는 작은 Chrome 드라이버. 의존성 없이 디버깅 포트(CDP)로 열고, 누르고, 치고, 끌고, 찍습니다 |
 | `demo.test.ts` | 데모의 기록이 이야기대로 읽히는지, 걸어 둔 조각이 두 클라이언트의 세션에 실리는지, Gemini CLI와 agy CLI 세션을 이어 쓰고 새로 시작하는지 |
+| `tour-story.ts` | 둘러보기의 예시 기록(데이터 시각화 기말 프로젝트의 세션 여덟 개와 다른 프로젝트 둘), 둘러보기에서 보낼 요청과 정해 둔 답, Claude를 흉내 낸 화면이 보여 줄 대화. 다 쓴 뒤 도구로 다시 읽어 이야기대로 연결이 나오는지 스스로 확인합니다 |
+| `tour.ts` | 둘러보기의 자식 프로세스. `CONTEXT_FLOW_DEMO_HOME`에 예시 기록을 새로 쓰고, 정해 둔 답(`CONTEXT_FLOW_DEMO_ANSWERS`)을 내는 대역을 클라이언트 자리에 걸고, 그 기록으로 서버를 띄웁니다 |
+| `tour.test.ts` | 둘러보기의 자식 프로세스가 뜨는지, cookie가 붙은 요청만 예시 기록을 보는지, 끝내면 cookie가 지워지고 다시 권하지 않는지 |
 
 ## 시험
 

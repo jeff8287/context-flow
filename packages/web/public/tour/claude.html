@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude</title>
+<style>
+  :root { --bg: #faf9f5; --side: #f3f1ea; --line: #e6e2d8; --ink: #2b2a26; --soft: #7c786e; --faint: #a5a198; --accent: #d97757; --user: #efece3; --ok: #3d8b5a; --no: #c0503c; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-columns: 280px 1fr; background: var(--bg); color: var(--ink); font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; }
+  button { font: inherit; color: inherit; }
+  svg { flex: none; display: block; }
+
+  aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--side); }
+  .top { display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 18px; font-size: 18px; font-weight: 600; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 0 14px 10px; padding: 3px; border-radius: 10px; background: #e8e5dc; font-size: 13px; }
+  .tabs span { padding: 4px 0; border-radius: 8px; color: var(--soft); text-align: center; }
+  .tabs .on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+  .side-row { display: flex; align-items: center; gap: 10px; height: 36px; margin: 0 8px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: 14px; }
+  .side-row.static { color: var(--soft); font-size: 13px; }
+  .label { padding: 14px 18px 6px; color: var(--faint); font-size: 12px; }
+  nav { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 12px; }
+  nav button { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; font-size: 14px; }
+  nav button:hover { background: #e9e6dd; }
+  nav button.on { background: #e3dfd4; }
+  nav button .icon { display: grid; place-items: center; width: 16px; color: var(--faint); }
+  nav button .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav button .busy { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: blink 1.2s ease-in-out infinite; }
+  nav button.born { animation: born 1.6s ease-out; }
+
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  header { display: flex; align-items: baseline; gap: 10px; height: 56px; padding: 18px 32px 0; border-bottom: 1px solid var(--line); }
+  header b { font-weight: 600; }
+  header small { color: var(--soft); font-size: 12.5px; }
+  #talk { flex: 1; min-height: 0; overflow: auto; padding: 28px 32px 32px; }
+  .column { max-width: 760px; margin: 0 auto; }
+  .user { width: fit-content; max-width: 86%; margin: 26px 0 12px auto; padding: 10px 16px; border-radius: 18px; background: var(--user); white-space: pre-wrap; }
+  .assistant { display: grid; grid-template-columns: 22px 1fr; column-gap: 12px; margin: 10px 0; }
+  .assistant .spark { padding-top: 5px; }
+  .assistant .body > :first-child { margin-top: 0; }
+  .assistant p { margin: 0 0 12px; }
+  .assistant ul, .assistant ol { margin: 0 0 12px; padding-left: 22px; }
+  .tool { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin: 2px 0 10px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--soft); font: 12.5px/1.5 "SF Mono", Menlo, monospace; }
+  .tool b { color: var(--ink); font-weight: 600; }
+  .tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool .plus { color: var(--ok); }
+  .tool .minus { color: var(--no); }
+  .acts { display: flex; gap: 4px; margin: -4px 0 6px 34px; }
+  .acts button { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--soft); font-size: 12.5px; cursor: pointer; }
+  .acts button:hover { border-color: var(--line); background: #fff; }
+  .working { display: flex; align-items: center; gap: 12px; margin: 8px 0 0; color: var(--accent); font-size: 14px; }
+  .working i { animation: blink 1.2s ease-in-out infinite; font-style: normal; }
+  .mark { display: flex; align-items: center; gap: 6px; width: fit-content; margin: 0 0 14px; padding: 3px 10px; border-radius: 999px; background: #f6e6dd; color: #a0502f; font-size: 12.5px; }
+  .mark.copy { margin-left: 34px; }
+  .mark.paste { margin-left: auto; }
+  .mark.piece { margin-left: auto; background: #e4ecf6; color: #36598a; }
+  .fork { display: flex; align-items: center; gap: 12px; margin: 22px 0; }
+  .fork::before, .fork::after { content: ""; flex: 1; border-top: 1px dashed #d4cfc2; }
+  .fork button { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 1px solid #e0b9a6; border-radius: 999px; background: #fbf1ec; color: #a0502f; font-size: 12.5px; cursor: pointer; }
+  details.before { margin: 0 0 4px; border: 1px solid var(--line); border-radius: 12px; background: #f6f4ee; }
+  details.before summary { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; color: var(--soft); font-size: 13.5px; cursor: pointer; list-style: none; }
+  details.before summary::-webkit-details-marker { display: none; }
+  details.before[open] summary { border-bottom: 1px solid var(--line); }
+  details.before .inside { padding: 0 16px 6px; opacity: .62; }
+  .msg.in { animation: rise .45s ease-out both; }
+
+  .composer { padding: 0 32px 22px; }
+  .composer .box { max-width: 760px; margin: 0 auto; padding: 12px 14px 10px 16px; border: 1px solid #ddd8cc; border-radius: 20px; background: #fff; box-shadow: 0 2px 10px rgba(60, 50, 30, .05); }
+  .composer .text { max-height: 150px; overflow: auto; white-space: pre-wrap; }
+  .composer .text.hint { color: var(--faint); }
+  .composer .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--soft); font-size: 12.5px; }
+  .composer .row .grow { flex: 1; }
+  .composer .send { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; opacity: .4; }
+  .composer .send.ready { opacity: 1; cursor: pointer; }
+  .empty { margin-top: 22vh; color: var(--soft); text-align: center; }
+  #toast { position: fixed; left: calc(50% + 140px); bottom: 110px; transform: translateX(-50%); padding: 8px 14px; border-radius: 10px; background: #2b2a26; color: #fff; font-size: 13px; opacity: 0; transition: opacity .25s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+  @keyframes blink { 50% { opacity: .35; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes born { 0% { background: #f6dccd; } 100% { background: transparent; } }
+</style>
+</head>
+<body>
+<aside>
+  <div class="top"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><g stroke="#d97757" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></g></svg>Claude</div>
+  <div class="tabs"><span>Chat</span><span class="on">Code</span></div>
+  <div class="side-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>새 세션</div>
+  <div class="side-row static"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>dataviz-final</div>
+  <div class="label">최근</div>
+  <nav id="list"></nav>
+</aside>
+<main>
+  <header><b id="title"></b><small>dataviz-final</small></header>
+  <div id="talk"></div>
+  <div class="composer"><div class="box"><div class="text hint" id="draft">Claude에게 답하기…</div><div class="row"><span>dataviz-final</span><span class="grow"></span><span>claude-demo-1</span><button class="send" id="send" type="button" aria-label="보내기"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></div></div>
+</main>
+<div id="toast"></div>
+<script src="/tour/scene.js"></script>
+<script>
+  // The first scene of the tour: a screen made to look like the Code tab of the Claude app, showing the tour's Claude
+  // Code sessions (demo/tour-story.ts) step by step. A fork takes the title of the session it came from, as in the
+  // app, so the list fills up with one name. The talk marks where it was forked, copied from and pasted into.
+  const list = document.getElementById("list");
+  const talk = document.getElementById("talk");
+  const draftBox = document.getElementById("draft");
+  const sendButton = document.getElementById("send");
+  const SPARK = '<svg width="18" height="18" viewBox="0 0 24 24"><g stroke="#d97757" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></g></svg>';
+  const BRANCH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/></svg>';
+  const COPY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
+  const CHAT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>';
+  let ID = {};
+  let sessions = [];
+  const known = new Set(); // the words and rows shown already: only what shows for the first time moves in
+  let drawn = "";
+
+  const escaped = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (text) => escaped(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  function rich(text) {
+    return text.split(/\n{2,}/).map((block) => {
+      const lines = block.split("\n");
+      if (lines.every((line) => /^[-•] /.test(line))) return "<ul>" + lines.map((line) => "<li>" + inline(line.slice(2)) + "</li>").join("") + "</ul>";
+      if (lines.every((line) => /^\d+\. /.test(line))) return "<ol>" + lines.map((line) => "<li>" + inline(line.replace(/^\d+\. /, "")) + "</li>").join("") + "</ol>";
+      return "<p>" + lines.map(inline).join("<br>") + "</p>";
+    }).join("");
+  }
+  const clock = (at) => new Date(at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  const nameOf = (id) => Object.keys(ID).find((name) => ID[name] === id) ?? id;
+  const session = (name) => sessions.find((one) => one.id === (ID[name] ?? name));
+  /** A session's words in turns: a request and what followed it. */
+  function turnsOf(messages) {
+    const turns = [];
+    for (const message of messages) {
+      if (message.role === "user" || !turns.length) turns.push([]);
+      turns.at(-1).push(message);
+    }
+    return turns;
+  }
+  const own = (one) => turnsOf(one.messages.filter((message) => !message.inherited));
+  /** The name in the list: a fork has the name of the session it came from. */
+  function titleOf(one) {
+    let root = one;
+    while (root?.parent && sessions.some((each) => each.id === root.parent)) root = sessions.find((each) => each.id === root.parent);
+    return root?.title ?? one.title;
+  }
+  /** The sessions on the screen, each with how many of its own turns are shown. */
+  const visible = (state) => state.shown.map((name) => ({ one: session(name), turns: state.turns[name] ?? 0 })).filter((each) => each.one);
+
+  // ---------- the steps ----------
+
+  const action = (kind, name, turn) => document.querySelector('.acts [data-act="' + kind + '"][data-session="' + ID[name] + '"][data-turn="' + turn + '"]');
+  const send = () => (sendButton.classList.contains("ready") ? sendButton : null);
+  const opened = (name, said) => ({ say: "목록에서 표시한 줄을 누르세요", why: said });
+  const STEPS = [
+    {
+      say: "Claude에서 일을 나눠 맡깁니다",
+      why: "데이터 시각화 기말 프로젝트의 주제를 Claude와 정하고 있습니다. 이 화면은 둘러보기를 위해 Claude 앱을 흉내 낸 것으로, 정해 둔 대화가 단계마다 이어집니다. 표시된 곳을 누르면 다음으로 넘어갑니다.",
+      next: "시작", do: () => {},
+    },
+    {
+      session: "topic", label: "fork", target: () => action("fork", "topic", 3),
+      say: "주제를 정한 답 아래의 ‘fork’를 누르세요",
+      why: "데이터 준비는 오래 걸리는 일이라 따로 맡기겠습니다. fork하면 지금까지의 대화를 물려받은 새 세션이 생깁니다.",
+      do: (s) => { s.shown.push("data"); s.open = "data"; s.top = true; },
+    },
+    {
+      session: "data", label: "보내기", sends: "data", target: send,
+      say: "보내기를 누르세요",
+      why: "새 세션에 보낼 요청을 적어 두었습니다. 이 세션은 세 client의 기록 형식을 조사하고, parser를 만들어 팀 기록에 돌립니다.",
+      do: (s) => { s.turns.data = 3; },
+    },
+    {
+      session: "topic", label: "보내기", sends: "topic", target: send,
+      open: opened("topic", "왼쪽 목록을 보면 fork한 세션도 원래 세션과 같은 이름입니다. 표시한 줄이 원래 세션입니다."),
+      say: "보내기를 누르세요",
+      why: "원래 세션에서는 일정을 이어서 짭니다. 데이터 준비가 도는 동안에도 이 대화는 계속됩니다.",
+      do: (s) => { s.turns.topic = 4; },
+    },
+    {
+      session: "topic", label: "fork", target: () => action("fork", "topic", 4),
+      say: "일정을 짠 답 아래의 ‘fork’를 누르세요",
+      why: "화면 설계도 따로 맡깁니다. 데이터 준비는 turn 3 뒤에서, 화면 설계는 turn 4 뒤에서 갈라집니다.",
+      do: (s) => { s.shown.push("design"); s.open = "design"; s.top = true; },
+    },
+    {
+      session: "design", label: "보내기", sends: "design", target: send,
+      say: "보내기를 누르세요",
+      why: "화면 설계 세션은 보여 줄 것을 정하고 기법을 비교한 뒤, 시안 넷을 따로 뽑자고 합니다.",
+      do: (s) => { s.turns.design = 3; },
+    },
+    {
+      session: "design", label: "fork 네 번", target: () => action("fork", "design", 3),
+      say: "시안 기준을 정한 답 아래의 ‘fork’를 누르세요",
+      why: "같은 자리에서 시안 넷(지도, 시간축, 표, 원형)을 동시에 맡깁니다. 한 번 누르면 네 번 fork한 것으로 칩니다.",
+      do: (s) => { s.shown.push("draftA", "draftB", "draftC", "draftD"); s.open = "draftA"; s.top = true; },
+    },
+    {
+      session: "draftA", label: "보내기", sends: "draftA", target: send,
+      say: "보내기를 누르세요",
+      why: "시안 A에 보낼 요청을 적어 두었습니다. 시안 B, C, D도 같은 때 각자 일을 시작합니다.",
+      do: (s) => { s.turns.draftA = 1; s.turns.draftB = 2; s.turns.draftD = 2; },
+    },
+    {
+      session: "data", label: "복사", target: () => action("copy", "data", 3),
+      open: opened("data", "목록에 같은 이름이 일곱 개 쌓여서, 어느 줄이 무엇을 하는지는 열어 봐야 압니다. 표시한 줄이 데이터 준비입니다."),
+      say: "결론 아래의 ‘복사’를 누르세요",
+      why: "시안 A는 token 사용량으로 타일 크기를 정했습니다. 데이터 준비가 ‘token은 쓸 수 없다’고 결론 낸 것을 모르기 때문입니다. 이 결론을 복사해 시안 C에 붙여 넣겠습니다.",
+      do: (s) => { s.copied.push("data"); },
+    },
+    {
+      session: "draftC", label: "붙여 넣고 보내기", sends: "draftC", target: send,
+      open: opened("draftC", "표시한 줄이 시안 C입니다. 이름만으로는 넷 가운데 어느 것인지 알 수 없습니다."),
+      say: "보내기를 누르세요",
+      why: "복사한 결론을 시안 C의 요청에 붙여 넣어 두었습니다.",
+      do: (s) => { s.turns.draftC = 1; s.pasted.push("draftC"); },
+    },
+    {
+      session: "data", label: "보내기", sends: "data", target: send,
+      open: opened("data", "데이터 준비가 이어서 일합니다. 표시한 줄이 데이터 준비입니다."),
+      say: "보내기를 누르세요",
+      why: "데이터 준비는 쓸 세션의 기준을 정하며 결론을 고칩니다. 시안 C는 고치기 전 결론을 가진 채로 남습니다.",
+      do: (s) => { s.turns.data = 4; },
+    },
+    {
+      session: "topic", label: "복사", target: () => action("copy", "topic", 3),
+      open: opened("topic", "표시한 줄이 원래 세션입니다."),
+      say: "주제를 정리한 답 아래의 ‘복사’를 누르세요",
+      why: "발표 첫 장 문구는 ChatGPT에 맡기겠습니다. 주제 문단을 복사합니다.",
+      do: (s) => { s.copied.push("topic"); },
+    },
+  ];
+  const initial = () => ({ shown: ["topic"], open: "topic", turns: { topic: 3 }, copied: [], pasted: [], top: false });
+  /** The request the step about to be done sends in the open session: the next turn's. Empty when there is none. */
+  function draftOf(state, done) {
+    const step = STEPS[done];
+    if (!step?.sends || state.open !== step.sends) return "";
+    const one = session(step.sends);
+    const next = one ? own(one)[state.turns[step.sends] ?? 0] : null;
+    return next?.[0]?.role === "user" ? next[0].text : "";
+  }
+
+  // ---------- drawing ----------
+
+  /** Words shown for the first time move in; answers and the marks under them come in the same order. */
+  const appear = (key) => ' data-key="' + key + '" class="msg' + (known.has(key) ? "" : " in");
+  function message(one, key) {
+    if (one.role === "user") {
+      let html = "<div" + appear(key) + ' user">' + inline(one.text) + "</div>";
+      if (one.pasted) html += "<div" + appear(key + "-pasted") + ' mark paste">' + COPY + "붙여 넣음 · " + clock(one.at) + "</div>";
+      return html;
+    }
+    const tools = one.tools.map((tool) => '<div class="tool"><b>' + escaped(tool.name) + "</b><span>" + escaped(tool.target) + "</span>"
+      + (tool.added ? '<span class="plus">+' + tool.added + "</span>" : "") + (tool.removed ? '<span class="minus">−' + tool.removed + "</span>" : "") + "</div>").join("");
+    return "<div" + appear(key) + ' assistant"><div class="spark">' + (one.text ? SPARK : "") + '</div><div class="body">' + (one.text ? rich(one.text) : "") + tools + "</div></div>";
+  }
+  /** Where an answer of the session from was copied: once it was copied, and where it went once it was pasted. */
+  function copied(one, from, state, key) {
+    if (!one.copied || !state.copied.includes(from)) return "";
+    const into = one.copied.to === "chatgpt" ? "ChatGPT에 붙여 넣을 글" : state.pasted.includes(one.copied.to) ? "다른 세션에 붙여 넣음 · " + clock(one.copied.at) : "";
+    return "<div" + appear(key + (into ? "-into" : "")) + ' mark copy">' + COPY + "복사함" + (into ? " · " + into : "") + "</div>";
+  }
+
+  function conversation(each, state, shownIds) {
+    const one = each.one;
+    let html = "";
+    const inherited = turnsOf(one.messages.filter((message) => message.inherited));
+    if (one.parent) {
+      html += '<details class="before"><summary>' + BRANCH + "fork하기 전의 대화 · turn " + inherited.length + "개</summary>"
+        + '<div class="inside">' + inherited.flat().map((m, n) => message(m, one.id + "-inherited-" + n)).join("") + "</div></details>";
+    }
+    // the forks of this session: a line after the last of its words that a fork took along
+    const children = sessions.filter((child) => child.parent === one.id && shownIds.has(child.id));
+    own(one).slice(0, each.turns).forEach((turn, index) => {
+      turn.forEach((m, n) => {
+        html += message(m, one.id + "-" + index + "-" + n);
+        html += copied(m, nameOf(one.id), state, one.id + "-" + index + "-" + n + "-copied");
+      });
+      if (turn.some((m) => m.role === "assistant" && m.text)) {
+        html += "<div" + appear(one.id + "-" + index + "-acts") + ' acts"><button type="button" data-act="copy" data-session="' + one.id + '" data-turn="' + (index + 1) + '">' + COPY + "복사</button>"
+          + '<button type="button" data-act="fork" data-session="' + one.id + '" data-turn="' + (index + 1) + '">' + BRANCH + "fork</button></div>";
+      }
+      const after = new Set(turn.map((m) => m.uuid));
+      const forks = children.filter((child) => {
+        const kept = child.messages.filter((m) => m.inherited);
+        return kept.length && after.has(kept.at(-1).uuid);
+      });
+      if (forks.length) {
+        const first = forks.map((child) => child.messages.find((m) => !m.inherited)?.at ?? Date.now()).sort((a, b) => a - b)[0];
+        html += "<div" + appear(one.id + "-" + index + "-fork-" + forks.length) + ' fork"><button type="button" data-open="' + forks[0].id + '">' + BRANCH + "여기서 fork" + (forks.length > 1 ? " " + forks.length + "번" : "") + " · " + clock(first) + "</button></div>";
+      }
+    });
+    if (one.running && each.turns >= own(one).length) html += "<div" + appear(one.id + "-working") + ' working">' + SPARK + "<i>작업 중…</i></div>";
+    return html;
+  }
+
+  /** The order of the list: the session spoken in last first. A new one that said nothing yet comes right above the one it was made from. */
+  function activity(each) {
+    const said = own(each.one).slice(0, each.turns).flat().map((m) => m.at);
+    return said.length ? Math.max(...said) : Math.max(...each.one.messages.filter((m) => m.inherited).map((m) => m.at)) + 1;
+  }
+
+  let progressOf = () => 0;
+  function render(state, fresh) {
+    const shownList = visible(state);
+    const shownIds = new Set(shownList.map((each) => each.one.id));
+    const draft = draftOf(state, progressOf());
+    const key = JSON.stringify([state, progressOf()]);
+    if (key === drawn) return;
+    drawn = key;
+
+    list.textContent = "";
+    for (const each of [...shownList].sort((a, b) => activity(b) - activity(a))) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.dataset.session = each.one.id;
+      row.className = (each.one.id === ID[state.open] ? "on" : "") + (known.has("row-" + each.one.id) ? "" : " born");
+      row.innerHTML = '<span class="icon">' + (each.one.parent ? BRANCH : CHAT) + '</span><span class="name">' + escaped(titleOf(each.one)) + "</span>"
+        + (each.one.running && each.turns >= own(each.one).length ? '<span class="busy"></span>' : "");
+      row.onclick = () => { state.open = nameOf(each.one.id); state.top = false; render(state, false); talk.scrollTop = talk.scrollHeight; };
+      list.append(row);
+    }
+    const open = shownList.find((each) => each.one.id === ID[state.open]);
+    document.getElementById("title").textContent = open ? titleOf(open.one) : "";
+    talk.innerHTML = '<div class="column">' + (open ? conversation(open, state, shownIds) : "") + "</div>";
+    talk.querySelectorAll(".msg.in").forEach((node, n) => { node.style.animationDelay = (fresh ? n * 0.32 : 0) + "s"; });
+    talk.querySelectorAll("[data-open]").forEach((button) => { button.onclick = () => { state.open = nameOf(button.dataset.open); state.top = true; render(state, false); }; });
+    talk.querySelectorAll('[data-act="copy"]').forEach((button) => {
+      button.addEventListener("click", () => {
+        const turn = own(sessions.find((one) => one.id === button.dataset.session))[Number(button.dataset.turn) - 1];
+        navigator.clipboard?.writeText(turn.filter((m) => m.role === "assistant").map((m) => m.text).join("\n\n")).catch(() => {});
+        toast("복사했습니다");
+      });
+    });
+    draftBox.textContent = draft || "Claude에게 답하기…";
+    draftBox.classList.toggle("hint", !draft);
+    sendButton.classList.toggle("ready", Boolean(draft));
+    if (fresh && state.top) talk.scrollTop = 0;
+    else if (fresh) talk.scrollTop = talk.scrollHeight;
+    state.top = false;
+    for (const node of talk.querySelectorAll("[data-key]")) known.add(node.dataset.key);
+    for (const each of shownList) known.add("row-" + each.one.id);
+  }
+  function toast(words) {
+    const box = document.getElementById("toast");
+    box.textContent = words;
+    box.classList.add("on");
+    setTimeout(() => box.classList.remove("on"), 1600);
+  }
+
+  window.loadTour().then(({ story, progress }) => {
+    ID = story.ids;
+    sessions = story.claude;
+    let done = 0; // the steps done: the ones done before are done again first, as the scene starts
+    progressOf = () => done;
+    // the request shown in the box is the next step's: the count of steps done is followed as they are done
+    const steps = STEPS.map((step) => ({ ...step, do: (state) => { step.do(state); done += 1; } }));
+    window.startScene({
+      app: "claude",
+      scene: "Claude",
+      steps,
+      initial,
+      render: (state, fresh) => render(state, fresh),
+      needOpen: (state, name) => list.querySelector('[data-session="' + ID[name] + '"]'),
+      end: {
+        say: "Claude에서 할 일을 마쳤습니다",
+        why: "세션이 일곱 개가 됐지만 목록에서는 모두 ‘" + story.titles.topic + "’입니다. 누가 어떤 결론을 받았는지도 여기서는 보이지 않습니다. 다음은 복사한 주제를 ChatGPT에 붙여 넣습니다.",
+        next: "ChatGPT로",
+        href: "/tour/chatgpt.html",
+      },
+      progress: progress.claude,
+    });
+  });
+</script>
+</body>
+</html>
