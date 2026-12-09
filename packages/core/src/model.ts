@@ -222,6 +222,11 @@ export interface ClaudeClientStatus {
 export interface Overlap {
   path: string;
   touches: { sessionId: string; at: number; itemId: string }[];
+  /** Two sessions that changed the file within half an hour of each other, and from when to when they went on doing
+   *  so (a change more than half an hour after the last of a stretch begins another). a sorts before b; by: the one of
+   *  the two that made the last change of the stretch. Left out when there are none, and in a record exported before
+   *  it was kept. */
+  close?: { a: string; b: string; from: number; to: number; by: string }[];
 }
 
 /** What happens in a turn carried on from this tool, as the screen is told of it. Both clients are turned into these. */

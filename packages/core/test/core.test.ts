@@ -191,6 +191,17 @@ test("a file is an overlap only when two sessions changed it; a burst of changes
   assert.deepEqual(found[0].touches.map((touch) => touch.itemId), ["a:0", "b:0", "a:2"]);
 });
 
+test("two sessions that changed a file within half an hour of each other changed it at once, for as long as they went on", () => {
+  const change = (sessionId: string, minute: number, n: number): Item => ({ id: sessionId + ":" + n, sessionId, turnId: null, kind: "change", at: minute * 60_000, text: "", path: "/work/app/x.py" });
+  const project = { id: "p", name: "app", roots: ["/work/app"] };
+  // a and b take turns at it for a while; much later b comes back alone, then a again within half an hour; c is never near
+  const found = overlaps([change("a", 0, 0), change("b", 10, 0), change("a", 25, 1), change("b", 50, 1), change("b", 200, 2), change("a", 215, 2), change("c", 400, 0), change("a", 470, 3)], project);
+  assert.deepEqual(found[0].close, [{ a: "a", b: "b", from: 0, to: 50 * 60_000, by: "b" }, { a: "a", b: "b", from: 200 * 60_000, to: 215 * 60_000, by: "a" }]);
+  // one session's changes alone, or two sessions' far apart, are no stretch at all
+  const apart = overlaps([change("a", 0, 0), change("a", 5, 1), change("b", 90, 0)], project);
+  assert.equal(apart[0].close, undefined);
+});
+
 test("a piece that was sent is a link only once the receiving session's record holds its mark", () => {
   const said: Item = { id: "a:1", sessionId: "a", turnId: null, kind: "answer", at: 50, text: "합계는 TOTAL에 있고 지금 7입니다" };
   const transfer: Transfer = { id: "cf123", at: 90, from: { sessionId: "a", itemId: "a:1", start: 4, end: 9 }, to: { sessionId: "b" }, text: "TOTAL" };

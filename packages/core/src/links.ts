@@ -214,7 +214,12 @@ export function recordedLinks(sessions: Session[], before: Map<string, string> =
   return { links, outside };
 }
 
-/** Files that more than one session changed. A session's changes to a file within half an hour count as one touch. */
+/** How near in time two changes to a file are made together: a session's own make one touch, two sessions' make a
+ *  stretch of changing it at once. */
+const HALF_HOUR = 30 * 60 * 1000;
+
+/** Files that more than one session changed. A session's changes to a file within half an hour count as one touch;
+ *  two sessions' changes within half an hour of each other are a stretch of changing it at once (close). */
 export function overlaps(items: Item[], project: Project): Overlap[] {
   const byPath = new Map<string, Item[]>();
   for (const item of items) {
@@ -231,11 +236,21 @@ export function overlaps(items: Item[], project: Project): Overlap[] {
     const lastOf = new Map<string, number>();
     for (const item of list) {
       const before = lastOf.get(item.sessionId);
-      if (before === undefined || item.at - before > 30 * 60 * 1000) touches.push({ sessionId: item.sessionId, at: item.at, itemId: item.id });
+      if (before === undefined || item.at - before > HALF_HOUR) touches.push({ sessionId: item.sessionId, at: item.at, itemId: item.id });
       lastOf.set(item.sessionId, item.at);
     }
+    const close: NonNullable<Overlap["close"]> = [];
+    for (let one = 0; one < list.length; one += 1) {
+      for (let other = one + 1; other < list.length && list[other].at - list[one].at <= HALF_HOUR; other += 1) {
+        if (list[one].sessionId === list[other].sessionId) continue;
+        const [a, b] = [list[one].sessionId, list[other].sessionId].sort();
+        const stretch = close.findLast((found) => found.a === a && found.b === b);
+        if (!stretch || list[one].at - stretch.to > HALF_HOUR) close.push({ a, b, from: list[one].at, to: list[other].at, by: list[other].sessionId });
+        else if (list[other].at >= stretch.to) Object.assign(stretch, { to: list[other].at, by: list[other].sessionId });
+      }
+    }
     const root = project.roots.find((candidate) => under(path, candidate));
-    out.push({ path: root ? path.slice(root.length + 1) : path, touches });
+    out.push({ path: root ? path.slice(root.length + 1) : path, touches, ...(close.length ? { close } : {}) });
   }
   out.sort((a, b) => new Set(b.touches.map((touch) => touch.sessionId)).size - new Set(a.touches.map((touch) => touch.sessionId)).size || a.path.localeCompare(b.path));
   return out;
