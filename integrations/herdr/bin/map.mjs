@@ -691,7 +691,8 @@ function quit() {
 /** Read the map again whenever the server says the project's records changed (its /api/events), and the panes now
  *  and then: an agent started or gone in this workspace changes nothing in the records. A map the server did not
  *  answer for (it was away, or slow to answer) is read again every few seconds, so that it comes once the server
- *  answers, with no key pressed. */
+ *  answers, with no key pressed. When the server goes away, which ends what it tells, the map is read again at once,
+ *  so that the pane says so then. */
 async function listen() {
   for (;;) {
     try {
@@ -705,8 +706,12 @@ async function listen() {
       // until the server goes away, or does not answer for the map when it says the records changed: then the map is
       // read again first
       while (!unread) {
-        const { value, done } = await reader.read();
-        if (done) break;
+        const { value, done } = await reader.read().catch(() => ({ done: true })); // ended, or broken off
+        if (done) {
+          await load().catch((error) => (map.note = error.message));
+          draw();
+          break;
+        }
         if (Buffer.from(value).toString("utf8").includes('"t":"changed"')) {
           await load().catch((error) => (map.note = error.message));
           draw();
