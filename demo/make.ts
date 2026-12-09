@@ -228,8 +228,8 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   ]);
   claudeSession({ id: S.dedupe.id, cwd: api.root, title: S.dedupe.title }, [
     { at: now - 12 * MINUTE, user: "유일 제약을 걸기 전에, 이미 들어 있는 중복 예약을 정리해야 해. 중복을 찾아 나중 것을 지우는 스크립트를 만들고 돌려줘." },
-    { at: now - 9 * MINUTE, text: "중복을 찾는 스크립트를 만들겠습니다.", edit: { path: join(api.root, "scripts", "dedupe_reservations.py"), lines: ["+# keeps the first reservation of each (seat_id, slot) and deletes the later ones", "+def dedupe(db, apply=False):", "+    rows = db.all(DUPLICATES)", "+    if apply:", "+        db.delete_many(row.id for row in rows)", "+    return len(rows)"] } },
-    { at: now - 6 * MINUTE, text: "중복은 14건입니다. 나중에 들어온 행을 지우려면 스크립트를 `--apply`로 돌려야 하고, 그러려면 허락이 필요합니다.", bash: "python scripts/dedupe_reservations.py --apply" },
+    { at: now - 9 * MINUTE, text: "중복을 찾아 지우는 함수를 정리 모듈에 넣겠습니다.", edit: { path: join(api.root, "app", "cleanup.py"), lines: ["+# keeps the first reservation of each (seat_id, slot) and deletes the later ones", "+def dedupe(db, apply=False):", "+    rows = db.all(DUPLICATES)", "+    if apply:", "+        db.delete_many(row.id for row in rows)", "+    return len(rows)"] } },
+    { at: now - 6 * MINUTE, text: "중복은 14건입니다. 나중에 들어온 행을 지우려면 `--apply`로 돌려야 하고, 그러려면 허락이 필요합니다.", bash: "python -m app.cleanup dedupe --apply" },
   ]);
 
   // seat-web: one session that worked on the same file as the next, and an old one
@@ -403,7 +403,10 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const asked = whole.snapshot.items.filter((item) => item.sessionId === S.cause.id && item.kind === "prompt").map((item) => item.id);
   const before = ["fix", "repro"].map((name) => whole.snapshot.links.find((link) => link.kind === "fork" && link.to.sessionId === S[name].id)?.from.itemId);
   if (before[0] !== asked[1] || before[1] !== asked[2]) throw new Error("the demo's two forks should be made before the second and the third request of ‘" + S.cause.title + "’, and are made before " + JSON.stringify(before.map((id) => asked.indexOf(id ?? ""))));
-  if (whole.snapshot.overlaps.length !== 2) throw new Error("the demo's records should give two files that two sessions changed, and give " + whole.snapshot.overlaps.length);
+  if (whole.snapshot.overlaps.length !== 3) throw new Error("the demo's records should give three files that two sessions changed, and give " + whole.snapshot.overlaps.length);
+  // the two sessions at work now are changing one file at once
+  const atOnce = whole.snapshot.overlaps.flatMap((overlap) => (overlap.close ?? []).map((stretch) => stretch.a + " " + stretch.b));
+  if (atOnce.join() !== [S.batch.id, S.dedupe.id].sort().join(" ")) throw new Error("the demo's ‘" + S.batch.title + "’ and ‘" + S.dedupe.title + "’ should be the only two sessions changing a file at once, and the ones are " + JSON.stringify(atOnce));
   // two talks went one way and then another: each is the two requests it stands on, with one left behind beside it
   for (const name of ["map", "form"]) {
     const asked = whole.snapshot.sessions.find((one) => one.id === S[name].id)?.counts.prompts;

@@ -46,7 +46,10 @@ test("the demo's records tell its story: two forks from different turns of one s
   const paste = snapshot.links.find((link) => link.kind === "paste");
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
   assert.equal(paste?.to.sessionId, SESSIONS.tests.id);
-  assert.deepEqual(snapshot.overlaps.map((one) => one.path).sort(), ["app/reserve.py", "src/ReserveForm.tsx"]);
+  assert.deepEqual(snapshot.overlaps.map((one) => one.path).sort(), ["app/cleanup.py", "app/reserve.py", "src/ReserveForm.tsx"]);
+  // the two sessions at work changed one of them within half an hour of each other: at once, the one waiting for approval last
+  const cleanup = snapshot.overlaps.find((one) => one.path === "app/cleanup.py");
+  assert.deepEqual(cleanup?.close?.map((stretch) => [stretch.a, stretch.b, stretch.by]), [[...[SESSIONS.batch.id, SESSIONS.dedupe.id].sort(), SESSIONS.dedupe.id]]);
   const gemini = snapshot.sessions.find((session) => session.id === GEMINI_SESSION.id);
   assert.deepEqual([gemini?.client, gemini?.projectId, gemini?.counts], ["gemini", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
   assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "change")?.operation, "create");

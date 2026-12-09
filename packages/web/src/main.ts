@@ -168,6 +168,9 @@ function drawLegend() {
       ? '<span><svg width="30" height="10"><path d="M1 5 H22" stroke="currentColor" stroke-width="2.4" stroke-dasharray="6 4"/><path d="M29 5 l-8 -4.5 v9 z" fill="currentColor"/></svg>붙여넣은 흔적</span>'
       : "") +
     '<span><svg width="24" height="10"><path d="M1 5 H23" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round"/></svg>같은 파일을 고침</span>' +
+    (state.graph.shares.some((share) => share.now.length)
+      ? '<span class="now"><svg width="24" height="10"><path d="M1 5 H23" stroke="currentColor" stroke-width="2.2" stroke-dasharray="2 5" stroke-linecap="round"/></svg>지금 함께 고치는 파일</span>'
+      : "") +
     // the shape at the end of a session's line says its client: the ones on the map
     (Object.keys(CLIENT) as Client[]).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("");
 }

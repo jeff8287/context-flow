@@ -164,10 +164,12 @@ function peek(session: Session, tile: HTMLElement) {
       row.append(h("i", "", (flow.to === session.id ? "← " : "→ ") + flowLabel(flow)), name(flow.to === session.id ? flow.from : flow.to));
       card.append(row);
     }
-    const shares = state.graph.shares.filter((share) => share.a === session.id || share.b === session.id);
+    // the files changed with another session, those being changed with it right now first
+    const shares = state.graph.shares.filter((share) => share.a === session.id || share.b === session.id).sort((one, other) => other.now.length - one.now.length);
     for (const share of shares.slice(0, 3)) {
-      const row = h("div", "peek-row");
-      row.append(h("i", "", "≈ " + share.files.slice(0, 2).join(", ") + (share.files.length > 2 ? " 외 " + (share.files.length - 2) : "")), name(share.a === session.id ? share.b : share.a));
+      const named = share.now.length ? share.now : share.files;
+      const row = h("div", "peek-row" + (share.now.length ? " now" : ""));
+      row.append(h("i", "", (share.now.length ? "지금 함께 고침 " : "≈ ") + named.slice(0, 2).join(", ") + (named.length > 2 ? " 외 " + (named.length - 2) : "")), name(share.a === session.id ? share.b : share.a));
       card.append(row);
     }
     const kids = state.graph.kids.get(session.id)?.length ?? 0;
@@ -465,7 +467,8 @@ export function drawMap() {
     flow.waiting.forEach((piece, n) => strandOf(turns.waiting[n], null).waiting.push(piece));
   }
 
-  // files two sessions both changed: a dotted line without a head, since it does not say context moved
+  // files two sessions both changed: a dotted line without a head, since it does not say context moved. Files the two
+  // are changing at once right now turn it the colour of a warning, and are what its label names.
   const ties = shares.map((share) => {
     let a = at(share.a);
     let b = at(share.b);
@@ -490,7 +493,8 @@ export function drawMap() {
       curve = [x1, a.cy, x1 + pull, a.cy, x2 - pull, b.cy, x2, b.cy];
       mx = (x1 + x2) / 2;
     }
-    const label = share.files.length === 1 ? share.files[0] : "파일 " + share.files.length;
+    const named = share.now.length ? share.now : share.files;
+    const label = named.length === 1 ? named[0] : "파일 " + named.length;
     let my = stacked(a, b) && b.y - a.b > 0 && !blocked(a, b) ? (a.b + b.y) / 2 : (a.cy + b.cy) / 2;
     let d = drawn([curve]);
     let rests: [number, number][] = [[mx, my], ...[0.35, 0.65, 0.25, 0.75].map((t) => onCurve(curve, t))]; // where its label may sit, the best first
@@ -503,8 +507,8 @@ export function drawMap() {
       }
     }
     // The label keeps off the tiles and the labels before it; where the whole of it has no room, its icon stands for it.
-    const full = size(label, share.files.length > 1 ? share.files.length : 0, true);
-    const brief = share.files.length > 1 ? String(share.files.length) : "";
+    const full = size(label, named.length > 1 ? named.length : 0, true);
+    const brief = named.length > 1 ? String(named.length) : "";
     const small = tiny(brief, true);
     const fits = (room: { w: number; h: number }) => rests.find(([x, y]) => open(x, y, room) && clear(x, y, room));
     let room = full;
@@ -512,7 +516,7 @@ export function drawMap() {
     if (!spot) { room = small; spot = fits(small) ?? rests.find(([x, y]) => open(x, y, small)) ?? rests[0]; }
     [mx, my] = spot;
     taken.push({ x: mx, y: my, ...room });
-    return { share, d, mx, my, label, brief: room === small ? brief : undefined };
+    return { share, named, d, mx, my, label, brief: room === small ? brief : undefined };
   });
 
   // Context that moved: a line in the colour of the session it came from, an arrowhead where it arrived. The line and
@@ -710,8 +714,10 @@ export function drawMap() {
   }
   for (const place of labels) place();
   for (const tie of ties) {
-    svg.append("path").attr("class", "link tieline").attr("data-a", tie.share.a).attr("data-b", tie.share.b).attr("d", tie.d);
-    pill(tie.mx, tie.my, "share", "", tie.label, "둘 다 고친 파일: " + tie.share.files.join(", "), tie.share.a, tie.share.b, ICON.file, undefined, tie.share.files.length > 1 && tie.brief === undefined ? tie.share.files : [], tie.brief);
+    const now = tie.share.now.length > 0;
+    const tip = (now ? "지금 함께 고치는 파일: " + tie.share.now.join(", ") + ". 두 세션이 30분 안에 서로 이어 고쳤고, 하나가 작업 중입니다.\n" : "") + "둘 다 고친 파일: " + tie.share.files.join(", ");
+    svg.append("path").attr("class", "link tieline" + (now ? " now" : "")).attr("data-a", tie.share.a).attr("data-b", tie.share.b).attr("d", tie.d);
+    pill(tie.mx, tie.my, "share" + (now ? " now" : ""), "", tie.label, tip, tie.share.a, tie.share.b, ICON.file, undefined, tie.named.length > 1 && tie.brief === undefined ? tie.named : [], tie.brief);
   }
 
   // each project's frame, around wherever its tiles stand, with its name on its upper edge (over any line that crosses there)
@@ -778,6 +784,16 @@ export function drawMap() {
     meta.append(status);
     // The small marks share one pill, and say how many only when there are more than one (the number is in their tip).
     const marks = h("span", "tile-marks");
+    const changing = state.graph.shares.filter((share) => share.now.length && (share.a === session.id || share.b === session.id));
+    if (changing.length) {
+      // files another session is changing too, right now: the most pressing of the marks, so it comes first
+      const files = [...new Set(changing.flatMap((share) => share.now))];
+      const chip = h("span", "chipx now");
+      chip.innerHTML = ICON.file;
+      if (files.length > 1) chip.append(String(files.length));
+      chip.title = "다른 세션도 지금 고치고 있는 파일: " + files.join(", ") + " (" + changing.map((share) => "‘" + (state.sessions.get(share.a === session.id ? share.b : share.a)?.title ?? "") + "’").join(", ") + ")";
+      marks.append(chip);
+    }
     const kids = state.graph.kids.get(session.id)?.length ?? 0;
     if (kids) {
       const chip = h("span", "chipx");

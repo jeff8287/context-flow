@@ -85,7 +85,10 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
       waiting: [], // nothing waits in a record that is only read
       hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" },
       overlaps: snapshot.overlaps
-        .map((overlap) => ({ path: overlap.path, touches: overlap.touches.filter((touch) => chosen.has(touch.sessionId)) }))
+        .map((overlap) => {
+          const close = (overlap.close ?? []).filter((stretch) => chosen.has(stretch.a) && chosen.has(stretch.b));
+          return { path: overlap.path, touches: overlap.touches.filter((touch) => chosen.has(touch.sessionId)), ...(close.length ? { close } : {}) };
+        })
         .filter((overlap) => new Set(overlap.touches.map((touch) => touch.sessionId)).size > 1),
       notes,
     },

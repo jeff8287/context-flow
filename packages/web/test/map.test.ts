@@ -1,8 +1,8 @@
 // Where the tiles stand and how a line is led round them: tried with made-up sessions, without a page.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ItemHead, Session } from "../../core/src/model.ts";
-import { noticeLine, noticesOf } from "../src/notice.ts";
+import type { ItemHead, Overlap, Session } from "../../core/src/model.ts";
+import { atOnceOf, noticeLine, noticesOf } from "../src/notice.ts";
 import { GG, GX, H, W, ZP, ZX, ZY, layout, placeZones, planZones, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Rect } from "../src/route.ts";
 import type { Flow, Share } from "../src/state.ts";
@@ -178,7 +178,7 @@ test("whatever is on the map, no line is left behind a tile when there is a way 
 });
 test("the person is told when a session stops working and when one comes to wait for them, once, and not of what is nobody's concern", () => {
   const head = (sessionId: string, n: number, label: string): ItemHead => ({ id: sessionId + ":" + n, sessionId, turnId: null, kind: "answer", at: n, size: label.length, label });
-  const before = { madeAt: 5000, sessions: [
+  const before = { madeAt: 5000, overlaps: [], sessions: [
     session("worked", "p", { activity: "running" }),
     session("asks", "p", { activity: "running" }),
     session("still", "p", { activity: "running" }),
@@ -188,7 +188,7 @@ test("the person is told when a session stops working and when one comes to wait
     session("helper", "p", { activity: "running", origin: "subagent", parentId: "worked" }),
     session("shelved", "p", { activity: "running" }),
   ] };
-  const after = { sessions: [
+  const after = { madeAt: 7000, overlaps: [], sessions: [
     session("worked", "p", { activity: "waiting" }),
     session("asks", "p", { activity: "running", needs: "approval", nowFile: "/work/app/run.sh" }),
     session("still", "p", { activity: "running", counts: { prompts: 1, answers: 4, changes: 0 } }),
@@ -206,5 +206,39 @@ test("the person is told when a session stops working and when one comes to wait
   assert.equal(noticeLine(told[1]), "허용을 기다립니다 · run.sh");
   assert.equal(noticeLine(told[3]), "끝났습니다");
   // read once more with nothing changed: nothing more to tell
-  assert.deepEqual(noticesOf({ madeAt: 7000, sessions: after.sessions }, after), []);
+  assert.deepEqual(noticesOf({ madeAt: 7000, overlaps: [], sessions: after.sessions }, after), []);
+});
+
+test("two sessions change a file at once while the last change of it is fresh and one of them is at work; the person is told once", () => {
+  const minute = 60_000;
+  const at = 100 * minute;
+  const sessions = [
+    session("batch", "p", { activity: "running" }),
+    session("dedupe", "p", { activity: "running", needs: "approval" }),
+    session("helper", "p", { activity: "waiting", origin: "subagent", parentId: "batch" }),
+    session("old", "p", { activity: "idle" }),
+  ];
+  const overlaps: Overlap[] = [
+    // what the subagent changed is the session's it hangs off: the stretch is batch's with dedupe, and dedupe made its last change
+    { path: "app/cleanup.py", touches: [], close: [{ a: "dedupe", b: "helper", from: at - 15 * minute, to: at - 9 * minute, by: "dedupe" }] },
+    // long done: it was at once, and is not now
+    { path: "app/reserve.py", touches: [], close: [{ a: "batch", b: "old", from: at - 300 * minute, to: at - 290 * minute, by: "old" }] },
+    // a session and its own subagent are one on the map
+    { path: "app/notes.md", touches: [], close: [{ a: "batch", b: "helper", from: at - 5 * minute, to: at - 4 * minute, by: "helper" }] },
+  ];
+  const found = atOnceOf({ madeAt: at, sessions, overlaps });
+  assert.deepEqual(found.map((one) => [one.a, one.b, one.by, one.path, one.now]), [["batch", "dedupe", "dedupe", "app/cleanup.py", true], ["batch", "old", "old", "app/reserve.py", false]]);
+  // fresh, but neither is at work any more: not now
+  const resting = sessions.map((one) => ({ ...one, activity: "waiting" as const, needs: undefined }));
+  assert.deepEqual(atOnceOf({ madeAt: at, sessions: resting, overlaps }).map((one) => one.now), [false, false]);
+  // at work, but the last change is more than half an hour old: not now
+  assert.deepEqual(atOnceOf({ madeAt: at + 22 * minute, sessions, overlaps }).map((one) => one.now), [false, false]);
+
+  const before = { madeAt: at - minute, sessions, overlaps: [] };
+  const after = { madeAt: at, sessions, items: [], overlaps };
+  const told = noticesOf(before, after).filter((one) => one.kind === "same-file");
+  assert.deepEqual(told.map((one) => [one.sessionId, one.title]), [["dedupe", "dedupe"]]);
+  assert.equal(noticeLine(told[0]), "같은 파일을 다른 세션도 고치고 있습니다 · cleanup.py · ‘batch’");
+  // read once more, the stretch going on: nothing more to tell
+  assert.deepEqual(noticesOf({ ...after, overlaps }, { ...after, madeAt: at + minute }).filter((one) => one.kind === "same-file"), []);
 });

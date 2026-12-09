@@ -10,6 +10,7 @@
 // what is at the top of the talk's page, and goes along as the talk is read, the drawer turning a page when it goes out
 // of sight; dragged by its head, the talk goes along with it. A line of context that moved, pressed, shows in the pane
 // what went along it, as on the map.
+// Where two lanes changed one file at once (notice.ts), a band in the colour of a warning joins them over that time.
 import * as d3 from "d3";
 import type { ItemHead, Session } from "../../core/src/model.ts";
 import { Axis, cluster, fold, marks, MINUTE, unitFor, type View } from "./axis.ts";
@@ -310,6 +311,16 @@ export function drawLanes() {
   }
   // under the marks, so that a mark on a line of context that moved can still be pressed: where the lines are pressed
   const presses = plot.append("g");
+  // two sessions changing one file at once: a band from the one lane to the other, under the marks, over that time
+  const together = plot.append("g");
+  for (const one of state.graph.atOnce) {
+    if (!ids.has(one.a) || !ids.has(one.b) || x(one.to) < left - 16 || x(one.from) > right + 16) continue;
+    const [top, low] = [one.a, one.b].map((id) => 46 + chosen.findIndex((session) => session.id === id) * PITCH).sort((p, q) => p - q);
+    const titles = [one.a, one.b].map((id) => "‘" + (state.sessions.get(id)?.title ?? "") + "’").join(", ");
+    together.append("rect").attr("class", "lane-same" + (one.now ? " now" : "")).attr("x", x(one.from) - 2).attr("y", top - 6)
+      .attr("width", Math.max(4, x(one.to) - x(one.from) + 4)).attr("height", low - top + 12).attr("rx", 3)
+      .append("title").text("같은 때 고친 파일 · " + one.path + " · " + clock(one.from) + "–" + clock(one.to) + " · " + titles);
+  }
 
   // where context went to or came from another session, by session: the places a lane zoomed out keeps. Each is at the
   // turn the map's dot for it is at (turns.ts): a fork made later from an earlier answer stands at the end of that answer's turn.

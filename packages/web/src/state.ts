@@ -4,6 +4,7 @@ import { assignColours, colourHistory, emptySession as empty, mainSession as top
 import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 
 import { receivedBands, type ReceivedBand } from "./received.ts";
+import { atOnceOf, type AtOnce } from "./notice.ts";
 import { CLIENT, KIND, LINK } from "./words.ts";
 
 export { CLIENT, KIND, LINK };
@@ -29,12 +30,15 @@ export interface Held extends Piece {
   /** Cut from what its session said and then left behind: the session has it no more, and can be sent it like any other. */
   left?: boolean;
 }
-/** Two sessions that changed the same files. Not a flow: it does not say context moved. */
-export interface Share { a: string; b: string; files: string[] }
+/** Two sessions that changed the same files. Not a flow: it does not say context moved. now: the files of them the two
+ *  are changing at once at the reading (notice.ts). */
+export interface Share { a: string; b: string; files: string[]; now: string[] }
 export interface Graph {
   flows: Flow[];
   received: Map<string, ReceivedBand[]>;
   shares: Share[];
+  /** The stretches of time two sessions on the list changed one file at once. */
+  atOnce: AtOnce[];
   /** Subagents and side talks, by the session they hang off. */
   kids: Map<string, Session[]>;
   /** For each session, the sessions a flow joins it to. */
@@ -57,7 +61,7 @@ export const state = {
   /** Which clients the server can start: one that is not on this computer is not offered for a new session. */
   clients: { codex: true, claude: true, gemini: true, agy: true } as Record<StartingClient, boolean>,
   sessions: new Map<string, Session>(),
-  graph: { flows: [], received: new Map(), shares: [], kids: new Map(), near: new Map() } as Graph,
+  graph: { flows: [], received: new Map(), shares: [], atOnce: [], kids: new Map(), near: new Map() } as Graph,
   /** The sessions switched on in the sidebar: the ones the map shows. */
   on: new Set<string>(),
   /** The session whose talk is open. */
@@ -377,11 +381,17 @@ export function buildGraph(snap: Snapshot): Graph {
     for (let one = 0; one < ids.length; one += 1) {
       for (let other = one + 1; other < ids.length; other += 1) {
         const [a, b] = ids[one] < ids[other] ? [ids[one], ids[other]] : [ids[other], ids[one]];
-        const pair = pairs.get(a + " " + b) ?? { a, b, files: [] };
+        const pair = pairs.get(a + " " + b) ?? { a, b, files: [], now: [] };
         if (!pair.files.includes(name)) pair.files.push(name);
         pairs.set(a + " " + b, pair);
       }
     }
+  }
+  const atOnce = atOnceOf(snap).filter((one) => listed.has(one.a) && listed.has(one.b));
+  for (const one of atOnce) {
+    const pair = pairs.get(one.a + " " + one.b);
+    const name = one.path.split("/").pop()!;
+    if (one.now && pair && !pair.now.includes(name)) pair.now.push(name);
   }
   const kids = new Map<string, Session[]>();
   for (const session of snap.sessions) {
@@ -389,5 +399,5 @@ export function buildGraph(snap: Snapshot): Graph {
     const id = owner(session.id)?.id;
     if (id && id !== session.id) kids.set(id, [...(kids.get(id) ?? []), session]);
   }
-  return { flows, received: receivedBands(flows), shares: [...pairs.values()], kids, near };
+  return { flows, received: receivedBands(flows), shares: [...pairs.values()], atOnce, kids, near };
 }
