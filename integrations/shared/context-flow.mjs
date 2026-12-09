@@ -36,12 +36,22 @@ async function reach(go, base) {
   try {
     return await go();
   } catch (error) {
-    throw new Error(error?.name === "TimeoutError" ? "Context Flow 서버가 답하지 않습니다" : "Context Flow 서버(" + base + ")에 닿지 못했습니다. 서버가 떠 있는지 봐 주세요");
+    throw new Unanswered(error?.name === "TimeoutError" ? "Context Flow 서버가 답하지 않습니다" : "Context Flow 서버(" + base + ")에 닿지 못했습니다. 서버가 떠 있는지 봐 주세요");
   }
 }
 
+/** What is thrown when the server did not answer: it is away, did not answer in time, or went away as it answered.
+ *  One that answered with a reason of its own throws a plain Error. */
+export class Unanswered extends Error {}
+
 async function answerOf(response) {
-  const body = await response.json().catch(() => ({}));
+  let body = {};
+  try {
+    body = await response.json();
+  } catch {
+    // Every answer of the API is JSON. One that does not read whole was cut off: the server went away as it answered.
+    if (response.ok) throw new Unanswered("Context Flow 서버의 답이 중간에 끊겼습니다");
+  }
   if (!response.ok) throw new Error(body?.error ?? "Context Flow 서버가 " + response.status + "로 답했습니다");
   return body;
 }
