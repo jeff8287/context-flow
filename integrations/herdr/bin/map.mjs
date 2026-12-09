@@ -7,7 +7,7 @@
 // '조각의 길' lists it. And the sessions can be laid out over time (v), a line each, as the screen's time drawer
 // does. Both are worked out by the screen's own modules, which integrations/sync.mjs copies into ../lib/web.
 import { spawn } from "node:child_process";
-import { ask, flowUrl, mapUrl, projectOf, tell } from "../lib/context-flow.mjs";
+import { ask, flowUrl, mapUrl, projectOf, tell, Unanswered } from "../lib/context-flow.mjs";
 import { balanceLine } from "../lib/bizrouter.mjs";
 import { agents, herdr, integrationFor, reportWaiting, sendNow, sessionOf, workspaceFolder } from "../lib/herdr.mjs";
 import { Axis, fold, marks, MINUTE, unitFor } from "../lib/web/axis.mjs";
@@ -115,7 +115,9 @@ let wayAt = 0; // the stop picked on the way
 let lanes = { view: null, before: null, cursor: null, at: 0 }; // the time flow: what is seen, the white line, the lane picked
 let typing = null; // a line being typed: { label, value, done(value) }
 let said = ""; // what was done last, or what went wrong
-let unread = false; // the server did not answer the last reading of the map: listen() reads it again until it does
+// The server did not answer the last reading of the map, or what a key asked of it since: listen() reads the map again
+// until the server answers.
+let unread = false;
 
 const session = () => map.sessions[chosen] ?? null;
 
@@ -731,7 +733,16 @@ let pressing = Promise.resolve();
 process.stdin.on("data", (chunk) => {
   for (const key of keysIn(chunk)) {
     if (key === "\x03") quit();
-    pressing = pressing.then(() => press(key)).catch((error) => (said = error.message)).finally(draw);
+    pressing = pressing
+      .then(() => press(key))
+      .catch((error) => {
+        if (error instanceof Unanswered) {
+          // said above the map, as a reading that went wrong is, until the map is read again
+          map.note = error.message;
+          unread = true;
+        } else said = error.message;
+      })
+      .finally(draw);
   }
 });
 await load().catch((error) => (map.note = error.message));
