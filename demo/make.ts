@@ -4,6 +4,8 @@
 // fix's new error code is sent to the session that writes the docs, and a finding is sent on to the web project. The
 // session that found the cause went on after the fork: a second fork, made later from its second turn, scripts the
 // reproduction it knows from there.
+// In the web project, the same request (why the seat screen is slow) was given to a Codex and a Claude Code session a
+// minute apart, to compare their answers.
 // Beside the two projects, one session worked in a folder the sidebar does not have: that folder is found as a project.
 // Times are set back from now, so that "waiting for an answer" and "three hours ago" read true whenever it is run.
 import { createHash } from "node:crypto";
@@ -36,6 +38,8 @@ const FIXED = "고쳤습니다.\n\n- `reservations`에 `(seat_id, slot)` 유일 
 const FOR_THE_SCREEN = "두 요청이 거의 동시에 들어오면 둘 다 `status == 'free'`를 읽고, 둘 다 예약 행을 넣습니다. 고치기 전 코드에서는 스무 번 중 일곱 번 중복이 났고, 유일 제약을 건 뒤에는 한 번도 나지 않았습니다.\n\n화면 쪽에서 알아야 할 것: 좌석이 방금 다른 사람에게 예약되면 서버가 `409`와 `SEAT_TAKEN`을 돌려줍니다. 화면은 \"방금 다른 분이 예약했습니다\"라고 알리고 좌석 목록을 새로 고쳐야 합니다.";
 const COUNTED = "스무 번 중 일곱 번 중복이 났습니다.";
 const TESTED = "재현 테스트 `test_double_booking`을 추가했습니다.\n\n원인은 분석 그대로였습니다. " + FOR_THE_SCREEN + "\n\n테스트에서 시각을 고정하려고 `reserve()`가 `now` 인자를 받도록 한 줄 고쳤습니다.";
+/** One request given to two sessions of two clients, to compare their answers. */
+const SLOW = "좌석이 500개인 공연장에서 좌석 선택 화면이 처음 뜨기까지 4초 넘게 걸린다는 제보가 있어. 무엇이 시간을 잡아먹는지 찾아서, 고칠 곳을 효과가 큰 순서로 세 가지만 적어줘. 코드는 아직 고치지 마.";
 
 // ---------- writers for the two clients' formats ----------
 
@@ -259,7 +263,16 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     at: now - 3 * DAY + 26 * MINUTE, prompt: "좌석을 누르면 예약 폼에 그 좌석이 골라지게만 해줘. 예약은 폼의 단추로 하게.",
     steps: [{ change: { path: seatMap, diff: "@@ -1,3 +1,3 @@\n-export function SeatMap({ seats }: Props) {\n-  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} />)}</svg>;\n+export function SeatMap({ seats, onPick }: Props) {\n+  return <svg>{seats.map((seat) => <Seat key={seat.id} {...seat} onClick={() => onPick(seat.id)} />)}</svg>;\n }" } }, { say: "좌석을 누르면 `onPick`으로 그 좌석을 알리기만 하게 했습니다. 예약은 폼의 '예약' 단추를 눌러야 됩니다.", last: true }],
   }] });
+  // seat-web: one request given to Codex and to Claude Code a minute apart; they answer it differently
+  codexThread(db, { id: S.slow.id, cwd: web.root, title: S.slow.title, at: now - 5 * HOUR }, [{
+    at: now - 5 * HOUR, prompt: SLOW,
+    steps: [{ say: "효과가 큰 순서로 세 가지입니다.\n\n1. `SeatMap`이 좌석 500개를 각각 `<Seat>` 컴포넌트로 그리고, 좌석 하나가 바뀌어도 전부 다시 그립니다. `React.memo`로 감싸면 첫 화면 뒤의 갱신이 대부분 사라집니다.\n2. 좌석 상태를 좌석마다 `GET /seats/:id`로 따로 받습니다. 500번 요청을 `GET /seats?show=` 한 번으로 묶을 수 있습니다.\n3. 좌석 그림의 SVG 경로가 좌석마다 문자열로 다시 만들어집니다. 한 번 만들어 `<use>`로 쓰면 됩니다.", last: true }],
+  }]);
   db.close();
+  claudeSession({ id: S.slowToo.id, cwd: web.root, title: S.slowToo.title }, [
+    { at: now - 5 * HOUR + MINUTE, user: SLOW },
+    { at: now - 5 * HOUR + 4 * MINUTE, text: "효과가 큰 순서로 세 가지입니다.\n\n1. 첫 화면이 내려받는 스크립트가 1.8MB이고, 그중 1.1MB가 좌석 배치도에만 쓰는 그림 라이브러리입니다. 배치도를 따로 나눠 늦게 불러오면 첫 화면이 먼저 뜹니다.\n2. `GET /seats` 응답이 좌석마다 공연 정보를 되풀이해 담아 900KB나 됩니다. 공연 정보를 한 번만 보내면 10분의 1로 줄어듭니다.\n3. `SeatMap`이 좌석 하나가 바뀔 때마다 500개를 모두 다시 그립니다.", end: true },
+  ]);
 
   // A native Gemini CLI record in the project slugs used by Gemini CLI 0.32.1.
   const geminiDir = dirname(dirname(geminiRecord()));
@@ -407,6 +420,9 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   // the two sessions at work now are changing one file at once
   const atOnce = whole.snapshot.overlaps.flatMap((overlap) => (overlap.close ?? []).map((stretch) => stretch.a + " " + stretch.b));
   if (atOnce.join() !== [S.batch.id, S.dedupe.id].sort().join(" ")) throw new Error("the demo's ‘" + S.batch.title + "’ and ‘" + S.dedupe.title + "’ should be the only two sessions changing a file at once, and the ones are " + JSON.stringify(atOnce));
+  // one request was given to a Codex and a Claude Code session, and to no other
+  const same = (whole.snapshot.sameRequests ?? []).map((one) => one.members.map((member) => member.sessionId).join(" "));
+  if (same.join() !== S.slow.id + " " + S.slowToo.id) throw new Error("the demo's ‘" + S.slow.title + "’ and ‘" + S.slowToo.title + "’ should be the only sessions given one request, and the ones are " + JSON.stringify(same));
   // two talks went one way and then another: each is the two requests it stands on, with one left behind beside it
   for (const name of ["map", "form"]) {
     const asked = whole.snapshot.sessions.find((one) => one.id === S[name].id)?.counts.prompts;

@@ -196,6 +196,10 @@ button { cursor: pointer; }
 /* a project's part of the map, when there are several on it: a frame with its name. Quiet: colour is the sessions' */
 .zone { position: absolute; z-index: -1; border: calc(1.5px / var(--k)) dashed var(--edge-strong); border-radius: 22px; background: color-mix(in srgb, var(--surface) 45%, transparent); pointer-events: none; }
 .zone-name { position: absolute; transform: translateY(-50%); white-space: nowrap; pointer-events: none; padding: 0 calc(8px / var(--k)); border-radius: calc(8px / var(--k)); background: var(--board); color: var(--muted); font-size: calc(12px / var(--k)); font-weight: 700; line-height: 1.5; letter-spacing: -.01em; }
+/* sessions given the same request: a plain frame round their tiles, and the beginning of the request on its edge */
+.same { position: absolute; z-index: 0; border: calc(1.5px / var(--k)) solid color-mix(in srgb, var(--ink) 30%, transparent); border-radius: 18px; pointer-events: none; }
+.same-name { position: absolute; z-index: 1; transform: translateY(-50%); max-width: none; white-space: nowrap; padding: 0 calc(7px / var(--k)); border: 0; border-radius: calc(8px / var(--k)); background: var(--board); color: var(--ink); font: inherit; font-size: calc(11px / var(--k)); font-weight: 650; line-height: 1.6; cursor: pointer; }
+.same-name:hover { text-decoration: underline; }
 .tile { position: absolute; width: 172px; height: 76px; padding: 10px 11px 9px 15px; display: flex; flex-direction: column; justify-content: space-between; text-align: left;
   border: 1.5px solid var(--edge-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--lift), inset 4px 0 0 var(--c); overflow: hidden;
   transition: transform .12s ease, opacity .15s ease, border-color .12s ease; }
@@ -366,6 +370,7 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .msg.redoing { outline: 2px solid var(--ink); outline-offset: 3px; }
 .ways { display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin: 6px -5px -3px 0; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .ways span { min-width: 26px; text-align: center; cursor: default; }
+.ways b { margin-right: 4px; font-weight: 600; }
 .ways button { width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--ink); font-size: 15px; line-height: 1; }
 .ways button:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .ways button:disabled { color: var(--faint); opacity: .5; cursor: default; }

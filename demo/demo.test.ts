@@ -38,7 +38,7 @@ function say(session: string, text: string): string {
   return run.stdout;
 }
 
-test("the demo's records tell its story: two forks from different turns of one session, a pasted finding, pieces sent from a session, a subagent and another project, two files changed by two sessions", { skip }, async () => {
+test("the demo's records tell its story: two forks from different turns of one session, a pasted finding, pieces sent from a session, a subagent and another project, two files changed by two sessions, one request given to two clients", { skip }, async () => {
   useDemoHomes();
   const made = await make();
   assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 12, paste: 1 });
@@ -50,6 +50,8 @@ test("the demo's records tell its story: two forks from different turns of one s
   // the two sessions at work changed one of them within half an hour of each other: at once, the one waiting for approval last
   const cleanup = snapshot.overlaps.find((one) => one.path === "app/cleanup.py");
   assert.deepEqual(cleanup?.close?.map((stretch) => [stretch.a, stretch.b, stretch.by]), [[...[SESSIONS.batch.id, SESSIONS.dedupe.id].sort(), SESSIONS.dedupe.id]]);
+  // one request, given to Codex and then to Claude Code a minute later
+  assert.deepEqual(snapshot.sameRequests?.map((one) => one.members.map((member) => member.sessionId)), [[SESSIONS.slow.id, SESSIONS.slowToo.id]]);
   const gemini = snapshot.sessions.find((session) => session.id === GEMINI_SESSION.id);
   assert.deepEqual([gemini?.client, gemini?.projectId, gemini?.counts], ["gemini", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }]);
   assert.equal(snapshot.items.find((item) => item.sessionId === GEMINI_SESSION.id && item.kind === "change")?.operation, "create");

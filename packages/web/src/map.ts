@@ -5,6 +5,7 @@
 // The map: the sessions that are switched on, as tiles, and what ties them. Context that moved is a coloured line
 // with beads running the way it went; a paste that was only found by matching text is a dashed line; pieces set to
 // go and not yet gone are a dotted line with a hollow head; files two sessions both changed are a grey dotted line.
+// Sessions given the same request stand together in a frame that has the beginning of the request on its edge.
 // A tile can be dragged to another place; it stays there (kept for the project) until the map is tidied again.
 // With several projects on the map, each has a part of it to itself, framed and named; what went between two
 // projects is then a line from one frame into another. Where the tiles stand is worked out in place.ts; a line that
@@ -16,7 +17,7 @@ import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
 import { GX, GY, H, W, layout, placeZones, planZones, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow } from "./state.ts";
+import { act, ago, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -46,6 +47,9 @@ function inView(): boolean {
 let moving: string | null = null;
 let movedAt = 0;
 const SNAP = 11; // half the board's dot grid
+/** How far the frame round sessions given the same request stands off their tiles: with its name on its edge, it
+ *  stays inside the room between two tiles one over the other (GY). */
+const SAME_PAD = 7;
 /** Where each tile now on the map stands, as last drawn. */
 let placed = new Map<string, Spot>();
 
@@ -172,6 +176,11 @@ function peek(session: Session, tile: HTMLElement) {
       row.append(h("i", "", (share.now.length ? "지금 함께 고침 " : "≈ ") + named.slice(0, 2).join(", ") + (named.length > 2 ? " 외 " + (named.length - 2) : "")), name(share.a === session.id ? share.b : share.a));
       card.append(row);
     }
+    for (const one of state.graph.same.filter((group) => group.members.some((member) => member.sessionId === session.id))) {
+      const row = h("div", "peek-row");
+      row.append(h("i", "", "같은 요청 · " + one.excerpt.slice(0, 24) + (one.excerpt.length > 24 ? "…" : "")), one.members.filter((member) => member.sessionId !== session.id).map((member) => name(member.sessionId)).join(", "));
+      card.append(row);
+    }
     const kids = state.graph.kids.get(session.id)?.length ?? 0;
     const of = many() ? projectOf(session.id) : undefined;
     card.append(h("div", "peek-foot", [of ? "프로젝트 " + projName(of) : "", CLIENT[session.client], session.model, "요청 " + session.counts.prompts, "변경 " + session.counts.changes, kids ? "서브에이전트·곁가지 " + kids : ""].filter(Boolean).join(" · ")));
@@ -235,7 +244,7 @@ export function drawMap() {
   const svg = d3.select<SVGSVGElement, unknown>("#links");
   const sessions = [...state.on].map((id) => state.sessions.get(id)).filter((session): session is Session => Boolean(session));
   el<HTMLElement>("empty").hidden = sessions.length > 0;
-  world.querySelectorAll(".tile, .pill, .zone, .zone-name").forEach((node) => node.remove());
+  world.querySelectorAll(".tile, .pill, .zone, .zone-name, .same, .same-name").forEach((node) => node.remove());
   world.classList.remove("focus"); // the tile the pointer was on is gone with the rest, and with it the reason to dim
   hidePeek();
   svg.selectAll("*").remove();
@@ -266,6 +275,10 @@ export function drawMap() {
   const ids = new Set(sessions.map((session) => session.id));
   const flows = state.graph.flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to));
   const shares = state.graph.shares.filter((share) => ids.has(share.a) && ids.has(share.b));
+  // Sessions given the same request stand together, as sessions that changed the same file do (place.ts). Nothing
+  // went from one to another, so no line is drawn between them: a frame goes round them below.
+  const same = state.graph.same.map((one) => ({ ...one, members: one.members.filter((member) => ids.has(member.sessionId)) })).filter((one) => one.members.length > 1);
+  const together: Share[] = [...shares, ...same.flatMap((one) => one.members.slice(1).map((member) => ({ a: one.members[0].sessionId, b: member.sessionId, files: [], now: [] })))];
   const box = host.getBoundingClientRect();
   const above = 54;
   const below = 46;
@@ -273,32 +286,40 @@ export function drawMap() {
   const project = (state.snap?.project.id ?? "").split(",").sort().join(","); // the same projects are the same map, in whatever order they were put on it
   if (pinsOf !== project) readPins(project);
   // (the projects on the map are of it: one put on with no session shown yet changes how the map is set out)
-  const key = project + "|" + [...ids].sort().join(",") + "|" + flows.map((flow) => flow.from + ">" + flow.to).sort().join(",") + "|" + shares.length + "|" + Math.round(box.width) + "x" + Math.round(box.height);
+  const key = project + "|" + [...ids].sort().join(",") + "|" + flows.map((flow) => flow.from + ">" + flow.to).sort().join(",") + "|" + together.length + "|" + Math.round(box.width) + "x" + Math.round(box.height);
   // Each project's part of the map, in the order they stand; with one project, the whole map is the one part.
   const known = new Set(projectsOn().map((one) => one.id));
   const partOf = (session: Session) => (!zones ? "" : session.projectId && known.has(session.projectId) ? session.projectId : projectsOn()[0].id);
   const parts: Zone[] = zones ? zoneOrder(projectsOn().map((one) => ({ id: one.id, sessions: sessions.filter((session) => partOf(session) === one.id) })), flows) : [{ id: "", sessions }];
-  if (planned?.key !== key) planned = { key, plan: planZones(parts, flows, shares, { w: box.width - 48, h: box.height - above - below - 14 }) };
+  if (planned?.key !== key) planned = { key, plan: planZones(parts, flows, together, { w: box.width - 48, h: box.height - above - below - 14 }) };
   let spots: Map<string, Spot>;
   let frames = new Map<string, Frame>();
   zoneOf = new Map(sessions.map((session) => [session.id, partOf(session)]));
   if (zones) {
-    const set = placeZones(parts, flows, shares, planned.plan, pins);
+    const set = placeZones(parts, flows, together, planned.plan, pins);
     spots = set.spots;
     frames = set.frames;
     shifts = set.shift;
   } else {
-    spots = layout(sessions, flows, shares, planned.plan.each);
+    spots = layout(sessions, flows, together, planned.plan.each);
     for (const [id, spot] of pins) if (spots.has(id)) spots.set(id, spot);
     shifts = new Map();
   }
   placed = spots;
   el<HTMLElement>("tidy").hidden = ![...pins.keys()].some((id) => ids.has(id));
+  // the frame round each set of sessions given the same request: of each project's on its own, when several are on the map
+  const sameFrames = same.flatMap((one) => [...d3.group(one.members, (member) => zoneOf.get(member.sessionId)).values()].filter((part) => part.length > 1).map((part) => {
+    const corners = part.map((member) => spots.get(member.sessionId)!);
+    const x = Math.min(...corners.map((spot) => spot.x)) - SAME_PAD;
+    const y = Math.min(...corners.map((spot) => spot.y)) - SAME_PAD;
+    return { one, part, x, y, w: Math.max(...corners.map((spot) => spot.x)) + W + SAME_PAD - x, h: Math.max(...corners.map((spot) => spot.y)) + H + SAME_PAD - y };
+  }));
   // Fit the whole picture in the window; it is set again only when the sessions shown, what ties them, or the window
   // changed, so that a refresh does not undo where the user moved to. (Worked out before the lines are drawn: how
   // wide a label is on the map goes by the zoom.)
   const all = [...spots.values()].map((spot): Frame => ({ x: spot.x, y: spot.y, w: W, h: H })); // a tile may have been dragged up or to the left of where the layout begins
-  const bounds = zones ? [...frames.values()].map((frame): Frame => ({ x: frame.x - 4, y: frame.y - 10, w: frame.w + 8, h: frame.h + 14 })) : all; // the frames of the projects, and their names, are part of the picture
+  // the frames of the projects and of what was asked alike, and their names, are part of the picture
+  const bounds = zones ? [...frames.values()].map((frame): Frame => ({ x: frame.x - 4, y: frame.y - 10, w: frame.w + 8, h: frame.h + 14 })) : [...all, ...sameFrames.map((frame): Frame => ({ x: frame.x, y: frame.y - 10, w: frame.w, h: frame.h + 10 }))];
   const left = Math.min(...bounds.map((one) => one.x));
   const top = Math.min(...bounds.map((one) => one.y));
   const wide = Math.max(...bounds.map((one) => one.x + one.w)) - left;
@@ -362,6 +383,13 @@ export function drawMap() {
     return [weigh(curve[0], curve[2], curve[4], curve[6]), weigh(curve[1], curve[3], curve[5], curve[7])];
   };
   const open = (x: number, y: number, room: { w: number; h: number }) => !taken.some((box) => Math.abs(box.x - x) < (box.w + room.w) / 2 + 4 && Math.abs(box.y - y) < (box.h + room.h) / 2 + 1);
+  // the name on the edge of each frame of the same request has one place only: no other label is put on it
+  const sameNames = sameFrames.map((frame) => {
+    const label = "같은 요청 · " + short(frame.one.excerpt, 22);
+    const room = { w: (label.length * 10.5 + 16) / zoomed, h: 18 / zoomed };
+    taken.push({ x: frame.x + 14 / zoomed + room.w / 2, y: frame.y, ...room });
+    return { frame, label };
+  });
   const tiles = sessions.map((session) => at(session.id));
   // each project's part of the map: what its frame holds
   const areas = [...frames].map(([id, frame]) => ({ id, rect: { x: frame.x, y: frame.y, r: frame.x + frame.w, b: frame.y + frame.h } }));
@@ -718,6 +746,24 @@ export function drawMap() {
     const tip = (now ? "지금 함께 고치는 파일: " + tie.share.now.join(", ") + ". 두 세션이 30분 안에 서로 이어 고쳤고, 하나가 작업 중입니다.\n" : "") + "둘 다 고친 파일: " + tie.share.files.join(", ");
     svg.append("path").attr("class", "link tieline" + (now ? " now" : "")).attr("data-a", tie.share.a).attr("data-b", tie.share.b).attr("d", tie.d);
     pill(tie.mx, tie.my, "share" + (now ? " now" : ""), "", tie.label, tip, tie.share.a, tie.share.b, ICON.file, undefined, tie.named.length > 1 && tie.brief === undefined ? tie.named : [], tie.brief);
+  }
+
+  // Sessions given the same request: a frame round their tiles, with the beginning of the request on its upper edge.
+  // A press on the name opens the request in the first of them; the pane steps on from there to the others' answers.
+  for (const { frame, label } of sameNames) {
+    const ring = h("div", "same");
+    ring.style.left = frame.x + "px";
+    ring.style.top = frame.y + "px";
+    ring.style.width = frame.w + "px";
+    ring.style.height = frame.h + "px";
+    const first = frame.part[0];
+    const named = h("button", "same-name", label);
+    named.type = "button";
+    named.style.left = frame.x + 14 / zoomed + "px";
+    named.style.top = frame.y + "px";
+    named.title = "같은 요청을 세션 " + frame.part.length + "개에 30분 안에 보냈습니다: " + frame.part.map((member) => "‘" + name(member.sessionId) + "’").join(", ") + "\n“" + frame.one.excerpt + (frame.one.chars > frame.one.excerpt.length ? "…" : "") + "”\n누르면 첫 세션의 그 요청이 열리고, 대화창에서 ‹ › 로 다른 세션의 답을 넘겨 봅니다";
+    named.onclick = () => act.openChat(first.sessionId, first.itemId);
+    world.append(ring, named);
   }
 
   // each project's frame, around wherever its tiles stand, with its name on its upper edge (over any line that crosses there)
