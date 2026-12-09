@@ -115,18 +115,21 @@ let wayAt = 0; // the stop picked on the way
 let lanes = { view: null, before: null, cursor: null, at: 0 }; // the time flow: what is seen, the white line, the lane picked
 let typing = null; // a line being typed: { label, value, done(value) }
 let said = ""; // what was done last, or what went wrong
+let unread = false; // the server did not answer the last reading of the map: listen() reads it again until it does
 
 const session = () => map.sessions[chosen] ?? null;
 
 async function load() {
+  unread = true; // until the server answers
   map.folder = workspaceFolder();
-  map.note = "";
   const project = map.folder ? await projectOf(map.folder) : null;
+  const snap = project ? await ask("/api/snapshot?project=" + encodeURIComponent(project.id)) : null;
+  unread = false;
   if (!project) {
     Object.assign(map, { project: null, sessions: [], links: [], waiting: [], note: map.folder ? "이 폴더에서 돈 세션이 Context Flow에 아직 없습니다" : "이 workspace의 폴더를 알 수 없습니다", snap: null });
     return;
   }
-  const snap = await ask("/api/snapshot?project=" + encodeURIComponent(project.id));
+  map.note = ""; // what went wrong before stays on show until the map is read
   const id = session()?.id;
   map.project = project;
   map.snap = snap;
@@ -684,22 +687,31 @@ function quit() {
 }
 
 /** Read the map again whenever the server says the project's records changed (its /api/events), and the panes now
- *  and then: an agent started or gone in this workspace changes nothing in the records. */
+ *  and then: an agent started or gone in this workspace changes nothing in the records. A map the server did not
+ *  answer for (it was away, or slow to answer) is read again every few seconds, so that it comes once the server
+ *  answers, with no key pressed. */
 async function listen() {
   for (;;) {
     try {
-      if (!map.project) throw new Error("no project yet");
+      if (unread) {
+        await load().catch((error) => (map.note = error.message));
+        draw();
+      }
+      if (unread || !map.project) throw new Error("no map to follow yet");
       const response = await fetch(flowUrl() + "/api/events?project=" + encodeURIComponent(map.project.id));
       const reader = response.body.getReader();
-      for (;;) {
+      // until the server goes away, or does not answer for the map when it says the records changed: then the map is
+      // read again first
+      while (!unread) {
         const { value, done } = await reader.read();
         if (done) break;
         if (Buffer.from(value).toString("utf8").includes('"t":"changed"')) {
-          await load().catch((error) => (said = error.message));
+          await load().catch((error) => (map.note = error.message));
           draw();
         }
       }
-    } catch { /* the server is away, or there is no project to listen to: try again in a while */ }
+      await reader.cancel();
+    } catch { /* the server is away, or there is no map to follow: try again in a while */ }
     await new Promise((resolve) => setTimeout(resolve, 5000));
   }
 }
