@@ -745,6 +745,11 @@ process.stdin.on("data", (chunk) => {
       .finally(draw);
   }
 });
+// The first map of a big project takes the server a few seconds: the pane says it is being read meanwhile, and the
+// note stays until the server answers (load()).
+map.folder = workspaceFolder();
+map.note = "지도를 읽는 중입니다";
+draw();
 await load().catch((error) => (map.note = error.message));
 draw();
 setInterval(() => {
