@@ -23,6 +23,7 @@ import { conclusionViews } from "../src/conclusions.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
+import { askOrca, forgetOrca, orcaHistory, orcaOf, orcaWorktrees, readOrca } from "../src/orca.ts";
 import { ofProject } from "../src/worktrees.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
@@ -39,6 +40,8 @@ process.env.CONTEXT_FLOW_GEMINI_HOME = join(scratchDir, "gemini-home");
 // this tool's own files, where a test does not give it a folder of its own: never the person's (the worktrees seen are kept there)
 const ownHome = join(scratchDir, "own-home");
 process.env.CONTEXT_FLOW_HOME = ownHome;
+// Orca is not asked: what it knows is given to the tests that want it
+process.env.CONTEXT_FLOW_ORCA = "off";
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const session = (id: string, more: Partial<Session> = {}): Session => ({
   id, client: "codex", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
@@ -1430,6 +1433,85 @@ test("a session that worked in a linked worktree is of its repository's project 
     delete process.env.CONTEXT_FLOW_PROJECTS;
     process.env.CONTEXT_FLOW_HOME = ownHome;
     forgetProjects();
+  }
+});
+
+
+test("what Orca knows of the worktrees it made is read from its CLI, and from its list for the ones removed since; a session is told of the deepest that holds where it worked", async () => {
+  const task = (path: string, more: Record<string, unknown> = {}) => ({ id: "repo-1::" + path, path, branch: "refs/heads/" + path.split("/").at(-1), isBare: false, isMainWorktree: false, displayName: "", comment: "", linkedIssue: null, linkedPR: null, linkedLinearIssue: null, linkedGitLabIssue: null, linkedGitLabMR: null, ...more });
+  const base = join(realpathSync(scratchDir), "orca");
+  const fix = join(base, "seat-fix");
+  const inner = join(fix, "nested"); // a worktree made inside another
+  const gone = join(base, "seat-gone"); // removed since: only Orca's list of the worktrees it had still names it
+  mkdirSync(join(inner, "src"), { recursive: true });
+  const answer = { id: "1", ok: true, result: { worktrees: [
+    task(join(base, "..", "repo"), { isMainWorktree: true, displayName: "repo" }), // the repository's own folder is no task
+    task(fix, { displayName: "중복 예약 고치기", comment: "결제 전에 막기", linkedIssue: 12, linkedPR: "34", linkedLinearIssue: "STA-335" }),
+    task(inner), // named after its branch, as Orca does when the person gave it no name
+    { path: "relative/path" }, // not a folder of this computer
+  ], totalCount: 4, truncated: false } };
+  const known = orcaWorktrees(answer);
+  assert.deepEqual(known, [
+    { path: fix, name: "중복 예약 고치기", comment: "결제 전에 막기", branch: "seat-fix", links: ["이슈 #12", "PR #34", "Linear STA-335"] },
+    { path: inner, name: "nested", comment: "", branch: "nested", links: [] },
+  ]);
+  assert.deepEqual(orcaWorktrees({ ok: false, error: "runtime not running" }), []);
+  // the deepest worktree that holds the folder
+  assert.deepEqual([orcaOf(join(inner, "src"), known)?.name, orcaOf(join(fix, "docs"), known)?.name, orcaOf(join(base, "elsewhere"), known)], ["nested", "중복 예약 고치기", undefined]);
+  // Orca's list of the worktrees it had: an id ("<repository id>::<path>") and a name for each
+  const history = JSON.stringify({ schemaVersion: 1, worktrees: [["repo-1::" + fix, "중복 예약 고치기"], ["repo-1::" + gone, "캐시 실험"], ["bad", "x"]] });
+  assert.deepEqual(orcaHistory(history).map((one) => [one.path, one.name]), [[fix, "중복 예약 고치기"], [gone, "캐시 실험"]]);
+  assert.deepEqual(orcaHistory("not json"), []);
+
+  // Asked through its CLI: what it answers, with the removed ones of its list after them
+  const cli = join(base, "orca-cli");
+  const historyFile = join(base, "history.json");
+  writeFileSync(join(base, "answer.json"), JSON.stringify(answer));
+  writeFileSync(historyFile, history);
+  writeFileSync(cli, "#!/bin/sh\n[ \"$1 $2 $3\" = \"worktree list --json\" ] && cat " + JSON.stringify(join(base, "answer.json")) + "\n");
+  chmodSync(cli, 0o755);
+  const broken = join(base, "orca-broken"); // Orca installed, its runtime not running
+  writeFileSync(broken, "#!/bin/sh\necho 'Orca is not running' >&2\nexit 1\n");
+  chmodSync(broken, 0o755);
+  process.env.CONTEXT_FLOW_ORCA_HISTORY = historyFile;
+  try {
+    // never answered: nothing is known, though its list is there
+    process.env.CONTEXT_FLOW_ORCA = broken;
+    forgetOrca();
+    assert.deepEqual(readOrca(), []); // (not waited for: what it said last, which is nothing yet)
+    await askOrca();
+    assert.deepEqual(readOrca(), []);
+    process.env.CONTEXT_FLOW_ORCA = join(base, "no-such-orca");
+    await askOrca();
+    assert.deepEqual(readOrca(), []);
+    // answering, it is known; and what it said is kept when it later does not answer
+    process.env.CONTEXT_FLOW_ORCA = cli;
+    await askOrca();
+    const said = readOrca();
+    assert.deepEqual(said.map((one) => one.name), ["중복 예약 고치기", "nested", "캐시 실험"]);
+    process.env.CONTEXT_FLOW_ORCA = broken;
+    await askOrca();
+    assert.deepEqual(readOrca(), said);
+  } finally {
+    process.env.CONTEXT_FLOW_ORCA = "off";
+    delete process.env.CONTEXT_FLOW_ORCA_HISTORY;
+    forgetOrca();
+  }
+
+  // a snapshot tells each session of the worktree it worked in
+  const claude = join(base, "claude");
+  const at = "2026-01-01T00:00:00Z";
+  for (const [id, cwd] of [["in-fix", join(fix, "docs")], ["in-nested", join(inner, "src")], ["in-gone", gone]] as const) {
+    const dir = join(claude, "projects", folderName(cwd));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, id + ".jsonl"), line({ type: "user", uuid: id + "-u", cwd, timestamp: at, message: { role: "user", content: id } }) + line({ type: "assistant", uuid: id + "-a", cwd, timestamp: at, message: { role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "text", text: "답" }] } }));
+  }
+  process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
+  try {
+    const made = await buildSnapshot({ id: "o", name: "orca", roots: [base] }, new Map(), Date.parse("2026-01-02T00:00:00Z"), [], [], { claude: new Map(), codexHolders: () => [], agyHolds: () => false }, [], [...known, ...orcaHistory(history).filter((one) => one.path === gone)]);
+    assert.deepEqual(made.snapshot.sessions.map((one) => [one.id, one.orca?.name ?? null]).sort(), [["in-fix", "중복 예약 고치기"], ["in-gone", "캐시 실험"], ["in-nested", "nested"]]);
+  } finally {
+    delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
   }
 });
 

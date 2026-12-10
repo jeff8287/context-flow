@@ -29,6 +29,8 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `gemini.ts` | Gemini CLI의 기록을 읽습니다. 프로젝트 등록(`projects.json`, `.project_root`), 세션별 JSON·JSONL 기록과 그 갱신·되감기 줄, 훅이 요청에 붙인 `<hook_context>` |
 | `antigravity.ts` | Gemini 앱 코드 모드와 그 앱에 든 agy CLI의 기록을 읽습니다. 둘은 같은 형식을 다른 폴더에 둡니다. 대화 목록과 대화별 단계(protobuf), 훅이 넣은 시스템 메시지 단계, 턴마다 쓴 모델. 목록이 그 대화를 작업 중이라 하는지(`listed`)와 마지막 요청 뒤에 허락을 물어 둔 도구 단계(상태 9)가 있는지(`asks`)도 내줍니다 |
 | `projects.ts` | 고를 수 있는 프로젝트. Codex 앱의 사이드바에 있으면 그것과 그 밖의 폴더에서 찾은 것(`foundBeside`), 없으면 세션이 일한 폴더에서 찾은 것(git 작업 폴더마다 하나). 여기에 이 화면에서 프로젝트 밖에 시작했거나 목록에 더한 폴더가 더해지고(`addFolder`), 한 폴더에서 시작한 세션이 어느 프로젝트의 것이 될지도 여기서 정합니다(`projectFor`). 화면에 줄 때는 목록에서 뺀 것을 표시합니다(`listed`) |
+| `worktrees.ts` | 폴더가 든 linked worktree와 그 저장소, 체크아웃된 브랜치. 처음 본 짝을 `worktrees.json`에 적어 지운 뒤에도 찾고, 세션이 프로젝트에 드는지와 같은 파일 겹침을 본 저장소의 자리로 견줍니다 |
+| `orca.ts` | Orca가 작업마다 만든 worktree의 이름, 메모, 브랜치, 연결을 Orca CLI와 Orca의 worktree 기록에서 읽습니다. 지도를 기다리게 하지 않도록 마지막으로 들은 것을 쓰고 뒤에서 다시 묻습니다 |
 | `snapshot.ts` | 프로젝트 하나(또는 여럿)를 화면이 보는 꼴로 만듭니다. 아래 부품들을 차례로 부릅니다 |
 | `links.ts` | 기록된 연결(갈라짐, 서브에이전트, 도착한 조각), 다른 프로젝트와 오간 조각, 같은 파일 겹침과 두 세션이 그 파일을 30분 안에 서로 이어 고친 구간. 조각의 표식을 만들고 찾습니다 |
 | `paste.ts` | 붙여넣기 찾기. 글을 화면 꼴로 펴고 같은 구간을 찾습니다. 여러 세션에 30분 안에 차례로 들어간 같은 요청도 여기서 묶습니다(`sameRequests`) |
@@ -127,6 +129,10 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 한 폴더에서 시작할 세션이 어느 프로젝트의 것이 될지(`projectFor`)는 사이드바 프로젝트와 적어 둔 폴더의 프로젝트에서는 그 폴더가 든 프로젝트이고, 폴더에서 찾은 프로젝트에서는 그 폴더의 git 작업 폴더가 프로젝트의 폴더와 같을 때만 그 프로젝트입니다. 찾은 프로젝트의 폴더 아래에 새로 만든 저장소는 그 프로젝트의 것이 아니라 새 프로젝트가 됩니다.
 
 홈 폴더에서 돌린 세션이 있으면 홈 폴더가 프로젝트가 되고, 다른 프로젝트는 모두 그 아래에 있습니다. 그래서 폴더에서 찾은 프로젝트는 제 폴더 아래에 있는 다른 프로젝트의 폴더를 함께 지니고(`not`), 읽을 때 그 안의 세션을 뺍니다(`util.ts`의 `within`). 세션 하나는 프로젝트 하나에만 듭니다. 목록은 기록을 읽을 때마다 필요해서 길어야 5초에 한 번만 다시 찾습니다. 이 서버가 새 세션을 시작하면 그 세션이 답하기 시작할 때와 끝날 때 바로 다시 찾습니다.
+
+## Orca가 아는 worktree (`orca.ts`)
+
+Orca는 작업마다 git worktree를 만들고 이름, 메모, 브랜치, 연결한 이슈와 PR을 지닙니다. 서버는 `orca worktree list --json`의 `result.worktrees`에서 저장소 본 폴더(`isMainWorktree`)와 bare 저장소를 빼고 읽습니다(`orcaWorktrees`). 연결은 `linkedIssue`, `linkedPR`, `linkedLinearIssue`, `linkedGitLabIssue`, `linkedGitLabMR`를 '이슈 #12'처럼 말로 바꿔 둡니다. CLI가 답하는 데 시간이 걸려서 지도를 읽을 때마다 부르지 않습니다. `readOrca`는 마지막으로 들은 것을 바로 돌려주고, 들은 지 2분이 지났거나 Orca의 worktree 기록 파일(`orca-usage-worktree-history.json`)의 수정 시각이 바뀌었으면 뒤에서 다시 묻습니다(`askOrca`). 서버는 뜰 때 한 번 묻고, 들은 것이 바뀌면 화면들에 지도를 다시 읽게 합니다. 답하지 않으면 전에 들은 것을 그대로 두고, 한 번도 답하지 않았으면 아무것도 없는 것으로 봅니다. 지운 worktree는 그 기록 파일의 `[<저장소 id>::<경로>, 이름]` 짝에서 디스크에 없는 것만 이름으로 더합니다. 스냅숏은 세션마다 일한 폴더를 품은 가장 깊은 worktree를 `Session.orca`로 붙이고(`orcaOf`), 화면은 선 없는 세션을 놓을 때 그 worktree를 폴더로 삼아 묶습니다(`place.ts`의 `apartOf`, `orcaOfFolder`). CLI는 `CONTEXT_FLOW_ORCA`(경로, 또는 `off`), PATH, Homebrew 자리 순으로 찾습니다.
 
 ## Codex의 기록이 여러 파일에 걸칠 때 (`codex.ts`)
 

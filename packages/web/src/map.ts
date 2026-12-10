@@ -18,9 +18,9 @@
 // (turns.ts says which turn); the further in, the more dots there is room for, and the more the lines come apart.
 import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
-import { apartGroups, apartOf, GX, GY, H, W, layout, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
+import { apartGroups, apartOf, GX, GY, H, W, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
+import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -153,6 +153,11 @@ function peek(session: Session, tile: HTMLElement) {
     card.textContent = "";
     card.style.setProperty("--c", colorOf(session.id));
     card.append(h("b", "peek-title", session.title));
+    if (session.orca) {
+      const row = h("div", "peek-row");
+      row.append(h("i", "", "Orca 작업"), orcaWords(session.orca));
+      card.append(row);
+    }
     const items = state.snap!.items;
     let asked = "";
     for (let at = items.length - 1; at >= 0 && !asked; at -= 1) if (items[at].sessionId === session.id && items[at].kind === "prompt") asked = items[at].label;
@@ -341,7 +346,7 @@ export function drawMap() {
     const y = Math.min(...corners.map((spot) => spot.y)) - pad;
     return { x, y, w: Math.max(...corners.map((spot) => spot.x)) + W + pad - x, h: Math.max(...corners.map((spot) => spot.y)) + H + pad - y };
   };
-  const folderFrames: (Frame & { label: string; count: number })[] = [];
+  const folderFrames: (Frame & { label: string; about: string })[] = [];
   const runBands: (Frame & { run: Session[] })[] = [];
   for (const part of parts) {
     const mine = new Set(part.sessions.map((session) => session.id));
@@ -349,7 +354,10 @@ export function drawMap() {
     const folders = apartGroups(alone, apart);
     for (const folder of folders) {
       const runs = folder.runs.flat();
-      if (folders.length > 1) folderFrames.push({ ...around(runs.map((session) => session.id), SAME_PAD + 3), label: folderLabel(folder.where), count: runs.length });
+      // a worktree Orca made for a task is named as the person named it there, and framed even when it is the only folder
+      const orca = orcaOfFolder(folder);
+      const about = orca ? "Orca 작업 " + orcaWords(orca) + ". 선이 없는 세션 " + runs.length + "개가 이 worktree에서 일했습니다" : "선이 없는 세션 " + runs.length + "개가 이 폴더에서 일했습니다";
+      if (folders.length > 1 || orca) folderFrames.push({ ...around(runs.map((session) => session.id), SAME_PAD + 3), label: orca ? "Orca · " + orca.name : folderLabel(folder.where), about });
       for (const run of folder.runs) if (run.length > 1) runBands.push({ ...around(run.map((session) => session.id), 5), run });
     }
   }
@@ -811,7 +819,7 @@ export function drawMap() {
   for (const frame of folderFrames) {
     const ring = h("div", "apart");
     const caption = h("span", "apart-name", frame.label);
-    caption.title = "선이 없는 세션 " + frame.count + "개가 이 폴더에서 일했습니다";
+    caption.title = frame.about;
     for (const [node, x, y] of [[ring, frame.x, frame.y], [caption, frame.x + 14, frame.y]] as const) {
       node.style.left = x + "px";
       node.style.top = y + "px";
@@ -892,8 +900,13 @@ export function drawMap() {
     else if (session.activity === "waiting") status.append(h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));
     meta.append(status);
-    // the branch of the worktree it worked in: sessions of one repository side by side are told apart by it
-    if (session.worktree) {
+    // the task Orca ran it for, by the name the person gave its worktree there; else the branch of the worktree it
+    // worked in: sessions of one repository side by side are told apart by it
+    if (session.orca) {
+      const task = h("span", "tile-branch task", session.orca.name);
+      task.title = "Orca 작업 " + orcaWords(session.orca);
+      meta.append(task);
+    } else if (session.worktree) {
       const branch = h("span", "tile-branch", session.worktree.branch ?? session.worktree.name);
       branch.title = branchWords(session.worktree);
       meta.append(branch);

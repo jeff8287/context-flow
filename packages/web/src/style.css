@@ -141,6 +141,8 @@ button { cursor: pointer; }
 .row.on .sw, .chat-head .sw { background: var(--c); border-color: var(--c); }
 .row.on .sw::after { content: ""; width: 8px; height: 4.5px; border-left: 2px solid var(--on-session); border-bottom: 2px solid var(--on-session); transform: translateY(-1px) rotate(-45deg); }
 .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+/* the task Orca ran the session for: gives the title room first */
+.row-task { flex: 0 1 auto; max-width: 42%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 11px; }
 .row.on .row-title { font-weight: 600; }
 /* with several projects on the map: the sessions of each together, under its name */
 .subgroup { display: flex; align-items: center; gap: 7px; margin: 6px 8px 2px 10px; color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -225,6 +227,8 @@ button { cursor: pointer; }
 .tile:not(.running) .tile-status { flex: none; }
 /* the branch of the worktree a session worked in: gives way first when the line is full */
 .tile-branch { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
+/* a name the person gave the task in Orca: words, in the letters of the rest of the line */
+.tile-branch.task { font-family: inherit; }
 /* the small marks, side by side in one pill */
 .tile-marks { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 5px 0 4px; border-radius: 9px; background: color-mix(in srgb, currentColor 13%, transparent); font-size: 10.5px; font-weight: 600; }
 .chipx { display: inline-flex; align-items: center; gap: 2px; border-radius: 5px; }

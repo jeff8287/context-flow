@@ -7,7 +7,7 @@ import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
-import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
+import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
 import { offerTour, settleTour } from "./tour.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
@@ -71,6 +71,11 @@ function row(session: Session, now: number): HTMLElement {
   made.title = session.title + " · " + CLIENT[session.client] + (on ? " · 누르면 지도에서 뺍니다" : " · 누르면 지도에 올립니다");
   if (on) made.style.setProperty("--c", colorOf(session.id));
   made.append(h("span", "sw " + session.client), h("span", "row-title", session.title));
+  // the task Orca ran it for, by the name the person gave the worktree there
+  if (session.orca) {
+    made.append(h("span", "row-task", session.orca.name));
+    made.title = "Orca 작업 " + orcaWords(session.orca) + " · " + made.title;
+  }
   const of = many() ? projectOf(session.id) : undefined;
   if (of) made.title = "프로젝트 " + projName(of) + " · " + made.title;
   if (session.activity === "running") made.append(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"));

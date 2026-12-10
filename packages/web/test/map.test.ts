@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Overlap, Session } from "../../core/src/model.ts";
 import { atOnceOf, noticeLine, noticesOf } from "../src/notice.ts";
-import { apartGroups, apartOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
+import { apartGroups, apartOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Rect } from "../src/route.ts";
 import type { Flow, Share } from "../src/state.ts";
 
@@ -74,6 +74,19 @@ test("sessions nothing ties stand folder by folder, and in a folder those at wor
   assert.ok(performance.now() - began < 300, "400 sessions laid out in " + Math.round(performance.now() - began) + " ms");
   assert.ok(laid.size === 400 && apartAll(laid));
 });
+
+test("sessions that worked in a worktree Orca made for a task stand in it, whichever folder of it they worked in, and it is named even when it is the only folder", () => {
+  const orca = { path: "/trees/seat-fix", name: "중복 예약 고치기", comment: "", branch: "fix/seat", links: [] };
+  const sessions = [session("a", "p", { cwd: "/trees/seat-fix/src", orca }), session("b", "p", { cwd: "/trees/seat-fix", orca })];
+  const apart = apartOf(sessions, [], ["/work/app"]);
+  assert.deepEqual(sessions.map((one) => apart.get(one.id)!.where), ["/trees/seat-fix", "/trees/seat-fix"]);
+  const folders = apartGroups(sessions, apart);
+  assert.deepEqual([folders.length, orcaOfFolder(folders[0])?.name], [1, "중복 예약 고치기"]);
+  // the one folder there is has room above it for its name
+  assert.deepEqual([...layout(sessions, [], [], 3 * W + 2 * GAP, apart).values()].map((spot) => spot.y), [NAME, NAME]);
+  assert.equal(orcaOfFolder(apartGroups([session("c")], apartOf([session("c")], [], ["/work/app"]))[0]), undefined);
+});
+
 
 test("the parts of several projects never overlap, wherever a tile is put by hand: a part that grows pushes the next along", () => {
   const zones: Zone[] = [{ id: "p", sessions: ["a", "b", "c"].map((id) => session(id, "p")) }, { id: "q", sessions: ["x", "y"].map((id) => session(id, "q")) }, { id: "r", sessions: [session("z", "r")] }];

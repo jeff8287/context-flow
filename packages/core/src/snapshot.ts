@@ -10,11 +10,12 @@ import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, handoffLinks, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
 import { pasteLinks, sameRequests } from "./paste.ts";
-import type { Conclusion, Item, ItemHead, Project, Read, Session, Snapshot, Transfer, Waiting } from "./model.ts";
+import type { Conclusion, Item, ItemHead, OrcaWorktree, Project, Read, Session, Snapshot, Transfer, Waiting } from "./model.ts";
 import { readLinks } from "./reads.ts";
 import { readConclusions, readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
 import { inRepository, placeFor, worktreeOf } from "./worktrees.ts";
+import { orcaOf, readOrca } from "./orca.ts";
 
 export interface Built {
   snapshot: Snapshot;
@@ -166,7 +167,7 @@ interface Fork { base?: { thread: string; file: string; end: number }; request?:
 /** One project as the screen sees it; or several put on one map, as one: every session of any of them, and what
  *  ties them, across the projects as within them. A session that lies in more than one of them (a project's folder
  *  may lie inside another's) is drawn once, as of the project whose folder is nearest to where it works. */
-export async function buildSnapshot(project: Project | Project[], assigned: Map<string, string>, now = Date.now(), transfers: Transfer[] = readTransfers(), pending: Pending[] = readPending(), live: Live = readLive(now), conclusions: Conclusion[] = readConclusions()): Promise<Built> {
+export async function buildSnapshot(project: Project | Project[], assigned: Map<string, string>, now = Date.now(), transfers: Transfer[] = readTransfers(), pending: Pending[] = readPending(), live: Live = readLive(now), conclusions: Conclusion[] = readConclusions(), orca: OrcaWorktree[] = readOrca(now)): Promise<Built> {
   const projects = Array.isArray(project) ? project : [project];
   const many = projects.length > 1;
   const notes: string[] = [];
@@ -206,6 +207,9 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   for (const session of sessions) {
     const tree = worktrees.get(session.id);
     if (tree) session.worktree = { name: tree.name, branch: tree.branch };
+    // the worktree Orca made for a task, when it worked in one: its name, its comment, its links
+    const task = orcaOf(session.cwd, orca);
+    if (task) session.orca = task;
   }
   sessions.sort((a, b) => a.startedAt - b.startedAt);
   // Where each fork was made, in its parent's talk. A Codex fork says how far into a file of a thread its history

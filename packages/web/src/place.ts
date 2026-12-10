@@ -34,9 +34,10 @@ const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
  *  taken out. */
 export interface Apart { where: string; busy: [number, number][] }
 
-/** Where and when each session worked. Where: the folder it worked in, when that is not the project's own (a work
- *  tree elsewhere, or a folder inside the project); else the folder of the project's that holds most of the files it
- *  changed; else the project's own. roots: the folders of the projects on the map. */
+/** Where and when each session worked. Where: the worktree Orca made for its task, when it worked in one; else the
+ *  folder it worked in, when that is not the project's own (a work tree elsewhere, or a folder inside the project);
+ *  else the folder of the project's that holds most of the files it changed; else the project's own. roots: the
+ *  folders of the projects on the map. */
 export function apartOf(sessions: Session[], items: Pick<ItemHead, "sessionId" | "kind" | "at" | "path">[], roots: string[]): Map<string, Apart> {
   const bySession = new Map<string, typeof items>();
   for (const item of items) {
@@ -49,7 +50,8 @@ export function apartOf(sessions: Session[], items: Pick<ItemHead, "sessionId" |
     const own = bySession.get(session.id) ?? [];
     const root = roots.filter((one) => under(session.cwd, one)).sort((a, b) => b.length - a.length)[0];
     let where = "";
-    if (!root) where = session.cwd;
+    if (session.orca) where = session.orca.path; // the worktree Orca made for its task, whichever folder of it it worked in
+    else if (!root) where = session.cwd;
     else if (session.cwd !== root) where = root + "/" + session.cwd.slice(root.length + 1).split("/")[0];
     else {
       const changed = new Map<string, number>(); // by the project's folder the file lies in
@@ -73,6 +75,10 @@ export function apartOf(sessions: Session[], items: Pick<ItemHead, "sessionId" |
 const rank = (session: Session) => (session.activity === "running" ? 0 : session.activity === "waiting" ? 1 : 2);
 const first = (group: Session[]) => Math.min(...group.map(rank));
 const latest = (group: Session[]) => Math.max(...group.map((session) => session.updatedAt));
+
+/** The worktree Orca made for a task, when a folder of sessions is one: the map names the folder after it, and frames
+ *  it even when it is the only folder. */
+export const orcaOfFolder = (folder: { where: string; runs: Session[][] }) => folder.runs.flat().find((session) => session.orca?.path === folder.where)?.orca;
 
 /** The sessions nothing ties, as they stand: by the folder they worked in, and in each folder in runs of sessions
  *  that were at work at the same time (a session at work while another of the run was), each run in the order its
@@ -127,7 +133,7 @@ export function layout(sessions: Session[], flows: Flow[], shares: Share[], room
     const per = Math.max(1, Math.floor((Math.max(room, reach) + GAP) / (W + GAP)));
     const folders = apartGroups(alone, apart);
     for (const folder of folders) {
-      if (folders.length > 1) y += NAME;
+      if (folders.length > 1 || orcaOfFolder(folder)) y += NAME;
       let at = 0;
       for (const run of folder.runs) {
         const left = per - (at % per);
