@@ -3,7 +3,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assert, mockHost, mountWorker, test } from "orca/testing";
+import { afterEach, assert, mockHost, mountWorker, test } from "orca/testing";
 import * as main from "./main.mjs";
 
 const KEY = "sk-br-usage-v1-" + "k".repeat(32);
@@ -34,6 +34,21 @@ const focused = {
 
 /** What the worker asked Orca with method, in order. */
 const paramsOf = (host, method) => host.calls.filter((one) => one.method === method).map((one) => one.params);
+
+// each worker keeps a stream from the server open: it is closed after each test, as Orca closes it when it stops one
+afterEach(() => main.deactivate());
+
+test("the panel reads the map again when the server's stream of what it tells ends, so that it says at once that the server went away", async () => {
+  const net = stand(() => [200, {}]); // a stream that ends at once, as when the server goes away
+  try {
+    const worker = await mountWorker(main, { host: mockHost({ capabilities, settings, results: focused }) });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.ok(net.asked.some((one) => one.url === "http://127.0.0.1:8801/api/events"));
+    assert.deepEqual(worker.posts.map((one) => one.event), ["map.changed"]);
+  } finally {
+    net.done();
+  }
+});
 
 test("the status bar shows BizRouter's balance; a failed reading keeps the last one and says why; the key never reaches Orca's calls", async () => {
   let billing = [200, { credit_balance_krw: "12345" }];
