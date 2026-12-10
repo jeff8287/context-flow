@@ -332,7 +332,7 @@ function walk(story: Story, from: number): void {
       look: true, done: (step) => Boolean(step.seen), show: () => look(boxOf(tile("data")), "turn"),
     },
     {
-      say: called("draftA") + " 대화 아래의 ‘세션 포크’를 누르세요",
+      say: called("draftA") + " 대화창 위의 ‘세션 포크’를 누르세요",
       why: "시안 A에서 변형을 하나 더 갈라 내겠습니다. fork한 세션은 원래 세션의 대화를 물려받고 이어서 일합니다.",
       done: () => Boolean(one("#chat .composer .redo-bar:not([hidden])")) || madeFromA() >= 1,
       show: () => (talkOpen("draftA") ? press(boxOf(one("#chat .fork-end")), "세션 포크") : pressTile("draftA", true)),
@@ -503,6 +503,9 @@ function walk(story: Story, from: number): void {
     const lit = [from, to].filter((box): box is Box => Boolean(box));
     shown(part(".tour-dim"), lit.length > 0);
     if (lit.length) part(".tour-dim path").setAttribute("d", around(lit));
+    // the card shown for a tile the pointer rests on is not let cover the place to use
+    const peeking = boxOf(el("peek"));
+    if (peeking && lit.some((box) => overlap(peeking, box))) el<HTMLElement>("peek").hidden = true;
     // to carry: a dot goes again and again from where to take it to where to put it
     const path = hint?.kind === "drag" && from && to;
     shown(part(".tour-dim line"), Boolean(path));
