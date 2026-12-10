@@ -20,7 +20,7 @@ Context Flow는 세션 사이에서 맥락이 움직인 길을 봅니다. 오케
 
 | | 무엇을 하나 | Orca | Herdr | Conductor | Claude Squad | OpenClaw |
 |---|---|---|---|---|---|---|
-| 읽기 | 그 도구의 작업과 worktree 기록을 읽어 세션을 묶고 이름 붙입니다 | 넘기기 기록만 읽습니다(`handoffLinks`). worktree 이름, 메모, 연결은 읽을 수 있고 아직 읽지 않습니다 | workspace 이름과 폴더를 읽을 수 있고 아직 읽지 않습니다 | worktree 폴더 자리는 알고, workspace 이름이 든 형식은 모릅니다 | worktree 폴더와 `state.json`의 자리는 압니다 | 모릅니다 |
+| 읽기 | 그 도구의 작업과 worktree 기록을 읽어 세션을 묶고 이름 붙입니다 | 넘기기 기록(`handoffLinks`)과 worktree 목록을 읽어, 세션에 작업 이름, 메모, 브랜치, 연결을 붙입니다([#150](https://github.com/jeff8287/context-flow/issues/150)) | workspace 이름과 폴더를 읽을 수 있고 아직 읽지 않습니다 | worktree 폴더 자리는 알고, workspace 이름이 든 형식은 모릅니다 | worktree 폴더와 `state.json`의 자리는 압니다 | 모릅니다 |
 | 품기 | 그 도구 안에 Context Flow를 띄웁니다 | 이미 합니다(사이드바 패널) | 이미 합니다(split pane) | 길을 찾지 못했습니다 | 길을 찾지 못했습니다 | 모릅니다 |
 | 거치기 | 그 도구나 프록시를 거쳐 조각을 보내 기록에 남깁니다 | 이미 합니다(`agent.prompt.before`) | 이미 합니다(`herdr agent prompt`) | 로컬 workspace에는 길을 찾지 못했습니다 | 그 세션의 Claude Code 훅으로 될 것으로 봅니다 | 모릅니다 |
 

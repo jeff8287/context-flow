@@ -28,6 +28,7 @@ import { standalonePage } from "./standalone.ts";
 import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
+import { askOrca, whenOrcaChanges } from "./orca.ts";
 import { makeTour, markTour } from "./tour.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
@@ -172,6 +173,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   };
   // what Codex says of this tool's hook comes a moment after a map is read: the screens read it again when it differs
   askCodexOfHooks(() => { for (const screen of screens) nudge(screen); });
+  // what Orca knows of its worktrees is asked for now, behind the first maps, and the screens read theirs again when it
+  // comes or changes
+  whenOrcaChanges(() => { for (const screen of screens) nudge(screen); });
+  void askOrca();
   const watcher = watchRecords(heard);
   // A record that its client keeps open and adds to is not told of by the watch (watch.ts says why): the records the
   // screens know are looked at once a second for whether they have grown. Nobody listening, nothing is looked at.

@@ -60,9 +60,16 @@ export interface Session {
   /** When it worked in a linked git worktree: the worktree's name in its repository, and the branch checked out there
    *  (as now, or as last seen when the worktree was deleted; null when none is). */
   worktree?: { name: string; branch: string | null };
+  /** When it worked in a worktree Orca made for a task: what Orca knows of that worktree (orca.ts). */
+  orca?: OrcaWorktree;
   recordPath: string | null;
   counts: { prompts: number; answers: number; changes: number };
 }
+
+/** A worktree Orca made for a task: its folder, the name the person gave it (or Orca gave it after its branch), the
+ *  comment and the branch Orca keeps for it, and the issues and pull requests linked to it, as the screen says them. Of
+ *  a worktree removed since, only the folder and the name are known. */
+export interface OrcaWorktree { path: string; name: string; comment: string; branch: string; links: string[] }
 
 /** One thing in a session that context can be cut from: what the user typed, what the agent said, what it changed. */
 export type ItemKind = "prompt" | "answer" | "change";

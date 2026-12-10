@@ -2974,7 +2974,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   const title = h("div", "chat-title");
   const above = top(session) ? undefined : owner(session.id);
   const of = many() ? projectOf(session.id) : undefined;
-  title.append(h("h2", "", session.title), h("p", "", (of ? projName(of) + " · " : "") + (session.worktree ? branchWords(session.worktree) + " · " : "") + CLIENT[session.client] + " · " + stateWord(session) + " · " + day(session.startedAt) + "에 시작" + (above && above.id !== session.id ? " · ‘" + above.title + "’에 딸린 대화" : "")));
+  title.append(h("h2", "", session.title), h("p", "", (of ? projName(of) + " · " : "") + (session.orca ? "Orca 작업 ‘" + session.orca.name + "’ · " : "") + (session.worktree ? branchWords(session.worktree) + " · " : "") + CLIENT[session.client] + " · " + stateWord(session) + " · " + day(session.startedAt) + "에 시작" + (above && above.id !== session.id ? " · ‘" + above.title + "’에 딸린 대화" : "")));
   const close = h("button", "icon");
   close.innerHTML = ICON.close;
   close.title = "닫기";
