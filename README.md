@@ -91,6 +91,7 @@ npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니
 | [docs/DESIGN.md](docs/DESIGN.md) | 설계 결정과 택하지 않은 안 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 코드 구조, 데이터의 꼴, 로컬 API |
 | [docs/EXPORT.md](docs/EXPORT.md) | 실험용 내보내기 |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | 사용자 평가의 설계(조건, 자극, 과제, 잴 것, 분석)와 평가 화면 만드는 법 |
 | [docs/PASTE-EVAL.md](docs/PASTE-EVAL.md) | 붙여넣기 찾기의 정확도(정밀도, 재현율)를 재는 절차와 스크립트 |
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | 오케스트레이션 도구(Orca, Herdr, Conductor, Claude Squad, OpenClaw)를 살핀 결과와 먼저 이을 대상 |
 | [plugin/README.md](plugin/README.md) | 걸어 둔 조각을 다음 말에 싣는 훅 |

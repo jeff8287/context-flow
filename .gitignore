@@ -5,3 +5,5 @@ dist/
 demo/home/
 demo/home-test-*/
 demo/home-shots/
+# the evaluation's pages and the made-up records they are made from: made again each time (npm run study)
+study/out/
