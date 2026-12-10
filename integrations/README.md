@@ -24,6 +24,8 @@ Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플�
 
 설치와 쓰는 법은 [orca/README.md](orca/README.md), [herdr/README.md](herdr/README.md)에 있습니다.
 
+다른 오케스트레이션 도구를 살핀 결과와 다음에 이을 것은 [docs/INTEGRATION.md](../docs/INTEGRATION.md)에 있습니다.
+
 ## 지금 상태 (2026-12-07)
 
 Orca 1.4.295, Herdr 0.9.5, Claude Code 2.1.337(Haiku)로 확인한 것과 하지 못한 것입니다.
