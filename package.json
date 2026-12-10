@@ -16,7 +16,7 @@
     "export": "node --disable-warning=ExperimentalWarning packages/core/src/cli.ts export",
     "service": "node --disable-warning=ExperimentalWarning packages/core/src/cli.ts service",
     "context": "node --disable-warning=ExperimentalWarning packages/core/src/cli.ts context",
-    "test": "node --disable-warning=ExperimentalWarning --test packages/core/test/*.test.ts packages/web/test/*.test.ts demo/*.test.ts integrations/test/*.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test packages/core/test/*.test.ts packages/web/test/*.test.ts demo/*.test.ts scripts/*.test.ts integrations/test/*.test.mjs",
     "check": "tsc -p packages/core --noEmit && tsc -p packages/web --noEmit && tsc -p demo --noEmit && tsc -p scripts --noEmit",
     "build": "npm run build -w @context-flow/web",
     "demo": "npm run build && node --disable-warning=ExperimentalWarning demo/run.ts",
