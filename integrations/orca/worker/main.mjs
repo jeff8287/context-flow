@@ -19,6 +19,12 @@ const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 const clock = (at) => new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
 
+/** The worker's following of whether the Context Flow server is there (in activate), stopped when Orca stops it. */
+let following = null;
+export function deactivate() {
+  following?.abort();
+}
+
 /** @param {import('orca/worker').OrcaWorkerApi} orca */
 export default async function activate(orca) {
   const call = (method, params = {}) => orca.host.call(method, params);
@@ -221,6 +227,30 @@ export default async function activate(orca) {
     changed();
   });
   orca.events.on("workspace.changed", () => changed());
+
+  // Whether the server is there, from the stream of what it tells (/api/events, asked of no project: that it is there
+  // is all that matters here). The stream ending says the server went away, and one had again says it is back: either
+  // way the panel reads the map again, so that it says at once that the server is away, and shows the map again once
+  // the server answers. While it is away it is asked for again every few seconds.
+  following = new AbortController();
+  const signal = following.signal;
+  void (async () => {
+    let there = true;
+    while (!signal.aborted) {
+      try {
+        const response = await fetch((await options()).base + "/api/events", { signal });
+        if (!response.ok) throw new Error("the server tells nothing at /api/events");
+        if (!there) changed();
+        there = true;
+        const reader = response.body.getReader();
+        while (!(await reader.read()).done) { /* only that it goes on matters */ }
+      } catch { /* the server is away, or the worker stops */ }
+      if (signal.aborted) return;
+      if (there) changed();
+      there = false;
+      await new Promise((resolve) => setTimeout(resolve, 5000).unref());
+    }
+  })();
 
   // A prompt Orca is about to submit to an agent (a launch prompt, an orchestration dispatch, `orca terminal send`):
   // the pieces waiting for the agent's session go after it. Orca waits 2 s for a hook, so the session and project are
