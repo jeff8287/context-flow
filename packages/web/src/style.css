@@ -6,6 +6,7 @@
   --board: #F2F3F6; --dot: #D3D7DF; --side: #FAFAFB; --surface: #FFFFFF; --ink: #14161B; --muted: #596070; --faint: #878E9C;
   --edge: #E2E5EB; --edge-strong: #C5CAD5; --hover: #EEF0F4; --press: #E3E6ED; --tie: #7F8796; --live: #12A150;
   --lift: 0 1px 2px rgba(16, 24, 40, .07), 0 6px 16px rgba(16, 24, 40, .07);
+  --tour-dim: rgba(18, 18, 24, .22); --tour-veil: rgba(18, 18, 24, .35);
   --sidew: 264px;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -15,6 +16,8 @@
   --board: #14161B; --dot: #272B34; --side: #1A1D23; --surface: #21252D; --ink: #F2F4F7; --muted: #AAB1BE; --faint: #7D8594;
   --edge: #2F343E; --edge-strong: #464D5A; --hover: #272C35; --press: #303641; --tie: #8A92A1; --live: #3DD68C;
   --lift: 0 1px 2px rgba(0, 0, 0, .45), 0 8px 20px rgba(0, 0, 0, .35);
+  /* The board is already near black, so the tour darkens the rest of the screen with more black to tell it apart */
+  --tour-dim: rgba(0, 0, 0, .6); --tour-veil: rgba(0, 0, 0, .62);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--board); color: var(--ink);
@@ -775,7 +778,7 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 #tour-layer { position: fixed; inset: 0; z-index: 30; pointer-events: none; font-size: 12.5px; font-weight: 600; line-height: 1.2; }
 #tour-layer > * { position: absolute; left: 0; top: 0; }
 .tour-dim { width: 100%; height: 100%; }
-.tour-dim path { fill: rgba(18, 18, 24, .22); fill-rule: evenodd; }
+.tour-dim path { fill: var(--tour-dim); fill-rule: evenodd; }
 .tour-dim line { stroke: #C8641C; stroke-width: 3; stroke-dasharray: 7 7; stroke-linecap: round; }
 .tour-ring { border: 3px solid #C8641C; border-radius: 12px; animation: tour-pulse 1.2s ease-out infinite; }
 .tour-tag { padding: 5px 9px; border-radius: 8px; background: #C8641C; color: #FFFFFF; white-space: nowrap; }
@@ -795,7 +798,7 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .tour-go { height: 30px; margin-left: auto; padding: 0 13px; border: 0; border-radius: 8px; background: #C8641C; color: #FFFFFF; font-size: 12.5px; font-weight: 650; }
 .tour-go:hover { background: #B05612; }
 .tour-go:disabled { opacity: .6; cursor: default; }
-#tour-welcome { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 20px; background: rgba(18, 18, 24, .35); }
+#tour-welcome { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 20px; background: var(--tour-veil); }
 .tour-offer { width: min(440px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 18px 22px 16px; border: 1px solid var(--edge-strong); border-top: 3px solid #C8641C; border-radius: 14px; background: var(--surface); box-shadow: var(--lift); }
 .tour-offer b { font-size: 17px; font-weight: 700; }
 .tour-offer p { margin: 0; color: var(--muted); line-height: 1.6; }
