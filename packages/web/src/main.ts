@@ -1,7 +1,7 @@
 // The screen, laid out like a chat app: sessions in a sidebar, switched on and off there; the ones that are on drawn
 // on a map with what ties them; a session's talk opened from the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, ItemKind, Piece, Project, Session, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
+import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
@@ -241,6 +241,7 @@ function hover(id: string | null) {
 function openChat(id: string, item?: string, span?: Span, atTop = false) {
   if (!state.sessions.has(id)) return;
   if (state.trace) state.trace.shown = false; // the way stays on the map; the pane goes to the talk
+  if (state.focus !== (owner(id)?.id ?? id)) state.focus = null; // the session looked at alone is looked at no more
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
   state.open = id;
   state.edge = null;
@@ -776,6 +777,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
     state.edge = null;
     state.trace = null;
     state.fresh = null;
+    state.focus = null;
     state.tab = "talk";
     labelBasket();
     state.query = "";
@@ -1245,15 +1247,29 @@ function wireUpdate() {
   el<HTMLElement>("theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
   // What there is to choose from, and what the address asks for: a project (its id, its name or a folder of it), or
-  // several with commas between. Should the server not answer yet, this is tried again until it does.
+  // several with commas between; or a session (its id, its record's path or the folder it worked in), whose project
+  // is opened and whose talk then is, it alone and what is tied to it standing forward with focus=1. Should the
+  // server not answer yet, this is tried again until it does.
   // It says whether there was anything to open: with no session read anywhere yet, the screen says where it looked
   // and is asked again a little later, so that the first session there comes up by itself.
+  const address = new URLSearchParams(location.search);
+  let sessionAsked = state.alone ? null : address.get("session");
   const open = async () => {
     const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
     if (clients) state.clients = clients;
     foundFrom = from ?? "sidebar";
-    const wanted = new URLSearchParams(location.search).get("project") ?? remembered();
+    let opening: SessionContext["session"] | null = null;
+    if (sessionAsked) {
+      try {
+        opening = (await call<SessionContext>("/api/context?session=" + encodeURIComponent(sessionAsked))).session;
+      } catch (error) {
+        if (net.down) throw error; // the server is not up yet: asked again with the rest
+        card("주소의 세션을 찾지 못했습니다", (error as Error).message);
+      }
+      sessionAsked = null;
+    }
+    const wanted = opening?.project.id ?? address.get("project") ?? remembered();
     const named = (name: string) => projects.find((one) => one.id === name || one.name === name || one.roots.includes(name));
     const whole = named(wanted);
     const asked = whole ? [whole] : [...new Set(wanted.split(",").map((part) => named(part.trim())).filter((one): one is Project => Boolean(one)))];
@@ -1271,6 +1287,15 @@ function wireUpdate() {
     drawPicker();
     await load(chosen.join(","));
     remember();
+    if (opening && state.sessions.has(opening.id)) {
+      const top = owner(opening.id)?.id ?? opening.id;
+      if (address.get("focus") === "1") {
+        state.focus = top;
+        for (const id of state.graph.near.get(top) ?? []) state.on.add(id);
+        for (const share of state.graph.shares) if (share.a === top || share.b === top) state.on.add(share.a === top ? share.b : share.a);
+      }
+      openChat(opening.id);
+    }
     if (began) {
       const id = began.session;
       began = null;

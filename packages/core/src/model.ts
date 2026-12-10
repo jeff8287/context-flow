@@ -332,3 +332,36 @@ export interface Gone {
   before: string | null;
   items: Item[];
 }
+
+/** A session as another program is told of it in a session's context: its name and client, and its project when that
+ *  is another one than the session's. */
+export interface ContextSession { sessionId: string; title: string; client: Client | null; project?: { id: string; name: string } }
+
+/** Something that came into a session or went out of it, as another program is told of it. grade: how it is known:
+ *  recorded (a record says so), read (a file one of them changed, the other read after), paste (the letters match),
+ *  waiting (set to go with the next thing said to the session, not gone yet). itemId: where it stands in this session;
+ *  via: the subagent or side talk of it it came into or went out of. */
+export interface ContextMove {
+  grade: Grade | "waiting";
+  kind: LinkKind;
+  other: ContextSession & { itemId?: string };
+  itemId?: string;
+  via?: string;
+  at: number;
+  chars?: number;
+  excerpt?: string;
+  path?: string;
+  summary?: boolean;
+}
+
+/** One session's context, for another program (context.ts): what came into it, what went out of it, the pieces set to
+ *  wait for it or by it, and the sessions that changed the same files (atOnce: within half an hour of it, as the map
+ *  warns of). open: the address, from the server's, that opens the screen on it. */
+export interface SessionContext {
+  session: Pick<Session, "id" | "title" | "client" | "cwd" | "recordPath" | "origin" | "parentId" | "activity" | "startedAt" | "updatedAt" | "worktree" | "orca"> & { project: { id: string; name: string } };
+  open: string;
+  received: ContextMove[];
+  sent: ContextMove[];
+  waiting: { in: ContextMove[]; out: ContextMove[] };
+  sameFiles: { other: ContextSession; files: string[]; atOnce: boolean }[];
+}

@@ -123,6 +123,20 @@ function open(home: string): DatabaseSync | null {
   }
 }
 
+/** The folder a thread worked in, as its list of threads says (null: no such thread). */
+export function threadFolder(id: string, home = codexHome()): string | null {
+  const db = open(home);
+  if (!db) return null;
+  try {
+    const row = db.prepare("select cwd from threads where id = ?").get(id) as { cwd?: string | null } | undefined;
+    return row?.cwd || null;
+  } catch {
+    return null; // no list of threads to speak of
+  } finally {
+    db.close();
+  }
+}
+
 /** A thread the user did not start and does not read: the reviewer Codex runs on its own for approvals. */
 function reviewer(row: ThreadRow): boolean {
   return row.thread_source === "guardian_review" || (row.source ?? "").includes('"guardian"');

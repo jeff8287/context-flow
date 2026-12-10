@@ -81,6 +81,9 @@ export const state = {
   tab: "talk" as "talk" | "context",
   edge: null as { from: string; to: string } | null,
   trace: null as Trace | null,
+  /** A session the address asked to be looked at alone (?session=…&focus=1): it and the sessions tied to it stay
+   *  forward, the rest steps back, until another talk is opened or the pane is shut. */
+  focus: null as string | null,
   /** The exported record being read, if the screen is not reading the clients' own records. Nothing is sent from it. */
   bundle: null as Bundle | null,
   /** The screen has no server behind it: it is an exported page, and the bundle is all there is. */
