@@ -23,7 +23,8 @@
     "demo:say": "node --disable-warning=ExperimentalWarning demo/agent.ts say",
     "demo:shots": "npm run build && node --disable-warning=ExperimentalWarning demo/shots.ts",
     "study": "npm run build && node --disable-warning=ExperimentalWarning study/build.ts",
-    "study:analyze": "node --disable-warning=ExperimentalWarning study/analyze.ts"
+    "study:analyze": "node --disable-warning=ExperimentalWarning study/analyze.ts",
+    "pilot": "node --disable-warning=ExperimentalWarning study/pilot.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

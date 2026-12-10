@@ -73,3 +73,12 @@ test("the analysis pairs each person's conditions and says the difference, its t
   // every one of the three took longer with the list (44, 48 and 52 seconds more): the most extreme of 8 ways, on either side
   assert.match(done.stdout, /\| 걸린 시간\(초\) \| 3 \| 22\.00 \| 70\.00 \| 48\.00 \| 6\.0 \| 0\.250 \|/);
 });
+
+test("the pilot's practice folder fails two of its tests, both on a morning showing written with a one-digit hour", () => {
+  // (its own run, not a part of this one: a test run passes NODE_TEST_CONTEXT on to the processes it starts)
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "NODE_TEST_CONTEXT"));
+  const done = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], { cwd: join(here, "practice"), encoding: "utf8", env });
+  assert.equal(done.status, 1, done.stderr);
+  assert.match(done.stdout, /^# fail 2$/m);
+  assert.deepEqual(done.stdout.match(/^not ok \d+ - .+$/gm), ["not ok 3 - 한 자리로 적은 오전 상영도 30% 할인", "not ok 4 - 청소년의 조조는 조조 할인 뒤에 2,000원을 뺀다"]);
+});

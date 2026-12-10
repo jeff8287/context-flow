@@ -103,4 +103,5 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 - Linux 컨테이너처럼 root로 도는 곳에서 `demo:shots`가 Chromium을 띄우지 못하던 것을 고쳤습니다. Chrome이 뜨지 않으면 Chrome이 남긴 말을 함께 알려 주고 뒷정리를 합니다([#39](https://github.com/jeff8287/context-flow/pull/39)).
 - 사용자 평가의 설계와 화면을 더했습니다. `npm run study`가 지어낸 기록 둘(갈라진 세션이 많은 것, 나란히 띄운 것)로 지도 조건과 목록 조건의 화면, 기록에서 뽑은 다섯 질문과 정답, 참가자 번호로 순서를 돌리며 답과 시간, 확신, NASA-TLX를 받는 진행 화면을 만들고, `npm run study:analyze`가 조건을 짝지어 견줍니다([EVALUATION.md](EVALUATION.md), [#132](https://github.com/jeff8287/context-flow/issues/132)).
 - 붙여넣기 찾기의 정확도를 재는 스크립트(`scripts/paste-eval.ts`, `scripts/clipboard-log.ts`)와 절차를 더했습니다. 판정할 표본과 판정 페이지를 만들고, 두 사람의 판정에서 정밀도와 코헨 카파를, 클립보드 기록에서 재현율을 내고, 기준을 바꿔 가며 그립니다([PASTE-EVAL.md](PASTE-EVAL.md), [#131](https://github.com/jeff8287/context-flow/issues/131)).
+- 사전 연구를 한 자리에서 진행하는 `npm run pilot`을 더했습니다. 참가자 컴퓨터에서 동의, 세션 집계, 실습 과제와 클립보드 기록, 재현율 세기, 평가 과제, 인터뷰를 차례로 안내하고 넘길 파일을 한 폴더에 모읍니다. 진행자 문서와 참가자 안내문이 함께 있습니다([PILOT.md](PILOT.md), [PILOT-PARTICIPANT.md](PILOT-PARTICIPANT.md), [#132](https://github.com/jeff8287/context-flow/issues/132)).
 - 실제 클라이언트로 확인한 것과 하지 못한 것은 [WHY.md의 6절](WHY.md#6-한계와-확인하지-못한-것)에 날짜와 함께 적어 두었습니다.

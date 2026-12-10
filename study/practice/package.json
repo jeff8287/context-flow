@@ -1,0 +1,8 @@
+{
+  "name": "cinema-fare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

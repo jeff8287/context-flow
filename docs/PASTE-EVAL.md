@@ -46,6 +46,8 @@ node --disable-warning=ExperimentalWarning scripts/paste-eval.ts score verdicts-
 
 재현율에는 실제로 옮긴 것을 모두 아는 기록이 필요합니다. 참가자의 동의를 받아, 정해 둔 과제를 하는 동안만 클립보드를 남깁니다([#132](https://github.com/jeff8287/context-flow/issues/132) 평가와 함께 모읍니다). macOS에서 돕니다.
 
+정해 둔 과제는 사전 연구의 실습 과제입니다([PILOT.md](PILOT.md) 3단계). `npm run pilot`이 실습 동안 아래 스크립트를 돌리고, 실습이 끝나면 5절의 `sweep`으로 재현율을 센 뒤 클립보드 기록을 지웁니다. 따로 모을 때는 아래처럼 돌립니다.
+
 ```sh
 node --disable-warning=ExperimentalWarning scripts/clipboard-log.ts
 ```
