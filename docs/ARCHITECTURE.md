@@ -37,6 +37,7 @@ docs/             문서. docs/diagrams 에 설명 그림의 원본(HTML)
 | `reads.ts` | 세션이 읽은 파일. Claude Code의 Read와 셸 명령, Codex의 `parsed_cmd`, Gemini CLI의 읽기 툴과 셸 명령에서 찾고(리더가 부름), 고친 파일을 다른 세션이 읽은 것을 선(`grade: "read"`)으로 만듭니다(`readLinks`) |
 | `conclusions.ts` | 사람이 표시한 결론(`store.ts`의 `conclusions.json`)마다 그것을 받은 세션, 그것이 대신하는 앞 결론만 받은 세션, 같은 프로젝트에서 작업 중이거나 답을 기다리는데 어느 것도 받지 않은 세션을 셉니다. 받은 것은 `trace.ts`의 역추적으로 앞으로 따라가 셉니다 |
 | `trace.ts` | 조각 하나를 앞뒤로 따라갑니다 |
+| `context.ts` | 세션 하나의 맥락. id, 기록 파일, 일한 폴더로 세션을 찾고, 받은 것, 보낸 것, 걸어 둔 것, 같은 파일을 고친 세션을 근거 등급과 함께 다른 프로그램이 읽을 꼴로 냅니다(`/api/context`, `npm run context`) |
 | `live.ts` | 클라이언트의 살아 있는 프로세스를 보고 '작업 중'과 '기다림'을 정합니다. Claude Code는 프로세스의 상태 파일, Codex는 스레드의 기록을 연 프로세스(`readCodexHolders`), Gemini 앱과 agy CLI는 대화의 폴더나 기록을 연 프로세스(`readAgyHolders`, 앱의 허브와 CLI를 명령줄의 `--hub`로 가림)입니다. 프로세스는 `lsof`와 `ps`로 보고 4초 동안 한 번만 읽습니다 |
 | `watch.ts` | 두 클라이언트의 기록 폴더와 도구의 저장소를 지켜보고, 열어 둔 채 쓰이는 기록은 크기로 봅니다. 어느 변화가 어느 화면에 상관있는지 가립니다 |
 | `hooks.ts` | 클라이언트마다 훅을 실은 플러그인(Gemini CLI는 확장)이 있고 켜져 있는지, Codex에서 승인됐는지 읽습니다. Codex는 서버가 앱 서버의 `hooks/list`로 묻고(승인한 뒤 바뀐 훅은 `modified`), 답하기 전과 일회성 명령에서는 `config.toml`의 승인 기록을 봅니다 |
@@ -228,7 +229,7 @@ Claude Code는 대화를 되감아도(`/rewind`, Esc 두 번, 헤드리스의 `-
 
 서버는 127.0.0.1에만 엽니다. `/api/` 아래는 Host가 이 서버 자신일 때만 답하고, POST는 Origin이 이 화면이고 본문이 JSON일 때만 받습니다. 다른 사이트의 페이지가 세션에 턴을 시작하게 할 수 없도록 하려는 것입니다.
 
-Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Origin 대신 키를 보입니다. 서버는 뜰 때 `~/.context-flow/api-token`에 키를 만들어 두고(이 사용자만 읽을 수 있습니다, `store.ts`의 `apiToken`), POST의 `X-Context-Flow-Token` 헤더가 그 키와 같으면 Origin을 보지 않습니다. 다른 사이트의 페이지는 그 파일을 읽을 수 없고, 그 헤더를 붙인 요청은 브라우저가 먼저 서버에 허락을 묻는데(OPTIONS) 서버가 받지 않으므로 보낼 수도 없습니다. Host와 JSON 검사는 그대로입니다.
+Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Origin 대신 키를 보입니다. 서버는 뜰 때 `~/.context-flow/api-token`에 키를 만들어 두고(이 사용자만 읽을 수 있습니다, `store.ts`의 `apiToken`), POST의 `X-Context-Flow-Token` 헤더가 그 키와 같으면 Origin을 보지 않습니다. 세션 하나의 맥락(`/api/context`)은 GET이어도 이 화면이 아니면 이 키를 보여야 답합니다. 다른 사이트의 페이지는 그 파일을 읽을 수 없고, 그 헤더를 붙인 요청은 브라우저가 먼저 서버에 허락을 묻는데(OPTIONS) 서버가 받지 않으므로 보낼 수도 없습니다. Host와 JSON 검사는 그대로입니다.
 
 둘러보는 창(cookie `cf-tour-<포트>`가 붙은 창)의 요청은 `/api/tour` 아래를 빼고 모두 둘러보기의 자식 프로세스로 넘깁니다. 같은 Host 검사와 Origin 검사를 거친 뒤에 넘기고, 끝난 둘러보기의 cookie는 지웁니다([TOUR.md](TOUR.md)).
 
@@ -239,6 +240,7 @@ Orca와 Herdr 플러그인처럼 이 컴퓨터에서 도는 프로그램은 Orig
 | `/api/projects` | 프로젝트 목록(`projects`, 이 화면이 더한 것에는 `kept: true`, 목록에서 뺀 것에는 `hidden: true`, 사이드바가 있는데 그 밖의 폴더에서 찾은 것에는 `found: true`)과, 사이드바의 것인지 폴더에서 찾은 것인지(`from`), 띄울 수 있는 클라이언트(`clients`). 프로젝트가 하나도 없으면 기록을 찾아본 곳(`looked`)도 줍니다 |
 | `/api/folders?path=` | 그 폴더 안의 폴더(이름이 점으로 시작하는 것은 빼고)와 git 표시, 위 폴더(`up`), 그 폴더에서 시작한 세션의 프로젝트가 될 폴더(`project`). 그 폴더에서 시작한 세션이 이미 있는 프로젝트의 것이 되면 그 프로젝트(`of`)도 줍니다. `path`가 없거나 `near=1`이면 홈 근처의 git 저장소(`near`)도 줍니다. `near`를 찾을 때 macOS가 앱에 묻는 홈의 폴더(데스크톱, 문서 등)에는 들어가지 않습니다 |
 | `/api/snapshot?project=<id[,id]>` | 스냅숏. 프로젝트는 id, 이름, 폴더로 부르고 쉼표로 여럿. 서버는 부를 때마다 스냅숏을 새로 만듭니다. 바뀌지 않은 기록 파일은 읽어 둔 것을 쓰지만, 서버가 막 뜬 뒤 큰 프로젝트의 첫 스냅숏은 몇 초가 걸립니다. 같은 프로젝트는 한 번에 하나씩 만들고, 그사이 부른 쪽들은 그다음 하나를 함께 받습니다(`util.ts`의 `oneAtATime`). 여러 화면이 함께 부를 때 저마다 모든 기록을 한꺼번에 읽느라 서로 늦추지 않게 하려는 것입니다. 스냅숏을 새로 만드는 다른 요청(조각 걸기와 보내기 등)도 같은 줄에 섭니다 |
+| `/api/context?session=` | 세션 하나의 맥락(`context.ts`). 세션은 id, 기록 파일의 경로, 일한 폴더로 부릅니다. 이 화면(브라우저가 `Sec-Fetch-Site: same-origin`을 붙이는 요청)이나 `X-Context-Flow-Token`으로 키를 보인 프로그램에만 답합니다. 찾을 때는 이미 만든 스냅숏을 먼저 보고, 없으면 클라이언트의 목록(Codex 스레드 목록, Claude Code 기록 파일 이름, Gemini 앱과 agy CLI의 대화 목록, Gemini CLI가 일한 폴더)에서 그 세션이 일했을 폴더를 찾아 그 폴더의 프로젝트 스냅숏을 만듭니다. 모든 프로젝트를 차례로 읽지는 않습니다. `npm run context`도 같은 함수를 씁니다 |
 | `/api/talk?session=<id>` | 한 세션의 항목을 말한 순서로(`items`), 그리고 오간 뒤 버려진 말을 토막마다 어느 요청 앞에 보일지와 함께(`gone`). 긴 글은 잘려 옵니다 |
 | `/api/item?id=<항목 id>` | 항목 하나의 전체 글. 버려진 말의 항목도 내줍니다 |
 | `/api/find?project=&q=` | 대화의 글에서 찾은 곳 |

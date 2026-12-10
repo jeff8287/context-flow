@@ -21,6 +21,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 | 무엇 | 어디서 | 자세히 | PR |
 |---|---|---|---|
+| 주소 `?session=<세션>`으로 그 세션의 프로젝트와 대화를 열고, `&focus=1`이면 그 세션과 이어진 세션만 앞에 둡니다. 다른 프로그램은 세션 하나가 받은 것, 보낸 것, 걸어 둔 것, 같은 파일을 고친 세션을 근거 등급과 함께 JSON으로 묻습니다(`npm run context -- <세션>`, 키를 보인 `/api/context`) | 주소, 터미널, API | [USAGE.md](USAGE.md) 1절 '다른 프로그램에서 세션 하나의 맥락 묻기' | [#130](https://github.com/jeff8287/context-flow/issues/130) |
 | Orca가 작업마다 만든 worktree에서 일한 세션에 Orca에서 붙인 작업 이름이 붙습니다. 세션 목록, 타일 아래 줄, 타일 카드, 대화창 머리에 나오고, 선이 없는 세션은 작업마다 'Orca · 작업 이름' 테로 묶입니다. 메모, 브랜치, 연결한 이슈와 PR은 마우스를 올리면 나옵니다 | 세션 목록, 지도, 대화창 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법', 2절 '지도' | [#150](https://github.com/jeff8287/context-flow/issues/150) |
 | linked worktree에서 일한 세션은 타일 아래 줄과 대화창 머리에 브랜치가 나옵니다. 마우스를 올리면 worktree 이름도 나옵니다 | 지도, 대화창 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법', 2절 '지도' | [#123](https://github.com/jeff8287/context-flow/issues/123) |
 | 처음 열면 둘러보기를 권합니다. 예시 프로젝트로 Claude와 ChatGPT를 흉내 낸 화면에서 일을 여러 세션에 나눈 뒤, 맥락 흐름에서 지도 읽기, 역추적, 조각 끌어다 넘기기, 확대, 포크, 새 세션, 시간 흐름을 단계마다 안내를 따라 해 봅니다. 내 기록은 읽지 않습니다 | 처음 열 때 뜨는 창, 지도 왼쪽 위 ? 단추 | [TOUR.md](TOUR.md) | |

@@ -1079,12 +1079,20 @@ function grab(event: PointerEvent, id: string, spot: Spot) {
   window.addEventListener("pointercancel", up);
 }
 
-/** While a piece is being followed, the sessions and lines on its way stay lit and the rest steps back. */
+/** While a piece is being followed, the sessions and lines on its way stay lit and the rest steps back. So it is with
+ *  a session the address asked to be looked at alone: it, the sessions a line ties it to, and those lines. */
 function markTrace() {
   const world = el<HTMLElement>("world");
   const trace = state.trace;
-  world.classList.toggle("tracing", Boolean(trace));
+  const focus = trace ? null : state.focus;
+  world.classList.toggle("tracing", Boolean(trace || focus));
   world.querySelectorAll(".on-path").forEach((node) => node.classList.remove("on-path"));
+  if (focus) {
+    const tied = new Set([focus, ...(state.graph.near.get(focus) ?? []), ...state.graph.shares.flatMap((share) => (share.a === focus ? [share.b] : share.b === focus ? [share.a] : []))]);
+    world.querySelectorAll<HTMLElement>(".tile").forEach((node) => node.classList.toggle("on-path", tied.has(node.dataset.id!)));
+    world.querySelectorAll<HTMLElement>("[data-a]").forEach((node) => node.classList.toggle("on-path", node.dataset.a === focus || node.dataset.b!.split(" ").includes(focus)));
+    return;
+  }
   if (!trace) return;
   const top = (id: string) => owner(id)?.id ?? id;
   const ids = new Set([top(trace.piece.sessionId)]);

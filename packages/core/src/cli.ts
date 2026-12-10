@@ -9,12 +9,19 @@
 // node packages/core/src/cli.ts service install|uninstall|restart|status [--port N]
 //                                                   keep the server up by itself (macOS, launchd): it then outlives
 //                                                   the app or the terminal it was started from, and a login
+// node packages/core/src/cli.ts context <session> [--port N]
+//                                                   one session's context, as JSON, for another program: what came into
+//                                                   it and went out of it, the pieces set to wait, the sessions that
+//                                                   changed the same files. <session>: its id, its record's path, or the
+//                                                   folder it worked in. --port: of the server the address to open it is of
 import { writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeBundle, maskBundle } from "./bundle.ts";
+import { contextOf, findSession } from "./context.ts";
 import { HOME } from "./home.ts";
+import { askOrca } from "./orca.ts";
 import { serve } from "./server.ts";
 import { installService, plistPath, restartService, serviceStatus, uninstallService } from "./service.ts";
 import { standalonePage } from "./standalone.ts";
@@ -118,7 +125,21 @@ if (command === "scan") {
     console.error("usage: cli.ts service install|uninstall|restart|status [--port N]");
     process.exit(1);
   }
+} else if (command === "context") {
+  const wanted = rest.find((value) => !value.startsWith("--") && value !== flag("--port")) ?? "";
+  await askOrca(); // what Orca knows of the worktree it worked in, if Orca is there to say
+  const read = async (project: string) => {
+    const { projects, assigned } = readProjects();
+    const chosen = findProjects(project, projects);
+    return chosen.length ? buildSnapshot(chosen.length === 1 ? chosen[0] : chosen, assigned) : null;
+  };
+  const found = await findSession(wanted, read);
+  if (!found) {
+    console.error(JSON.stringify({ error: wanted ? "그런 세션을 찾지 못했습니다: " + wanted : "usage: cli.ts context <session id | record path | folder> [--port N]" }));
+    process.exit(1);
+  }
+  console.log(JSON.stringify(contextOf(found.made, found.session, "http://127.0.0.1:" + (flag("--port") ?? 8801)), null, 1));
 } else {
-  console.error("usage: cli.ts scan [project] | serve [--port N] | export <project[,project]> --out FILE.html|FILE.json [--sessions ID,ID] [--mask] [--mask-words W,W] | service install|uninstall|restart|status");
+  console.error("usage: cli.ts scan [project] | serve [--port N] | export <project[,project]> --out FILE.html|FILE.json [--sessions ID,ID] [--mask] [--mask-words W,W] | service install|uninstall|restart|status | context <session> [--port N]");
   process.exit(1);
 }

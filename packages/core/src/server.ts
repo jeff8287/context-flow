@@ -24,6 +24,7 @@ import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
+import { contextOf, findSession } from "./context.ts";
 import { standalonePage } from "./standalone.ts";
 import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
@@ -731,6 +732,15 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const made = await read(url.searchParams.get("project") ?? "");
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
         return send(200, made.snapshot);
+      }
+      if (url.pathname === "/api/context") {
+        // One session's context, for another program. The screen asks it (the browser says the request is its own
+        // page's: no other page can say that); a program on this computer shows the key only this user can read.
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면이나, 키(~/.context-flow/api-token)를 X-Context-Flow-Token으로 보인 프로그램만 묻습니다" });
+        const wanted = url.searchParams.get("session") ?? "";
+        const found = await findSession(wanted, read, newestFirst());
+        if (!found) return send(404, { error: "그런 세션을 찾지 못했습니다: " + wanted });
+        return send(200, contextOf(found.made, found.session, "http://" + host));
       }
       if (url.pathname === "/api/item") {
         const id = url.searchParams.get("id") ?? "";

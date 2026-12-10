@@ -681,6 +681,7 @@ export function closeChat() {
   state.edge = null;
   state.trace = null;
   state.fresh = null;
+  state.focus = null;
   have = { id: "", count: -1 };
   pane().hidden = true;
   el<HTMLElement>("pick").hidden = true;

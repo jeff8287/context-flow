@@ -483,6 +483,25 @@ function firstCwd(path: string): string | null {
 /** A folder of transcripts -> the folder its sessions work in. Found once: it does not change. */
 const worksIn = new Map<string, string>();
 
+/** The folder a session worked in, by its transcript: the one at a path, or the one named after its id (a subagent's
+ *  id is its session's, a "~" and its own). null: there is none. */
+export function transcriptFolder(wanted: string, home = claudeHome()): string | null {
+  if (wanted.endsWith(".jsonl")) return firstCwd(wanted);
+  const name = wanted.split("~")[0] + ".jsonl";
+  const top = join(home, "projects");
+  let folders: string[] = [];
+  try {
+    folders = readdirSync(top);
+  } catch {
+    return null; // Claude Code was never used here
+  }
+  for (const folder of folders) {
+    const path = join(top, folder, name);
+    if (existsSync(path)) return firstCwd(path);
+  }
+  return null;
+}
+
 /** The folders Claude Code sessions worked in, each with when a session there was last written to. A folder of
  *  transcripts is named after where its sessions work, with every character that is no letter or digit turned into
  *  "-": the name does not say which folder that was, a record in it does. */

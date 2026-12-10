@@ -145,6 +145,11 @@ function summaries(home: string): Summary[] {
   }
 }
 
+/** The folders a conversation worked in, as its client's list of conversations says. */
+export function conversationFolders(id: string, home: string): string[] {
+  return summaries(home).find((one) => one.id === id)?.folders ?? [];
+}
+
 /** open: its last turn was begun and not ended. listed: its client's own list says it is at work. asks: a tool call of
  *  its last turn waits to be allowed. Both are as the client left them: one that died while at work, or while it
  *  waited, left them standing (live.ts tells the two apart). */

@@ -16,20 +16,21 @@ import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, handoffLinks, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
-import type { Item, Link, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
+import type { Item, Link, Place, Project, Session, SessionContext, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks, SAME_WITHIN, sameRequests } from "../src/paste.ts";
 import { commandReads, COMMON_READ, readLinks } from "../src/reads.ts";
 import { conclusionViews } from "../src/conclusions.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
+import { contextOf, pickSession } from "../src/context.ts";
 import { askOrca, forgetOrca, orcaHistory, orcaOf, orcaWorktrees, readOrca } from "../src/orca.ts";
 import { ofProject } from "../src/worktrees.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
 import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
 import { standalonePage } from "../src/standalone.ts";
-import { appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
+import { apiToken, appendTransfers, dropPending, keepFolder, queuePieces, readBasket, readFolders, readPending, readTransfers, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "../src/store.ts";
 import { acpFailure, startNew, type Turn } from "../src/talk.ts";
 import { update, updateState } from "../src/update.ts";
 import { forks, keepsModel, oneAtATime, runsLike, starts, talks, typed } from "../src/util.ts";
@@ -1512,6 +1513,87 @@ test("what Orca knows of the worktrees it made is read from its CLI, and from it
     assert.deepEqual(made.snapshot.sessions.map((one) => [one.id, one.orca?.name ?? null]).sort(), [["in-fix", "중복 예약 고치기"], ["in-gone", "캐시 실험"], ["in-nested", "nested"]]);
   } finally {
     delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
+  }
+});
+
+
+test("a session's context, for another program: what came into it and went out of it, what waits, and who changed the same files, each with how it is known", () => {
+  const { snapshot, bodies } = madeUp();
+  const made = { snapshot, bodies, gone: new Map(), left: new Map() };
+  const of = (id: string) => contextOf(made, snapshot.sessions.find((one) => one.id === id)!, "http://127.0.0.1:8801");
+  const b = of("b");
+  assert.deepEqual([b.session.id, b.session.project, b.open], ["b", { id: "p", name: "app" }, "http://127.0.0.1:8801/?session=b"]);
+  // a's answer was pasted into b's request: found by its letters; what b's subagent did is b's own
+  assert.deepEqual(b.received.map((one) => [one.grade, one.kind, one.other.sessionId, one.other.itemId, one.itemId]), [["paste", "paste", "a", "a:1", "b:0"]]);
+  assert.deepEqual([b.sent, b.waiting.in.map((one) => [one.grade, one.other.sessionId, one.excerpt]), b.waiting.out], [[], [["waiting", "a", "합계"]], []]);
+  // the sessions that changed the file it changed, within half an hour of it
+  assert.deepEqual(b.sameFiles.map((one) => [one.other.sessionId, one.files, one.atOnce]), [["a", ["x.py"], true], ["c", ["x.py"], true]]);
+  // a: the paste went out of it, and so did its fork, recorded
+  const a = of("a");
+  assert.deepEqual(a.sent.map((one) => [one.grade, one.kind, one.other.sessionId]), [["paste", "paste", "b"], ["recorded", "fork", "f"]]);
+  assert.deepEqual(a.waiting.out.map((one) => one.other.sessionId), ["b"]);
+  // a subagent is told of as its session, as the map draws it
+  assert.equal(of("sub").session.id, "b");
+  // a session is asked for by its id, its record's path, or the folder it worked in (the one there at work last)
+  assert.deepEqual(["b", "/home/someone/.codex/sessions/a.jsonl", "/nowhere/else"].map((wanted) => pickSession(snapshot.sessions, wanted)?.id), ["b", "a", undefined]);
+});
+
+test("another program asks the server for a session's context with the key; a session of a project not read yet is found, and so is what came to it from another", async () => {
+  forgetProjects();
+  const base = join(scratchDir, "ctx");
+  const claude = join(base, "claude");
+  const repoA = join(base, "plan");
+  const repoB = join(base, "build");
+  for (const repo of [repoA, repoB]) mkdirSync(join(repo, ".git"), { recursive: true });
+  const record = (id: string, cwd: string, ask: string, said: string) => {
+    const dir = join(claude, "projects", folderName(cwd));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, id + ".jsonl"), line({ type: "user", uuid: id + "-u", cwd, timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: ask } }) + line({ type: "assistant", uuid: id + "-a", cwd, timestamp: "2026-01-01T00:00:05Z", message: { role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "text", text: said }] } }));
+    return join(dir, id + ".jsonl");
+  };
+  record("plan-1", repoA, "기준을 정해줘", "기준은 셋입니다");
+  const received = record("build-1", repoB, "이어서 만들어줘\n\n" + pieceBlock({ id: "cf-ctx", from: "‘plan’ (Claude Code)", kind: "답변", text: "기준은 셋입니다" }), "만들었습니다");
+  process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
+  process.env.CONTEXT_FLOW_CODEX_HOME = join(base, "codex");
+  process.env.CONTEXT_FLOW_HOME = join(base, "flow");
+  process.env.CONTEXT_FLOW_PROJECTS = "folders";
+  try {
+    const plan = readProjects().projects.find((one) => one.name === "plan")!;
+    appendTransfers([{ id: "cf-ctx", at: Date.parse("2026-01-01T00:00:03Z"), from: { sessionId: "plan-1", itemId: "plan-1:1", start: 0, end: 8, where: { project: plan.id, projectName: "plan", title: "기준을 정해줘", client: "claude" } }, to: { sessionId: "build-1" }, text: "기준은 셋입니다" }]);
+    const served = serve(0, join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web", "public"));
+    try {
+      const at = "http://127.0.0.1:" + (await served.ready);
+      const ask = (wanted: string, headers: Record<string, string> = {}) => fetch(at + "/api/context?session=" + encodeURIComponent(wanted), { headers });
+      const key = { "x-context-flow-token": apiToken() };
+      // without the key, no program is told; nor with a wrong one
+      assert.deepEqual([(await ask("build-1")).status, (await ask("build-1", { "x-context-flow-token": "0".repeat(64) })).status], [403, 403]);
+      // the map of the one project is read first: the session of the other is found all the same
+      await fetch(at + "/api/snapshot?project=" + plan.id);
+      const told = (await (await ask("build-1", key)).json()) as SessionContext;
+      assert.deepEqual([told.session.id, told.session.project.name, told.open], ["build-1", "build", at + "/?session=build-1"]);
+      // the piece that came to it from the other project, recorded, with where it came from
+      assert.deepEqual(told.received.map((one) => [one.grade, one.kind, one.other.sessionId, one.other.project?.name, one.excerpt]), [["recorded", "transfer", "plan-1", "plan", "기준은 셋입니다"]]);
+      // by its record's path, or by the folder it worked in, the same session
+      assert.equal(((await (await ask(received, key)).json()) as SessionContext).session.id, "build-1");
+      assert.equal(((await (await ask(repoB, key)).json()) as SessionContext).session.id, "build-1");
+      // the screen asks too: the browser says the request is its own page's
+      assert.equal((await ask("plan-1", { "sec-fetch-site": "same-origin" })).status, 200);
+      assert.equal((await ask("nobody", key)).status, 404);
+    } finally {
+      await served.close();
+    }
+    // the same from the command line, for a program that runs it
+    const cli = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.ts"), "context", "build-1", "--port", "9000"], { env: process.env, encoding: "utf8" });
+    const said = JSON.parse(cli.stdout) as SessionContext;
+    assert.deepEqual([said.session.id, said.open, said.received.length], ["build-1", "http://127.0.0.1:9000/?session=build-1", 1]);
+    const none = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.ts"), "context", "nobody"], { env: process.env, encoding: "utf8" });
+    assert.deepEqual([none.status, JSON.parse(none.stderr).error], [1, "그런 세션을 찾지 못했습니다: nobody"]);
+  } finally {
+    delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
+    delete process.env.CONTEXT_FLOW_CODEX_HOME;
+    delete process.env.CONTEXT_FLOW_PROJECTS;
+    process.env.CONTEXT_FLOW_HOME = ownHome;
+    forgetProjects();
   }
 });
 
