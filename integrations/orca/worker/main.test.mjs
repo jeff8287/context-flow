@@ -99,6 +99,17 @@ test("the panel goes to the Orca terminal that runs a session", async () => {
   assert.equal((await worker.request("focus", { session: "nobody" })).focused, false);
 });
 
+test("with the server away, the map read says so with the folder, so that the panel keeps the map of that folder", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError("fetch failed"); }; // nothing listens where the server was
+  try {
+    const worker = await mountWorker(main, { host: mockHost({ capabilities, settings, results: focused }) });
+    assert.deepEqual(await worker.request("map.read"), { folder: "/repo/api", note: "Context Flow 서버(http://127.0.0.1:8801)에 닿지 못했습니다. 서버가 떠 있는지 봐 주세요", away: true });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("the panel gets what the time flow and the way of a piece are worked out from, a talk around an item or a moment, and the way of a piece from the server", async () => {
   const end = (sessionId, at, itemId, more = {}) => ({ sessionId, at, itemId, ...more });
   const snapshot = {

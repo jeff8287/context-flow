@@ -5,7 +5,7 @@
 // prompt takes them: this worker's agent.prompt.before hook for a prompt Orca submits, or else the Context Flow hook in
 // the agent's own client (plugin/ of the Context Flow repository). Both take them the same way, so they go once.
 import { BalanceError, balanceLine, KEY_PREFIX, readBalance } from "./bizrouter.mjs";
-import { ask, flowUrl, mapUrl, projectOf, tell } from "./context-flow.mjs";
+import { ask, flowUrl, mapUrl, projectOf, tell, Unanswered } from "./context-flow.mjs";
 
 /** The usage key, in the plugin's secrets (the OS key store). */
 const KEY = "bizrouterKey";
@@ -94,9 +94,18 @@ export default async function activate(orca) {
     if (!place) return { note: "작업 공간을 고르면 그 폴더의 지도를 보여 줍니다" };
     if (!local(place)) return { folder: place.path, note: "다른 컴퓨터의 작업 공간입니다. Context Flow는 이 컴퓨터의 기록만 읽습니다" };
     const reach = await options();
-    const project = await projectOf(place.path, reach);
+    let project;
+    let snap;
+    try {
+      project = await projectOf(place.path, reach);
+      snap = project && (await ask("/api/snapshot?project=" + encodeURIComponent(project.id), reach));
+    } catch (error) {
+      // The server did not answer: said with the folder, so that the panel keeps the map of that folder it shows, with
+      // this above it, until the server is back.
+      if (error instanceof Unanswered) return { folder: place.path, note: error.message, away: true };
+      throw error;
+    }
     if (!project) return { folder: place.path, note: "이 폴더에서 돈 세션이 Context Flow에 아직 없습니다" };
-    const snap = await ask("/api/snapshot?project=" + encodeURIComponent(project.id), reach);
     // a file one session read after another changed it is not drawn here yet: the panel draws pieces, pastes and what the records say was made
     snap.links = snap.links.filter((one) => one.kind !== "read");
     const { agents } = await call("agents.list");
