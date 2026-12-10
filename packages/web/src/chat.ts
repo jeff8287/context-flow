@@ -10,7 +10,7 @@
 // sent goes to a fork of that session as it stood before the request.
 // While the time drawer is open, the other sessions on it are listed folded over the talk, each with what it was
 // doing at the moment of the drawer's white line; one pressed is opened at that moment, and the one open folds away.
-import type { ClaudeClientStatus, Client, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
+import type { ClaudeClientStatus, Client, ConclusionView, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -31,6 +31,8 @@ const FENCE = TICK + TICK + TICK;
 const LAST = 120; // how many items are laid out at first; the rest wait behind a button
 const STEP = { command: "명령", change: "변경", tool: "도구" } as const;
 let have: { id: string; count: number; updatedAt?: number } = { id: "", count: -1 };
+/** The conclusions of the open talk as their cards were last drawn (conclusionsOf): they are drawn again only when that changes. */
+let concluded = "";
 /** The turn this screen is following: one it sent, or one it found under way when the talk was opened. */
 let live: { session: string; turn: string; source: EventSource } | null = null;
 /** Why the last turn sent from here did not finish, kept on show until the next one is sent. */
@@ -619,11 +621,13 @@ function watchSelection() {
   pick.onclick = (event) => {
     const went = chosen; // dropping the selection forgets what was chosen
     const trace = Boolean((event.target as HTMLElement).closest("#pick-trace"));
+    const conclude = Boolean((event.target as HTMLElement).closest("#pick-conclude"));
     document.getSelection()?.removeAllRanges();
     pick.hidden = true;
     const item = went ? texts.get(went.itemId) : undefined;
     if (!went || !item) return;
     if (trace) act.openTrace({ sessionId: item.sessionId, itemId: item.id, start: went.start, end: went.end }, item.text.slice(went.start, went.end).slice(0, 600));
+    else if (conclude) void markConclusion(item.id, went.start, went.end);
     else hold(went.itemId, went.start, went.end);
   };
   // the selection can be carried by its button, or by the selected text itself
@@ -825,6 +829,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   acts.append(grab);
   made.append(acts);
   if (who === "user") made.append(...[waysBar(item), sameBar(item)].filter((bar): bar is HTMLElement => bar !== null));
+  made.append(...(state.snap?.conclusions ?? []).filter((one) => one.itemId === item.id).map(conclusionCard));
   const long = who === "user" && typedPart(item.text).length > 600;
   if (long) text.classList.add("clip");
   if (item.more || long) {
@@ -1650,6 +1655,128 @@ function drawWaitbar(session: Session) {
   bar.append(h("b", "", "대기 " + waiting.length), hook === "absent" ? HOOK_KIND[session.client] + "을 설치해야 실립니다" : hook === "untrusted" ? "훅을 승인해야 실립니다" : trouble ? "말을 했는데 실리지 않았습니다" : "이 세션에 다음 말을 치면 함께 갑니다", h("span", "", "보기"));
   bar.title = trouble || (talks(session.client) ? "그 클라이언트의 앱이나 터미널에서 이 세션에 말을 쳐도, 여기서 보내도 함께 갑니다" : saidIn(session) + "에서 이 세션에 말을 치면 함께 갑니다");
   bar.onclick = () => { state.tab = "context"; void drawChat(session.id); };
+}
+
+// ---------- conclusions: what the person marked, and who has which ----------
+
+/** Mark a stretch of what was said as a conclusion. It takes the place of no other until the person says so on its card. */
+async function markConclusion(itemId: string, start: number, end: number) {
+  try {
+    await post("/api/conclusions", { project: state.snap!.project.id, item: itemId, start, end });
+    await act.refresh();
+  } catch (error) {
+    part("talk")?.append(h("div", "turn-error", "결론으로 표시하지 못했습니다: " + (error as Error).message));
+  }
+}
+
+/** What the cards of a talk's conclusions are drawn from: its conclusions, and the pieces of them set to wait. */
+const conclusionsOf = (id: string) => JSON.stringify([(state.snap?.conclusions ?? []).filter((one) => one.sessionId === id), (state.snap?.waiting ?? []).filter((piece) => piece.from.sessionId === id).map((piece) => piece.id)]);
+
+/** The cards of the open talk's conclusions, drawn again where they stand when they changed: marking one, or a piece
+ *  reaching a session, changes them and nothing else of the talk, which keeps its place on the page. */
+function redrawConclusions(id: string) {
+  const now = conclusionsOf(id);
+  if (now === concluded) return;
+  concluded = now;
+  for (const made of part("talk")?.querySelectorAll<HTMLElement>(".msg[data-item]") ?? []) {
+    made.querySelectorAll(":scope > .concl").forEach((card) => card.remove());
+    made.append(...(state.snap?.conclusions ?? []).filter((one) => one.itemId === made.dataset.item).map(conclusionCard));
+  }
+}
+
+/** Under what a conclusion was cut from: the conclusion, what it takes the place of, and, while nothing takes the
+ *  place of it, who has it: the sessions it reached, those that have only a conclusion it takes the place of, and
+ *  those at work or waiting that have none. The new conclusion can be set to wait for any of the last two at once. */
+function conclusionCard(one: ConclusionView): HTMLElement {
+  const all = state.snap?.conclusions ?? [];
+  const card = h("div", "concl" + (one.replacedBy ? " stale" : ""));
+  const head = h("div", "concl-head");
+  head.append(h("b", "", one.replacedBy ? "지난 결론" : "결론"), h("span", "concl-text", "“" + flat(one.text, 90) + "”"));
+  card.append(head);
+  const newer = all.find((other) => other.id === one.replacedBy);
+  if (newer) {
+    const row = h("div", "concl-row");
+    const go = h("button", "", "새 결론 보기");
+    go.onclick = () => act.openChat(newer.sessionId, newer.itemId);
+    row.append(h("span", "", "뒤에 표시한 결론 “" + flat(newer.text, 40) + "”이 대신합니다"), go);
+    card.append(row);
+  } else {
+    // the sessions it is set to wait for already, which need it no more
+    const waits = new Set((state.snap?.waiting ?? []).filter((piece) => piece.from.itemId === one.itemId && piece.from.start < one.end && piece.from.end > one.start).map((piece) => piece.to.sessionId));
+    const picked = new Set<string>();
+    const group = (label: string, tip: string, ids: string[], pick: "on" | "off" | null) => {
+      const box = h("div", "concl-group");
+      const title = h("span", "concl-label", label + " " + ids.length);
+      title.title = tip;
+      box.append(title);
+      for (const id of ids) {
+        const who = h("label", "concl-who");
+        who.style.setProperty("--c", colorOf(id));
+        if (pick && !waits.has(id)) {
+          const check = h("input") as HTMLInputElement;
+          check.type = "checkbox";
+          check.checked = pick === "on";
+          if (check.checked) picked.add(id);
+          check.onchange = () => { if (check.checked) picked.add(id); else picked.delete(id); };
+          who.append(check);
+        }
+        const open = h("button", "", flat(name(id), 28) + (waits.has(id) ? " · 걸어 둠" : ""));
+        open.type = "button";
+        open.onclick = () => act.openChat(id);
+        open.onpointerenter = () => act.hover(id);
+        open.onpointerleave = () => act.hover(null);
+        who.append(open);
+        box.append(who);
+      }
+      card.append(box);
+    };
+    group("받은 세션", "조각이나 붙여넣기로 이 결론을 받았거나, 이 결론이 나온 뒤에 갈라져 나온 세션입니다. 받은 세션이 다시 넘긴 곳까지 셉니다", one.got, null);
+    group("지난 결론만 받은 세션", "이 결론이 대신하는 앞 결론만 받고 이 결론은 받지 않은 세션입니다", one.old, "on");
+    group("받지 않은 세션", "같은 지도에서 작업 중이거나 답을 기다리는데 이 결론도 앞 결론도 받지 않은 세션입니다", one.none, "off");
+    if ([...one.old, ...one.none].some((id) => !waits.has(id))) {
+      const send = h("button", "concl-send", "고른 세션에 걸어 두기");
+      send.title = "이 결론을 고른 세션마다 걸어 둡니다. 그 세션에 다음 말을 치면 함께 갑니다";
+      send.onclick = async () => {
+        if (!picked.size) return;
+        send.disabled = true;
+        try {
+          for (const id of picked) await post("/api/queue", { project: state.snap!.project.id, session: id, pieces: [{ sessionId: one.sessionId, itemId: one.itemId, start: one.start, end: one.end }] });
+          state.on.add(one.sessionId);
+          for (const id of picked) state.on.add(id); // so that the lines of what waits are on the map
+          await act.refresh();
+        } catch (error) {
+          send.disabled = false;
+          card.append(h("div", "turn-error", "걸어 두지 못했습니다: " + (error as Error).message));
+        }
+      };
+      card.append(send);
+    }
+  }
+  // what it takes the place of: another conclusion of the same session, or none; and the mark taken off
+  const row = h("div", "concl-row");
+  const others = all.filter((other) => other.sessionId === one.sessionId && other.id !== one.id);
+  if (others.length) {
+    const choose = h("select", "concl-replaces") as HTMLSelectElement;
+    choose.title = "이 결론이 같은 세션의 어느 결론을 대신하는지 고릅니다. 대신하는 결론을 받은 세션은 지난 결론만 받은 세션이 됩니다";
+    choose.append(new Option("대신하는 결론 없음", ""), ...others.map((other) => new Option("“" + flat(other.text, 36) + "”을 대신함", other.id)));
+    choose.value = one.replaces ?? "";
+    choose.onchange = async () => {
+      try {
+        await post("/api/conclusions/replace", { id: one.id, replaces: choose.value || null });
+        await act.refresh();
+      } catch (error) {
+        choose.value = one.replaces ?? "";
+        card.append(h("div", "turn-error", (error as Error).message));
+      }
+    };
+    row.append(choose);
+  }
+  const drop = h("button", "", "표시 지우기");
+  drop.type = "button";
+  drop.onclick = async () => { await post("/api/conclusions/drop", { id: one.id }); await act.refresh(); };
+  row.append(drop);
+  card.append(row);
+  return card;
 }
 
 /** Set the attached pieces to wait for this session's next prompt, instead of sending them now. */
@@ -2863,10 +2990,12 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   drawModels(session);
   tune();
   if (state.tab === "context") drawContext(session);
+  if (same) redrawConclusions(id);
   if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
   if (same && have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus) return;
   if (quiet && same && body.scrollHeight - body.scrollTop - body.clientHeight > 80) return; // the user is reading further up: do not move the page under them
   have = { id, count, updatedAt: session.updatedAt };
+  concluded = conclusionsOf(id);
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
   try {
     const { items, gone } = await call<{ items: Said[]; gone?: Left[] }>("/api/talk?session=" + encodeURIComponent(id));

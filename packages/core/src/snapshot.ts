@@ -4,14 +4,15 @@ import { basename } from "node:path";
 import { readClaudeSessions } from "./claude.ts";
 import { applyRollout, keptTurn, readCodexProjects, readCodexThreads, readRollout } from "./codex.ts";
 import { agyHome, readAntigravitySessions } from "./antigravity.ts";
+import { conclusionViews } from "./conclusions.ts";
 import { readGeminiSessions } from "./gemini.ts";
 import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, handoffLinks, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
 import { pasteLinks, sameRequests } from "./paste.ts";
-import type { Item, ItemHead, Project, Read, Session, Snapshot, Transfer, Waiting } from "./model.ts";
+import type { Conclusion, Item, ItemHead, Project, Read, Session, Snapshot, Transfer, Waiting } from "./model.ts";
 import { readLinks } from "./reads.ts";
-import { readPending, readTransfers, type Pending } from "./store.ts";
+import { readConclusions, readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
 
 export interface Built {
@@ -162,7 +163,7 @@ interface Fork { base?: { thread: string; file: string; end: number }; request?:
 /** One project as the screen sees it; or several put on one map, as one: every session of any of them, and what
  *  ties them, across the projects as within them. A session that lies in more than one of them (a project's folder
  *  may lie inside another's) is drawn once, as of the project whose folder is nearest to where it works. */
-export async function buildSnapshot(project: Project | Project[], assigned: Map<string, string>, now = Date.now(), transfers: Transfer[] = readTransfers(), pending: Pending[] = readPending(), live: Live = readLive(now)): Promise<Built> {
+export async function buildSnapshot(project: Project | Project[], assigned: Map<string, string>, now = Date.now(), transfers: Transfer[] = readTransfers(), pending: Pending[] = readPending(), live: Live = readLive(now), conclusions: Conclusion[] = readConclusions()): Promise<Built> {
   const projects = Array.isArray(project) ? project : [project];
   const many = projects.length > 1;
   const notes: string[] = [];
@@ -224,8 +225,10 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
     notes.push("여러 세션이 늘 읽는 파일 " + read.common.length + "개는 읽은 선을 긋지 않고 읽은 세션의 수로만 셉니다: " + named + (read.common.length > 3 ? " 외 " + (read.common.length - 3) + "개" : "") + ".");
   }
   const bodies = new Map(items.map((item) => [item.id, item]));
+  const links = [...recorded.links, ...handed, ...sent, ...read.links, ...pasted];
+  const far = farLinks(transfers, sessions, items);
   return {
-    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links: [...recorded.links, ...handed, ...sent, ...read.links, ...pasted], waiting: waitingOf(pending, sessions, items), far: farLinks(transfers, sessions, items), hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), notes },
+    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links, waiting: waitingOf(pending, sessions, items), far, hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), conclusions: conclusionViews(conclusions, links, bodies, sessions, far, left), notes },
     bodies,
     gone,
     left,

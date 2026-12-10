@@ -20,7 +20,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
-import type { Piece, Place, Transfer } from "./model.ts";
+import type { Conclusion, Piece, Place, Transfer } from "./model.ts";
 import { HOME } from "./home.ts";
 
 const home = () => process.env.CONTEXT_FLOW_HOME ?? join(HOME, ".context-flow");
@@ -58,6 +58,24 @@ export function writeBasket(pieces: unknown[]): void {
   const part = join(home(), ".basket.part"); // written whole or not at all
   writeFileSync(part, JSON.stringify(pieces));
   renameSync(part, join(home(), "basket.json"));
+}
+
+/** The conclusions the person marked, in the order they were marked. */
+export function readConclusions(): Conclusion[] {
+  try {
+    const kept = JSON.parse(readFileSync(join(home(), "conclusions.json"), "utf8"));
+    return (Array.isArray(kept) ? kept : []).filter((one): one is Conclusion => one && typeof one.id === "string" && typeof one.sessionId === "string" && typeof one.itemId === "string"
+      && Number.isInteger(one.start) && Number.isInteger(one.end) && typeof one.text === "string" && Number.isFinite(one.at) && (one.replaces === null || typeof one.replaces === "string"));
+  } catch {
+    return []; // none was ever marked
+  }
+}
+
+export function writeConclusions(list: Conclusion[]): void {
+  mkdirSync(home(), { recursive: true });
+  const part = join(home(), ".conclusions.part"); // written whole or not at all
+  writeFileSync(part, JSON.stringify(list, null, 1) + "\n");
+  renameSync(part, join(home(), "conclusions.json"));
 }
 
 /** A folder a session was begun in from the screen while it lay in no project, and when. */

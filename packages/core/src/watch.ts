@@ -15,7 +15,7 @@ import { geminiHome, geminiRecordName } from "./gemini.ts";
 import { HOME } from "./home.ts";
 
 /** records: a session's record was written to. live: a client's process said what it is at. flow: a piece was set
- *  to wait, taken, or sent. */
+ *  to wait, taken, or sent, or a conclusion was marked. */
 export interface Changed { where: "records" | "live" | "flow"; path: string }
 
 export interface Watch {
@@ -37,7 +37,7 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
     { where: "live", dir: antigravityHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
     { where: "live", dir: agyHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
     // of this tool's own folder only what says a piece moved: its log is written by the server itself
-    { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "pending" || name.startsWith("pending" + sep) },
+    { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "conclusions.json" || name === "pending" || name.startsWith("pending" + sep) },
   ];
   const open = new Map<string, FSWatcher>();
   const attach = () => {

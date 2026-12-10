@@ -19,13 +19,13 @@ import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
-import type { Client, Place, Project, Session, Transfer } from "./model.ts";
+import type { Client, Conclusion, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { standalonePage } from "./standalone.ts";
-import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, type Pending } from "./store.ts";
+import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { makeTour, markTour } from "./tour.ts";
@@ -630,6 +630,42 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             && typeof one.text === "string" && Number.isInteger(one.start) && Number.isInteger(one.end) && ["prompt", "answer", "change"].includes(String(one.kind)));
           writeBasket(pieces.slice(-500));
           return send(200, { kept: Math.min(pieces.length, 500) });
+        }
+        if (url.pathname === "/api/conclusions") {
+          // A stretch of what a session said, marked by the person as a conclusion. replaces: a conclusion of the same
+          // session that this one takes the place of.
+          const made = await read(String(asked.project ?? ""));
+          const item = made?.bodies.get(String(asked.item ?? "")) ?? made?.left.get(String(asked.item ?? ""));
+          const start = Number(asked.start);
+          const end = Number(asked.end);
+          if (!item || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > item.text.length || start >= end || !item.text.slice(start, end).trim()) return send(400, { error: "결론으로 표시할 글을 기록에서 찾지 못했습니다" });
+          const list = readConclusions();
+          const replaces = list.find((one) => one.id === asked.replaces && one.sessionId === item.sessionId)?.id ?? null;
+          const marked: Conclusion = { id: "cc" + randomUUID().slice(0, 8), at: Date.now(), sessionId: item.sessionId, itemId: item.id, start, end, text: item.text.slice(start, end).slice(0, 600), replaces };
+          writeConclusions([...list, marked]);
+          return send(200, { id: marked.id });
+        }
+        if (url.pathname === "/api/conclusions/replace") {
+          // What a conclusion takes the place of: another of the same session, or (null) none
+          const list = readConclusions();
+          const one = list.find((other) => other.id === asked.id);
+          if (!one) return send(404, { error: "그런 결론이 없습니다" });
+          const wanted = asked.replaces === null ? null : list.find((other) => other.id === asked.replaces && other.sessionId === one.sessionId && other.id !== one.id);
+          if (wanted === undefined) return send(400, { error: "같은 세션의 다른 결론만 대신할 수 있습니다" });
+          // no ring: what it takes the place of may not, however far back, take the place of it
+          for (let at = wanted, guard = 0; at && guard <= list.length; at = list.find((other) => other.id === at!.replaces) ?? null, guard += 1) {
+            if (at.id === one.id) return send(400, { error: "두 결론이 서로를 대신할 수는 없습니다" });
+          }
+          writeConclusions(list.map((other) => (other.id === one.id ? { ...other, replaces: wanted?.id ?? null } : other)));
+          return send(200, { ok: true });
+        }
+        if (url.pathname === "/api/conclusions/drop") {
+          // The mark taken off. What took the place of it takes the place of what it did.
+          const list = readConclusions();
+          const gone = list.find((other) => other.id === asked.id);
+          if (!gone) return send(404, { error: "그런 결론이 없습니다" });
+          writeConclusions(list.filter((other) => other.id !== gone.id).map((other) => (other.replaces === gone.id ? { ...other, replaces: gone.replaces } : other)));
+          return send(200, { ok: true });
         }
         if (url.pathname === "/api/update") {
           if (!checkout) return send(404, { error: "없습니다" });

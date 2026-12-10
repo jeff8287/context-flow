@@ -16,9 +16,10 @@ import { hookStates } from "../src/hooks.ts";
 import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, handoffLinks, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
-import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
+import type { Item, Link, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks, SAME_WITHIN, sameRequests } from "../src/paste.ts";
 import { commandReads, COMMON_READ, readLinks } from "../src/reads.ts";
+import { conclusionViews } from "../src/conclusions.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
@@ -486,6 +487,30 @@ test("one request typed into several sessions, each within half an hour of the o
   const pasted = [say("b", 1, "prompt", 21 * minute, SHOWN), say("c", 1, "prompt", 22 * minute, SHOWN)];
   assert.deepEqual(pasteLinks([said, ...pasted], sessions).map((link) => link.id), ["paste:a:2>b:1", "paste:a:2>c:1"]);
   assert.deepEqual(sameRequests([said, ...pasted], sessions).map((one) => one.members.map((member) => member.itemId)), [["b:1", "c:1"]]);
+});
+
+test("a session that took in a conclusion the person said a later one takes the place of has an old one; at work or waiting with none, it has none", () => {
+  const first = "잠그거나 유일 제약을 걸면 막을 수 있습니다.";
+  const second = "유일 제약을 권합니다. 잠금은 다른 경로를 막지 못합니다.";
+  const asked = { counts: { prompts: 1, answers: 1, changes: 0 } };
+  const sessions = [session("a", asked), session("b", { ...asked, activity: "waiting" }), session("c", asked), session("d", { ...asked, activity: "running" }), session("e", asked), session("f", { ...asked, activity: "waiting" }), session("sub", { origin: "subagent", parentId: "f" })];
+  const items = [say("a", 0, "prompt", 1, "원인을 찾아줘"), say("a", 1, "answer", 2, "원인을 찾았습니다. " + first), say("a", 2, "prompt", 3, "두 방법을 견줘줘"), say("a", 3, "answer", 4, second),
+    say("b", 0, "prompt", 5, "이어서 해"), say("c", 0, "prompt", 6, "이어서 해"), say("c", 1, "prompt", 7, "고친 결론도 봐"), say("sub", 0, "prompt", 8, "읽어줘")];
+  const bodies = new Map(items.map((item) => [item.id, item]));
+  const sent = (n: number, item: Item, start: number, to: string, into: string): Link => ({ id: "t" + n, grade: "recorded", kind: "transfer", from: { sessionId: "a", itemId: item.id, at: item.at, start, end: item.text.length }, to: { sessionId: to, itemId: into, at: bodies.get(into)!.at }, chars: item.text.length - start, excerpt: item.text.slice(start) });
+  const links = [sent(1, items[1], items[1].text.indexOf(first), "b", "b:0"), sent(2, items[1], items[1].text.indexOf(first), "c", "c:0"), sent(3, items[3], 0, "c", "c:1"), sent(4, items[3], 0, "sub", "sub:0")];
+  const mark = (id: string, item: Item, text: string, replaces: string | null) => ({ id, at: item.at, sessionId: "a", itemId: item.id, start: item.text.indexOf(text), end: item.text.indexOf(text) + text.length, text, replaces });
+  const views = conclusionViews([mark("c1", items[1], first, null), mark("c2", items[3], second, "c1")], links, bodies, sessions);
+  const who = (id: string) => { const one = views.find((view) => view.id === id)!; return { replacedBy: one.replacedBy, got: one.got.sort(), old: one.old.sort(), none: one.none.sort() }; };
+  // b took in only the first; c took in both; f's subagent took in the second, which is f's; d is at work with none;
+  // e has none and is not at work, nor waiting
+  assert.deepEqual(who("c2"), { replacedBy: null, got: ["c", "f"], old: ["b"], none: ["d"] });
+  assert.deepEqual(who("c1"), { replacedBy: "c2", got: ["b", "c"], old: [], none: ["d", "f"] });
+  // the person takes back that the second takes the place of the first: nobody has an old one, and b, waiting, has none of it
+  const undone = conclusionViews([mark("c1", items[1], first, null), mark("c2", items[3], second, null)], links, bodies, sessions);
+  assert.deepEqual(undone.map((view) => [view.id, view.replacedBy, view.old, view.none.sort()]), [["c1", null, [], ["d", "f"]], ["c2", null, [], ["b", "d"]]]);
+  // a conclusion of a session that is not on the map is not shown
+  assert.deepEqual(conclusionViews([{ ...mark("c3", items[1], first, null), sessionId: "elsewhere" }], links, bodies, sessions), []);
 });
 
 test("the files a command prints are found in it: not what it searches, changes in place, writes to, or names by a pattern", () => {

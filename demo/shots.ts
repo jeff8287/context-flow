@@ -623,6 +623,34 @@ try {
     await press(closer);
   }
 
+
+  // 19. a conclusion corrected later: the sessions that took in only the first are marked, until the new one reaches them
+  if ((await page.eval("document.documentElement.dataset.theme")) === "dark") await press("#theme");
+  await goto("seat-api", 6);
+  await putOn(["cause", "fix", "repro", "tests"].map((name) => SESSIONS[name].id));
+  await open("cause");
+  await selectParagraph("중복 예약은");
+  await press("#pick-conclude");
+  await page.wait("document.querySelectorAll('#chat .concl').length === 1", "첫 결론이 표시되지 않았습니다");
+  await selectParagraph("유일 제약은 데이터베이스가");
+  await press("#pick-conclude");
+  await page.wait("document.querySelectorAll('#chat .concl').length === 2", "고친 결론이 표시되지 않았습니다");
+  // the second takes the place of the first
+  await page.eval("(() => { const card = [...document.querySelectorAll('#chat .concl')].find((one) => one.textContent.includes('권합니다')); const choose = card.querySelector('select'); choose.value = choose.options[1].value; choose.dispatchEvent(new Event('change')); return true; })()");
+  await page.wait("document.querySelectorAll('#world .chipx.stale').length >= 3 && document.querySelector('#chat .concl.stale') !== null", "지난 결론만 받은 세션에 표시가 붙지 않았습니다");
+  await note("결론", "[...document.querySelectorAll('#chat .concl:not(.stale) .concl-label')].map((one) => one.textContent).join(', ')");
+  await page.eval("document.querySelector('#chat .concl:not(.stale)').scrollIntoView({ block: 'center' }); true");
+  await shot("58-conclusion", 900);
+  // set to wait for the tests only, and then something is said to them in their own window
+  await page.eval("(() => { const card = document.querySelector('#chat .concl:not(.stale)'); for (const who of card.querySelectorAll('.concl-who')) { const box = who.querySelector('input'); if (box && box.checked !== who.textContent.includes(" + quoted(SESSIONS.tests.title) + ")) box.click(); } return true; })()");
+  await press("#chat .concl:not(.stale) .concl-send");
+  await page.wait("[...document.querySelectorAll('#chat .concl-who')].some((one) => one.textContent.includes('걸어 둠'))", "새 결론을 걸어 두지 못했습니다");
+  say("tests", "고친 결론대로 테스트를 맞춰줘");
+  await page.wait("document.querySelector(" + quoted(tile("tests") + " .chipx.stale") + ") === null", "새 결론을 받은 세션의 표시가 사라지지 않았습니다", 20_000);
+  await note("결론을 받은 뒤", "[...document.querySelectorAll('#chat .concl:not(.stale) .concl-label')].map((one) => one.textContent).join(', ')");
+  await page.eval("document.querySelector('#chat .concl:not(.stale)').scrollIntoView({ block: 'center' }); true");
+  await shot("59-conclusion-reached", 900);
+
   if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");
 } catch (error) {
