@@ -251,6 +251,30 @@ export interface SameRequest {
   members: { sessionId: string; itemId: string; at: number }[];
 }
 
+/** A stretch of what a session said that the person marked as a conclusion (store.ts keeps these). text: the stretch
+ *  as it was when it was marked, cut short. replaces: a conclusion of the same session the person said this one takes
+ *  the place of; null when it takes the place of none. */
+export interface Conclusion {
+  id: string;
+  at: number;
+  sessionId: string;
+  itemId: string;
+  start: number;
+  end: number;
+  text: string;
+  replaces: string | null;
+}
+
+/** A conclusion as the map is told of it (conclusions.ts), with who has it, by session (a subagent's is its session's).
+ *  replacedBy: the conclusion said to take its place. got: the sessions it reached. old: the sessions that have only a
+ *  conclusion it takes the place of. none: the sessions at work or waiting that have none of them. */
+export interface ConclusionView extends Conclusion {
+  replacedBy: string | null;
+  got: string[];
+  old: string[];
+  none: string[];
+}
+
 /** What happens in a turn carried on from this tool, as the screen is told of it. Both clients are turned into these. */
 export type TurnEvent =
   | { t: "prompt"; text: string }
@@ -284,6 +308,8 @@ export interface Snapshot {
   overlaps: Overlap[];
   /** Requests typed into more than one session. Left out in a record exported before they were kept. */
   sameRequests?: SameRequest[];
+  /** The conclusions the person marked in what the sessions on the map said, with who has which. Not exported. */
+  conclusions?: ConclusionView[];
   /** What could not be read, said plainly rather than left out silently. */
   notes: string[];
 }

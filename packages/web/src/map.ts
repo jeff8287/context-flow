@@ -187,6 +187,11 @@ function peek(session: Session, tile: HTMLElement) {
       row.append(h("i", "", (share.now.length ? "지금 함께 고침 " : "≈ ") + named.slice(0, 2).join(", ") + (named.length > 2 ? " 외 " + (named.length - 2) : "")), name(share.a === session.id ? share.b : share.a));
       card.append(row);
     }
+    for (const one of (state.snap!.conclusions ?? []).filter((conclusion) => !conclusion.replacedBy && conclusion.old.includes(session.id))) {
+      const row = h("div", "peek-row stale");
+      row.append(h("i", "", "지난 결론만 받음 · 새 결론"), "‘" + one.text.slice(0, 50) + (one.text.length > 50 ? "…" : "") + "’");
+      card.append(row);
+    }
     for (const one of state.graph.same.filter((group) => group.members.some((member) => member.sessionId === session.id))) {
       const row = h("div", "peek-row");
       row.append(h("i", "", "같은 요청 · " + one.excerpt.slice(0, 24) + (one.excerpt.length > 24 ? "…" : "")), one.members.filter((member) => member.sessionId !== session.id).map((member) => name(member.sessionId)).join(", "));
@@ -917,6 +922,14 @@ export function drawMap() {
       marks.append(chip);
     }
     const off = [...(state.graph.near.get(session.id) ?? [])].filter((id) => !state.on.has(id));
+    // a conclusion this session took in that the person has since said another takes the place of, and the new one it has not
+    const stale = (state.snap!.conclusions ?? []).filter((one) => !one.replacedBy && one.old.includes(session.id));
+    if (stale.length) {
+      const chip = h("span", "chipx stale", "지난 결론");
+      chip.title = "이 세션은 지난 결론만 받았습니다. 새 결론: " + stale.map((one) => "‘" + one.text.slice(0, 40) + (one.text.length > 40 ? "…" : "") + "’ (" + (state.sessions.get(one.sessionId)?.title ?? "") + ")").join(", ") + ". 누르면 새 결론을 엽니다.";
+      chip.onclick = (event) => { event.stopPropagation(); act.openChat(stale[0].sessionId, stale[0].itemId); };
+      marks.prepend(chip);
+    }
     if (off.length) {
       const chip = h("span", "chipx reach");
       chip.innerHTML = ICON.link;

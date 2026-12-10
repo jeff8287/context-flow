@@ -19,7 +19,7 @@ const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
 const { forgetPastes } = await import("../packages/core/src/paste.ts");
 const { buildSnapshot, readCodexProjects } = await import("../packages/core/src/snapshot.ts");
-const { queuePieces, readPending, readTransfers } = await import("../packages/core/src/store.ts");
+const { queuePieces, readPending, readTransfers, writeConclusions } = await import("../packages/core/src/store.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 // with the repository itself under a temporary folder there is nowhere fit to write the records
@@ -66,6 +66,31 @@ test("the demo's records tell its story: two forks from different turns of one s
   const agy = snapshot.sessions.find((session) => session.id === AGY_SESSION.id);
   assert.deepEqual([agy?.client, agy?.projectId, agy?.counts, agy?.model, agy?.activity], ["agy", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }, MODEL.agy, "idle"]);
   assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready", agy: "ready" });
+});
+
+test("a conclusion corrected later: the sessions that took in the first have an old one until the new one reaches them", { skip }, async () => {
+  useDemoHomes();
+  const before = await read();
+  const answerOf = (words: string) => [...before.bodies.values()].find((item) => item.sessionId === SESSIONS.cause.id && item.kind === "answer" && item.text.includes(words))!;
+  const first = answerOf("유일 제약을 걸면 막을 수 있습니다");
+  const second = answerOf("유일 제약을 권합니다");
+  const firstText = first.text.slice(first.text.indexOf("좌석 행을"), first.text.indexOf("막을 수 있습니다.") + "막을 수 있습니다.".length);
+  const mark = (id: string, item: typeof first, text: string, replaces: string | null) => ({ id, at: item.at, sessionId: item.sessionId, itemId: item.id, start: item.text.indexOf(text), end: item.text.indexOf(text) + text.length, text, replaces });
+  const corrected = mark("cc-second", second, second.text, "cc-first");
+  writeConclusions([mark("cc-first", first, firstText, null), corrected]);
+  const marked = (await read()).snapshot.conclusions!.find((one) => one.id === "cc-second")!;
+  // the forks made after the first answer hold it, the tests were written from it pasted in by hand, and the tests'
+  // answer went on to the web project's message (the way of a piece, trace.ts)
+  assert.deepEqual(marked.old.sort(), [SESSIONS.fix.id, SESSIONS.repro.id, SESSIONS.tests.id, SESSIONS.message.id].sort());
+  assert.deepEqual(marked.got, []);
+  assert.ok([SESSIONS.batch.id, SESSIONS.docs.id].every((id) => marked.none.includes(id)) && !marked.none.includes(SESSIONS.cause.id));
+  // the new one set to wait for the tests, and something said there: it has reached them
+  queuePieces([{ id: "cfconclude01", at: Date.now(), from: { sessionId: second.sessionId, itemId: second.id, start: corrected.start, end: corrected.end }, to: { sessionId: SESSIONS.tests.id }, text: second.text,
+    block: pieceBlock({ id: "cfconclude01", from: "‘" + SESSIONS.cause.title + "’ (Codex)", kind: "답변", text: second.text }) }]);
+  assert.match(say("tests", "고친 결론대로 테스트를 맞춰줘"), /조각 1개/);
+  const after = (await read()).snapshot.conclusions!.find((one) => one.id === "cc-second")!;
+  assert.deepEqual([after.got, after.old.includes(SESSIONS.tests.id)], [[SESSIONS.tests.id], false]);
+  writeConclusions([]);
 });
 
 test("a piece set to wait goes with the next thing typed in the session's own window, for a session of any client, and is then a line", { skip }, async () => {
