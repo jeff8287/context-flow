@@ -9,7 +9,8 @@ import type { Item, Project, Read, Session } from "./model.ts";
 import { activityOf } from "./codex.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
 import { claudeReads } from "./reads.ts";
-import { ms, oneLine, typed, within } from "./util.ts";
+import { ms, oneLine, typed } from "./util.ts";
+import { ofProject, reachOf } from "./worktrees.ts";
 
 export function claudeHome(): string {
   return process.env.CONTEXT_FLOW_CLAUDE_HOME || claudeConfigHome();
@@ -519,7 +520,7 @@ export async function readClaudeSessions(project: Project, home = claudeHome(), 
   const top = join(home, "projects");
   // (where Claude Code was never used there is nothing to say of it)
   if (!existsSync(top)) return { transcripts: [], notes: existsSync(home) ? ["Claude Code의 기록 폴더(" + top + ")가 없습니다."] : [] };
-  const prefixes = project.roots.map(folderName);
+  const prefixes = reachOf(project).map(folderName);
   const transcripts: Transcript[] = [];
   for (const folder of readdirSync(top)) {
     // The folder name loses which characters were which, so it only narrows: the record's own cwd decides.
@@ -535,7 +536,7 @@ export async function readClaudeSessions(project: Project, home = claudeHome(), 
       if (!name.endsWith(".jsonl")) continue;
       const id = name.slice(0, -6);
       const main = await readTranscript(join(dir, name), id, null, now);
-      if (!main || !within(main.session.cwd, project)) continue;
+      if (!main || !ofProject(main.session.cwd, project)) continue;
       main.session.projectId = project.id;
       transcripts.push(main);
       const subs = join(dir, id, "subagents");

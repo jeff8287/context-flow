@@ -6,7 +6,8 @@ import { HOME } from "./home.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
 import type { Item, Project, Read, Session } from "./model.ts";
 import { geminiReads } from "./reads.ts";
-import { ms, oneLine, within } from "./util.ts";
+import { ms, oneLine } from "./util.ts";
+import { ofProject, reachOf } from "./worktrees.ts";
 
 export function geminiHome(): string {
   return process.env.CONTEXT_FLOW_GEMINI_HOME || join(process.env.GEMINI_CLI_HOME || HOME, ".gemini");
@@ -248,8 +249,8 @@ function transcriptAt(path: string, cwd: string): { transcript?: Transcript; unr
 export function readGeminiSessions(project: Project, home = geminiHome()): { transcripts: Transcript[]; notes: string[] } {
   const found = new Map<string, Transcript>();
   let unread = 0;
-  for (const { cwd, chats } of chatFolders(home, project.roots)) {
-    if (!within(cwd, project)) continue;
+  for (const { cwd, chats } of chatFolders(home, reachOf(project))) {
+    if (!ofProject(cwd, project)) continue;
     for (const path of records(chats)) {
       const { transcript, unread: failed } = transcriptAt(path, cwd);
       if (failed) unread += 1;

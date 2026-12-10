@@ -21,7 +21,7 @@ import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { doingWords } from "./lanework.ts";
 import { rowAt, topOf } from "./playhead.ts";
-import { act, afar, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
+import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
 import { ofText, STANDS } from "./words.ts";
 
@@ -2974,7 +2974,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   const title = h("div", "chat-title");
   const above = top(session) ? undefined : owner(session.id);
   const of = many() ? projectOf(session.id) : undefined;
-  title.append(h("h2", "", session.title), h("p", "", (of ? projName(of) + " · " : "") + CLIENT[session.client] + " · " + stateWord(session) + " · " + day(session.startedAt) + "에 시작" + (above && above.id !== session.id ? " · ‘" + above.title + "’에 딸린 대화" : "")));
+  title.append(h("h2", "", session.title), h("p", "", (of ? projName(of) + " · " : "") + (session.worktree ? branchWords(session.worktree) + " · " : "") + CLIENT[session.client] + " · " + stateWord(session) + " · " + day(session.startedAt) + "에 시작" + (above && above.id !== session.id ? " · ‘" + above.title + "’에 딸린 대화" : "")));
   const close = h("button", "icon");
   close.innerHTML = ICON.close;
   close.title = "닫기";

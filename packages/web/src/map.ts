@@ -20,7 +20,7 @@ import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
 import { apartGroups, apartOf, GX, GY, H, W, layout, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
+import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -892,6 +892,12 @@ export function drawMap() {
     else if (session.activity === "waiting") status.append(h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));
     meta.append(status);
+    // the branch of the worktree it worked in: sessions of one repository side by side are told apart by it
+    if (session.worktree) {
+      const branch = h("span", "tile-branch", session.worktree.branch ?? session.worktree.name);
+      branch.title = branchWords(session.worktree);
+      meta.append(branch);
+    }
     // The small marks share one pill, and say how many only when there are more than one (the number is in their tip).
     const marks = h("span", "tile-marks");
     const changing = state.graph.shares.filter((share) => share.now.length && (share.a === session.id || share.b === session.id));

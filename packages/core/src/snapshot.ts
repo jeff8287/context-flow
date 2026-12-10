@@ -14,6 +14,7 @@ import type { Conclusion, Item, ItemHead, Project, Read, Session, Snapshot, Tran
 import { readLinks } from "./reads.ts";
 import { readConclusions, readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
+import { inRepository, placeFor, worktreeOf } from "./worktrees.ts";
 
 export interface Built {
   snapshot: Snapshot;
@@ -70,13 +71,15 @@ export function waitingOf(pending: Pending[], sessions: Session[], items: Item[]
   }));
 }
 
-/** The project, of several, that a folder is taken to be in: the one whose own folder lies nearest above it. */
+/** The project, of several, that a folder is taken to be in: the one whose own folder lies nearest above it (a folder
+ *  of a linked worktree taken where it lies for each, worktrees.ts placeFor). */
 export function nearestProject(cwd: string, projects: Project[]): Project | undefined {
+  const worktree = worktreeOf(cwd);
   let best: Project | undefined;
   let deep = -1;
   for (const project of projects) {
     for (const root of project.roots) {
-      if (under(cwd, root) && root.length > deep) { best = project; deep = root.length; }
+      if (under(placeFor(cwd, root, worktree), root) && root.length > deep) { best = project; deep = root.length; }
     }
   }
   return best;
@@ -194,6 +197,16 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   }
   if (many) for (const session of sessions) session.projectId = (nearestProject(session.cwd, holders.get(session.id)!) ?? holders.get(session.id)![0]).id;
   const whole: Project = many ? { id: projects.map((one) => one.id).join(","), name: projects.map((one) => one.name).join(" + "), roots: [...new Set(projects.flatMap((one) => one.roots))] } : { id: projects[0].id, name: projects[0].name, roots: projects[0].roots };
+  // The linked worktree each session worked in, unless the map is of that worktree itself (a project whose folder lies
+  // in it): its branch is shown, and what it changed is compared with the other worktrees' by its place in the repository.
+  const worktrees = new Map(sessions.map((session) => {
+    const tree = worktreeOf(session.cwd);
+    return [session.id, tree && !whole.roots.some((root) => under(root, tree.tree)) ? tree : null];
+  }));
+  for (const session of sessions) {
+    const tree = worktrees.get(session.id);
+    if (tree) session.worktree = { name: tree.name, branch: tree.branch };
+  }
   sessions.sort((a, b) => a.startedAt - b.startedAt);
   // Where each fork was made, in its parent's talk. A Codex fork says how far into a file of a thread its history
   // goes: when that thread is its parent, the last turn before that place is the last it keeps.
@@ -228,7 +241,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   const links = [...recorded.links, ...handed, ...sent, ...read.links, ...pasted];
   const far = farLinks(transfers, sessions, items);
   return {
-    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links, waiting: waitingOf(pending, sessions, items), far, hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), conclusions: conclusionViews(conclusions, links, bodies, sessions, far, left), notes },
+    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links, waiting: waitingOf(pending, sessions, items), far, hooks: hookStates(), overlaps: overlaps(items, whole, (path, item) => inRepository(path, worktrees.get(item.sessionId) ?? null)), sameRequests: sameRequests(items, sessions), conclusions: conclusionViews(conclusions, links, bodies, sessions, far, left), notes },
     bodies,
     gone,
     left,

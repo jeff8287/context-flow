@@ -2,22 +2,24 @@
 // A project is first a project of the Codex desktop app's sidebar: that is what the word means there, and the person
 // arranged them (codex.ts). The folders the sessions worked in stand for projects where the sidebar has none for them:
 // all of them where it has no project at all (Codex is not used, or only from its CLI), and otherwise the ones that lie
-// in no project of it, after its own (found). Each Git worktree is one, with worktrees made under .claude/worktrees
-// grouped with their repository. A folder outside Git is also a project. A session is of one project: the one whose folder
-// lies nearest above where it worked.
+// in no project of it, after its own (found). Each Git repository is one: a linked worktree of it (worktrees.ts) is of
+// it wherever the worktree lies, also once it was deleted. A folder outside Git is also a project. A session is of one
+// project: the one whose folder lies nearest above where it worked, or, in a linked worktree, above the same place in
+// the repository's main work tree.
 // Beside those, a folder put on the list from the screen, or that a session was begun in from it while it lay in no
 // project, is a project of its own (store.ts keeps it): a repository just made, or one the sidebar does not have, is
 // then on a map at once. A project the person took off the screen's list is still a project: only the list sets it apart.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
 import { agyHome, antigravityFolders, antigravityHome } from "./antigravity.ts";
 import { geminiFolders, geminiHome } from "./gemini.ts";
 import type { Project } from "./model.ts";
 import { dropFolders, hideProject, keepFolder, readFolders, readHidden, type KeptFolder } from "./store.ts";
-import { under, within } from "./util.ts";
+import { under } from "./util.ts";
+import { forgetWorktrees, inRepository, ofProject, placeFor } from "./worktrees.ts";
 
 export interface Projects {
   projects: Project[];
@@ -29,14 +31,14 @@ export interface Projects {
 }
 
 /** What is said on a map whose project was found from the folders. */
-const FROM_FOLDERS = "Codex 앱의 사이드바에 프로젝트가 없어서, 세션이 일한 폴더를 프로젝트로 삼았습니다. Claude의 기본 worktree는 본 저장소에 묶입니다.";
+const FROM_FOLDERS = "Codex 앱의 사이드바에 프로젝트가 없어서, 세션이 일한 폴더를 프로젝트로 삼았습니다. 저장소의 worktree에서 일한 세션은 본 저장소에 묶입니다.";
 
 /** What a map says of where its projects were taken from, when any of them was found from the folders: all of them
  *  (the sidebar has none), or the ones named (the sidebar has projects, and these lie in none of them). */
 export function foldersNote(from: Projects["from"], onMap: Project[]): string | undefined {
   if (from === "folders") return FROM_FOLDERS;
   const names = onMap.filter((project) => project.found).map((project) => "‘" + project.name + "’");
-  return names.length ? "Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(" + names.join(", ") + "). 세션이 일한 폴더를 프로젝트로 삼았고, Claude의 기본 worktree는 본 저장소에 묶입니다." : undefined;
+  return names.length ? "Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(" + names.join(", ") + "). 세션이 일한 폴더를 프로젝트로 삼았고, 저장소의 worktree에서 일한 세션은 본 저장소에 묶입니다." : undefined;
 }
 
 /** The projects on offer. CONTEXT_FLOW_PROJECTS=folders has them found from the folders whatever the sidebar holds. */
@@ -65,7 +67,7 @@ function besideSidebar(projects: Project[], kept: KeptFolder[]): Project[] {
 /** The project a session begun in a folder will be of. Of the projects there are, the one the folder lies in (the
  *  nearest above it); of the ones found from the folders, the one that is its work tree. When there is none, its work
  *  tree (or the folder itself) as a project of its own, not kept yet (known: false): the server keeps it once a session
- *  has begun. */
+ *  has begun. A folder of a linked worktree is taken where it lies for each project (worktrees.ts placeFor). */
 export function projectFor(folder: string): { project: Project; known: boolean } {
   const { projects, from } = readProjects();
   const root = projectRoot(folder);
@@ -74,8 +76,8 @@ export function projectFor(folder: string): { project: Project; known: boolean }
   let best: Project | undefined;
   let deep = -1;
   for (const project of projects) {
-    if (tree(project) || !within(folder, project)) continue;
-    for (const one of project.roots) if (under(folder, one) && one.length > deep) { best = project; deep = one.length; }
+    if (tree(project) || !ofProject(folder, project)) continue;
+    for (const one of project.roots) if (under(placeFor(folder, one), one) && one.length > deep) { best = project; deep = one.length; }
   }
   best ??= projects.find((project) => tree(project) && project.roots[0] === root);
   return best ? { project: best, known: true } : { project: dirProject(root), known: false };
@@ -100,19 +102,11 @@ export function workTree(folder: string): string {
   }
 }
 
-/** A worktree that Claude's Code tab made (<repo>/.claude/worktrees/<name>) is grouped with its repository, also after
- *  it was removed. Any other linked worktree stays a project of its own. */
+/** The project found from the folders that a folder is of: the work tree it lies in, or for a folder of a linked
+ *  worktree, its repository's main work tree. (A worktree deleted without having been seen, under the repository's
+ *  folder as Claude's Code tab makes them, is of the repository still: the nearest .git above it is the repository's.) */
 function projectRoot(folder: string): string {
-  const root = workTree(folder);
-  const worktrees = dirname(root);
-  const repo = dirname(dirname(worktrees));
-  if (basename(worktrees) !== "worktrees" || basename(dirname(worktrees)) !== ".claude" || !existsSync(join(repo, ".git"))) return root;
-  if (!existsSync(root)) return repo; // removed since it was first seen
-  try {
-    const link = /^gitdir: (.+)$/m.exec(readFileSync(join(root, ".git"), "utf8"));
-    if (link && dirname(resolve(root, link[1].trim())) === join(repo, ".git", "worktrees")) return repo;
-  } catch { /* a repository of its own that happens to lie there */ }
-  return root;
+  return workTree(inRepository(folder));
 }
 
 let found: { at: number; of: string; list: Project[] } | null = null;
@@ -171,7 +165,7 @@ function foundBeside(arranged: Project[], assigned: Map<string, string>, now: nu
   if (found && found.of === of && now >= found.at && now - found.at < 5000) return found.list;
   const worked = new Map<string, number>();
   for (const [folder, at] of workedFolders(claude, codex, assigned)) {
-    if (theirs.some((root) => under(folder, root))) continue;
+    if (theirs.some((root) => under(placeFor(folder, root), root))) continue;
     const root = projectRoot(folder);
     worked.set(root, Math.max(worked.get(root) ?? 0, at));
   }
@@ -191,6 +185,7 @@ export function lookAgain(): void {
 export function forgetProjects(): void {
   found = null;
   trees.clear();
+  forgetWorktrees();
 }
 
 /** A project as the screen is told of it: its name and its folders, and whether the screen put it on the list. */

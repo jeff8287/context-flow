@@ -14,7 +14,8 @@ import { PIECE_MARK, withoutPieces } from "./links.ts";
 import type { Activity, Item, Origin, Project, Read, Session } from "./model.ts";
 import { HOME } from "./home.ts";
 import { codexReads } from "./reads.ts";
-import { ms, oneLine, typed, within } from "./util.ts";
+import { ms, oneLine, typed } from "./util.ts";
+import { ofProject } from "./worktrees.ts";
 
 export function codexHome(): string {
   return process.env.CONTEXT_FLOW_CODEX_HOME || join(HOME, ".codex");
@@ -152,7 +153,7 @@ export function readCodexThreads(project: Project, assigned: Map<string, string>
     for (const row of rows) {
       if (reviewer(row)) continue;
       const cwd = row.cwd ?? "";
-      const here = assigned.get(row.id) === project.id || (!assigned.has(row.id) && within(cwd, project));
+      const here = assigned.get(row.id) === project.id || (!assigned.has(row.id) && ofProject(cwd, project));
       if (!here) continue;
       let origin: Origin = "user";
       let parentId: string | null = parents.get(row.id) ?? null;
