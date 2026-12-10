@@ -126,6 +126,8 @@ async function load() {
   map.folder = workspaceFolder();
   const project = map.folder ? await projectOf(map.folder) : null;
   const snap = project ? await ask("/api/snapshot?project=" + encodeURIComponent(project.id)) : null;
+  // a file one session read after another changed it is not drawn here yet: the pane draws pieces, pastes and what the records say was made
+  if (snap) snap.links = snap.links.filter((one) => one.kind !== "read");
   unread = false;
   if (!project) {
     Object.assign(map, { project: null, sessions: [], links: [], waiting: [], note: map.folder ? "이 폴더에서 돈 세션이 Context Flow에 아직 없습니다" : "이 workspace의 폴더를 알 수 없습니다", snap: null });

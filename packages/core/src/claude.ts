@@ -5,9 +5,10 @@ import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSyn
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeConfigHome } from "./claude-client.ts";
-import type { Item, Project, Session } from "./model.ts";
+import type { Item, Project, Read, Session } from "./model.ts";
 import { activityOf } from "./codex.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
+import { claudeReads } from "./reads.ts";
 import { ms, oneLine, typed, within } from "./util.ts";
 
 export function claudeHome(): string {
@@ -27,6 +28,8 @@ export interface Transcript {
   forkKept?: string;
   /** What was said in the session and then taken back (the talk no longer stands on it), a stretch at a time. */
   gone?: Item[][];
+  /** The files the session read, in its talk. */
+  reads?: Read[];
   /** A request was made and the record does not say the answer to it ended. */
   open: boolean;
 }
@@ -161,6 +164,9 @@ async function readTranscript(path: string, id: string, parentId: string | null,
   let turnId: string | null = null;
   let open = false;
   let answers: Item[] = [];
+  /** The files read, each with the request of its turn and its record: it is left out with them (below). */
+  const reads: { read: Read; prompt: Item | undefined; record: string }[] = [];
+  let asked: Item | undefined;
   const close = () => {
     if (answers.length) answers[answers.length - 1].final = true;
     answers = [];
@@ -221,7 +227,7 @@ async function readTranscript(path: string, id: string, parentId: string | null,
       if (text) {
         close();
         turnId = typeof record.uuid === "string" ? record.uuid : turnId;
-        push("prompt", text, images ? { images } : {});
+        asked = push("prompt", text, images ? { images } : {});
         open = true;
       }
       const result = record.toolUseResult;
@@ -233,6 +239,9 @@ async function readTranscript(path: string, id: string, parentId: string | null,
       if (typeof message.model === "string" && message.model !== "<synthetic>") model = message.model;
       for (const block of Array.isArray(content) ? content : []) {
         if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) answers.push(push("answer", block.text.trim()));
+        if (block?.type === "tool_use") {
+          for (const file of claudeReads(String(block.name), block.input, typeof record.cwd === "string" ? record.cwd : cwd)) reads.push({ read: { sessionId: id, at, path: file }, prompt: asked, record: typeof record.uuid === "string" ? record.uuid : "" });
+        }
       }
       if (message.stop_reason === "end_turn") open = false;
       else if (message.stop_reason === "tool_use") open = true;
@@ -265,8 +274,8 @@ async function readTranscript(path: string, id: string, parentId: string | null,
   }
   // A fork's record begins with copies of what its parent had said (the same records, under the fork's id). They
   // are the parent's: here the fork is what was said in it, and the line to its parent says the rest.
+  const theirs = new Set<string>();
   if (forkOf.length && !parentId) {
-    const theirs = new Set<string>();
     for (const one of forkOf) for (const record of await recordIds(join(dirname(path), one + ".jsonl"))) theirs.add(record);
     if (theirs.size) {
       const own = items.filter((item) => !theirs.has(sources.get(item) ?? ""));
@@ -278,6 +287,9 @@ async function readTranscript(path: string, id: string, parentId: string | null,
     }
   }
   const firstPrompt = items.find((item) => item.kind === "prompt");
+  // a file read in a turn that is left out, or by a record the fork holds of its parent, is left out with it
+  const stays = new Set(items);
+  const ownReads = reads.filter((one) => (!one.prompt || stays.has(one.prompt)) && !theirs.has(one.record)).map((one) => one.read);
   const transcript: Transcript | null = items.length
     ? {
         session: {
@@ -302,6 +314,7 @@ async function readTranscript(path: string, id: string, parentId: string | null,
         },
         items,
         open,
+        ...(ownReads.length ? { reads: ownReads } : {}),
         ...(forkKept ? { forkKept } : {}),
         ...(gone.length ? { gone } : {}),
       }

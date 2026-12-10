@@ -90,7 +90,7 @@ function codexThread(db: DatabaseSync, thread: { id: string; cwd: string; title:
 
 /** after: the request was made with the talk taken back to there (to after the row with that number; -1: to before
  *  anything was said). What was said in between stays in the record, as Claude Code leaves it. */
-interface Said { at: number; user?: string; text?: string; edit?: { path: string; lines: string[] }; bash?: string; task?: string; end?: boolean; after?: number }
+interface Said { at: number; user?: string; text?: string; edit?: { path: string; lines: string[] }; read?: string; bash?: string; task?: string; end?: boolean; after?: number }
 
 /** A Claude Code session: its transcript. A turn that does not end (end left out on its last line) is one still under way.
  *  Each record names the one it was written after, as Claude Code's do: that is how a talk that was taken back is known. */
@@ -108,6 +108,7 @@ function claudeSession(session: { id: string; cwd: string; title: string }, said
         return;
       }
       const use = row.edit ? { type: "tool_use", id: "tool-" + n, name: "Edit", input: { file_path: row.edit.path } }
+        : row.read ? { type: "tool_use", id: "tool-" + n, name: "Read", input: { file_path: row.read } }
         : row.bash ? { type: "tool_use", id: "tool-" + n, name: "Bash", input: { command: row.bash } }
         : row.task ? { type: "tool_use", id: "tool-" + n, name: "Task", input: { description: row.task } } : null;
       text += line({ type: "assistant", ...more, message: { role: "assistant", model: MODEL.claude, stop_reason: row.end ? "end_turn" : "tool_use", content: [...(row.text ? [{ type: "text", text: row.text }] : []), ...(use ? [use] : [])] } });
@@ -224,9 +225,11 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
     { at: now - 5 * HOUR + 2 * MINUTE, user: "tests/test_reserve.py의 재현 코드를 스무 번 돌려 중복이 몇 번 나는지 세어줘." },
     { at: now - 5 * HOUR + 3 * MINUTE, text: COUNTED, end: true },
   ] });
-  // at work right now, and stopped until the person allows something: what the live files written by run.ts say
+  // at work right now, and stopped until the person allows something: what the live files written by run.ts say.
+  // The batch first reads how a reservation is made, in the file the session that wrote the tests changed last.
   claudeSession({ id: S.batch.id, cwd: api.root, title: S.batch.title }, [
     { at: now - 18 * MINUTE, user: "30분 넘게 결제되지 않은 예약을 지우는 배치를 만들어줘. 먼저 지울 대상을 세는 것부터." },
+    { at: now - 17 * MINUTE, text: "예약이 어떻게 만들어지는지부터 보겠습니다.", read: join(api.root, "app", "reserve.py") },
     { at: now - 15 * MINUTE, text: "대상을 세는 쿼리부터 넣겠습니다.", edit: { path: join(api.root, "app", "cleanup.py"), lines: ["+def count_expired(db, now):", "+    return db.scalar(\"SELECT count(*) FROM reservations WHERE paid_at IS NULL AND created_at < ?\", now - HOLD)"] } },
     { at: now - 40_000, text: "대상을 세는 부분은 됐습니다. 이제 실제로 지우는 부분을 만들고 시험을 돌리는 중입니다.", bash: "pytest tests/test_cleanup.py -q" },
   ]);
@@ -407,7 +410,7 @@ export async function make(now = Date.now()): Promise<{ sessions: number; links:
   const whole = await buildSnapshot(projects, assigned, now, transfers, [], noLive);
   const links: Record<string, number> = {};
   for (const link of whole.snapshot.links) links[link.kind] = (links[link.kind] ?? 0) + 1;
-  const wanted = { fork: 2, paste: 1, transfer: 12, subagent: 1 };
+  const wanted = { fork: 2, paste: 1, transfer: 12, subagent: 1, read: 1 };
   for (const [kind, count] of Object.entries(wanted)) if (links[kind] !== count) throw new Error("the demo's records should give " + count + " " + kind + " link(s), and give " + (links[kind] ?? 0) + ": " + JSON.stringify(links));
   // each of the nine turns of the session that gathered the help came in with a piece of its own
   const into = new Set(whole.snapshot.links.filter((link) => link.kind === "transfer" && link.to.sessionId === S.guide.id).map((link) => link.to.itemId));

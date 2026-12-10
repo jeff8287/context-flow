@@ -18,6 +18,7 @@ import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, handoffLinks, o
 import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
 import { flat, forgetPastes, pasteLinks, SAME_WITHIN, sameRequests } from "../src/paste.ts";
+import { commandReads, COMMON_READ, readLinks } from "../src/reads.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
@@ -86,6 +87,8 @@ test("a Codex rollout gives prompts, answers and one change per file, and says w
     item("2026-01-01T00:00:04Z", "t1", { type: "FileChange", status: "declined", changes: { "/work/app/refused.py": { type: "update", unified_diff: "@@\n-x\n+z" } } }) +
     item("2026-01-01T00:00:04Z", "t1", { type: "FileChange", status: "failed", changes: { "/work/app/failed.py": { type: "add", content: "못 씀" } } }) +
     item("2026-01-01T00:00:05Z", "t1", { type: "AgentMessage", content: [{ type: "Text", text: "고쳤습니다" }] }) +
+    item("2026-01-01T00:00:05Z", "t1", { type: "CommandExecution", command: ["/bin/zsh", "-lc", "sed -n '1,40p' PLAN.md && cat /work/notes.md"], cwd: "file:///work/app", exit_code: 0, parsed_cmd: [{ type: "read", cmd: "sed -n '1,40p' PLAN.md", name: "PLAN.md", path: "PLAN.md" }, { type: "read", cmd: "cat /work/notes.md", name: "notes.md", path: "/work/notes.md" }, { type: "search", cmd: "rg TOTAL", query: "TOTAL" }] }) +
+    item("2026-01-01T00:00:05Z", "t1", { type: "CommandExecution", command: ["/bin/zsh", "-lc", "cat gone.md"], cwd: "file:///work/app", exit_code: 1, parsed_cmd: [{ type: "read", cmd: "cat gone.md", name: "gone.md", path: "gone.md" }] }) +
     line({ timestamp: "2026-01-01T00:00:06Z", type: "event_msg", payload: { type: "task_complete", turn_id: "t1" } }) +
     line({ timestamp: "2026-01-01T00:00:07Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "이 줄은 모델에 보낸 사본이라 세지 않는다" }] } }));
   const rollout = await readRollout("child", path);
@@ -94,6 +97,8 @@ test("a Codex rollout gives prompts, answers and one change per file, and says w
   assert.equal(rollout.items[0].text, "합계를 고쳐줘");
   assert.deepEqual(rollout.items.filter((entry) => entry.kind === "change").map((entry) => entry.path), ["/work/app/a.py", "/work/app/b.py"]);
   assert.deepEqual(rollout.items.filter((entry) => entry.kind === "answer").map((entry) => Boolean(entry.final)), [false, true]);
+  // the files its commands read, as Codex took the commands apart: not what a command that failed tried to read
+  assert.deepEqual(rollout.reads.map((read) => [read.path, read.at]), [["/work/app/PLAN.md", Date.parse("2026-01-01T00:00:05Z")], ["/work/notes.md", Date.parse("2026-01-01T00:00:05Z")]]);
   assert.equal(rollout.open, false);
   assert.equal(rollout.base, null); // this record does not say how far into its parent's its history goes
   const made = session("child");
@@ -130,17 +135,22 @@ test("a Claude Code transcript gives the same shapes, and a subagent hangs off i
     line({ type: "attachment", uuid: "x2", parentUuid: "x1", cwd, timestamp: "2026-01-01T00:00:00Z", attachment: { type: "hook_additional_context", hookEvent: "UserPromptSubmit", content: ["(실어 보낸 맥락)\n\n" + pieceBlock({ id: "cf555", from: "‘a’ (Codex)", kind: "답변", text: "TOTAL" })] } }) +
     line({ type: "assistant", cwd, timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", model: "m", stop_reason: "tool_use", content: [{ type: "text", text: "파일을 고칩니다" }, { type: "tool_use", name: "Edit", input: { file_path: "/work/app/a.py" } }] } }) +
     line({ type: "user", cwd, timestamp: "2026-01-01T00:00:02Z", message: { role: "user", content: [{ type: "tool_result", content: "ok" }] }, toolUseResult: { filePath: "/work/app/a.py", structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-x", "+y"] }] } }) +
+    line({ type: "assistant", cwd, timestamp: "2026-01-01T00:00:03Z", message: { role: "assistant", model: "m", stop_reason: "tool_use", content: [{ type: "tool_use", name: "Read", input: { file_path: "/work/app/PLAN.md" } }, { type: "tool_use", name: "Bash", input: { command: "head -n 20 notes/todo.md | wc -l" } }, { type: "tool_use", name: "Grep", input: { pattern: "TOTAL" } }] } }) +
     line({ type: "assistant", cwd, timestamp: "2026-01-01T00:00:03Z", message: { role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "text", text: "끝났습니다" }] } }) +
     line({ type: "assistant", isSidechain: true, cwd, timestamp: "2026-01-01T00:00:04Z", message: { role: "assistant", content: [{ type: "text", text: "서브에이전트의 말은 여기서 세지 않는다" }] } }));
   writeFileSync(join(dir, "s1", "subagents", "agent-a1.jsonl"),
     line({ type: "user", isSidechain: true, cwd, timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "a.py를 읽어줘" } }) +
     line({ type: "assistant", isSidechain: true, cwd, timestamp: "2026-01-01T00:00:02Z", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "읽었습니다" }] } }));
+  appendFileSync(join(dir, "s1", "subagents", "agent-a1.jsonl"), line({ type: "assistant", isSidechain: true, cwd, timestamp: "2026-01-01T00:00:02Z", message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", name: "Read", input: { file_path: "a.py" } }] } }));
   const project: Project = { id: "p", name: "app", roots: [cwd] };
   const { transcripts } = await readClaudeSessions(project, home, Date.parse("2026-01-03T00:00:00Z"));
   assert.deepEqual(transcripts.map((entry) => [entry.session.id, entry.session.origin, entry.session.parentId]), [["s1", "user", null], ["s1~a1", "subagent", "s1"]]);
   assert.deepEqual(transcripts[0].items.map((entry) => entry.kind), ["prompt", "answer", "change", "answer"]);
   assert.deepEqual(transcripts[0].items.map((entry) => Boolean(entry.added?.includes('<context-piece id="cf555"'))), [true, false, false, false]); // what a hook put with the prompt
   assert.match(transcripts[0].items[2].text, /^--- \/work\/app\/a\.py\n\+\+\+ \/work\/app\/a\.py\n@@ -1,1 \+1,1 @@\n-x\n\+y$/);
+  // the files read: by its Read tool, and by a command that prints one; a search reads none. A subagent's are its own.
+  assert.deepEqual(transcripts[0].reads?.map((read) => read.path), ["/work/app/PLAN.md", "/work/app/notes/todo.md"]);
+  assert.deepEqual(transcripts[1].reads?.map((read) => [read.sessionId, read.path]), [["s1~a1", "/work/app/a.py"]]);
   assert.equal(transcripts[0].session.activity, "idle");
 });
 
@@ -448,6 +458,7 @@ test("what an agent only said back, what everybody says, and what was said later
 
 test("one request typed into several sessions, each within half an hour of the one before, is one request given to them all", () => {
   forgetPastes();
+  forgetPastes();
   const minute = 60_000;
   const asked = "결제 화면에서 카드 승인이 실패하면 주문이 결제 대기로 남는 문제를 고쳐 주세요. 실패 응답을 받으면 주문을 취소 상태로 바꾸고, 사용자에게 다시 시도할 수 있다고 알려야 합니다.";
   const sessions = [session("a"), session("b", { client: "claude" }), session("c", { client: "gemini" }), session("d"), session("e"),
@@ -475,6 +486,52 @@ test("one request typed into several sessions, each within half an hour of the o
   const pasted = [say("b", 1, "prompt", 21 * minute, SHOWN), say("c", 1, "prompt", 22 * minute, SHOWN)];
   assert.deepEqual(pasteLinks([said, ...pasted], sessions).map((link) => link.id), ["paste:a:2>b:1", "paste:a:2>c:1"]);
   assert.deepEqual(sameRequests([said, ...pasted], sessions).map((one) => one.members.map((member) => member.itemId)), [["b:1", "c:1"]]);
+});
+
+test("the files a command prints are found in it: not what it searches, changes in place, writes to, or names by a pattern", () => {
+  assert.deepEqual(commandReads("cat PLAN.md && sed -n '1,40p' src/a.ts | head -5; head -n 20 /work/notes.txt > out.txt; sed -i 's/a/b/' b.ts; tail -f log.txt; cat docs/*.md; rg TOTAL c.py; nl -ba \"my notes.md\"", "/work/app"),
+    ["/work/app/PLAN.md", "/work/app/src/a.ts", "/work/notes.txt", "/work/app/log.txt", "/work/app/my notes.md"]);
+  assert.deepEqual(commandReads("sed -n -e '5p' x.md; cat <<EOF", "/w"), ["/w/x.md"]);
+});
+
+test("a file read after another session changed it is a line from that change to the turn that read it; reading it before, or one's own change, is none", () => {
+  const sessions = [session("a"), session("b"), session("c"), session("e"), session("sub", { origin: "subagent", parentId: "a" }), session("f", { origin: "fork", parentId: "b" })];
+  const plan = "/work/app/PLAN.md";
+  const items = [
+    say("a", 0, "prompt", 1, "계획을 써줘"),
+    say("a", 1, "change", 10, "+계획", { path: plan }),
+    say("b", 0, "prompt", 15, "PLAN.md를 읽고 이어서 해"),
+    say("c", 0, "prompt", 2, "계획이 있나 봐줘"),
+    say("e", 0, "prompt", 30, "계획을 고쳐줘"),
+    say("e", 1, "change", 32, "+고친 계획", { path: plan }),
+    say("b", 1, "prompt", 40, "고친 계획도 읽어"),
+    say("b", 2, "change", 50, "+b가 고침", { path: plan }),
+    say("f", 0, "prompt", 60, "갈라진 뒤의 요청"),
+  ];
+  const reads = [
+    { sessionId: "c", at: 5, path: plan }, // before anyone changed it
+    { sessionId: "b", at: 20, path: plan }, // after a changed it: a line from a's change to b's first turn
+    { sessionId: "b", at: 25, path: plan }, // the same change read again: nothing new
+    { sessionId: "f", at: 20, path: plan }, // the fork's record holds b's reading: b's
+    { sessionId: "sub", at: 21, path: plan }, // a's subagent reads what a wrote: a's own
+    { sessionId: "b", at: 45, path: plan }, // e changed it in between: from e's change, the nearest before
+    { sessionId: "b", at: 55, path: plan }, // after b's own change: its own
+    { sessionId: "a", at: 56, path: plan }, // a reads what b changed last
+    { sessionId: "c", at: 57, path: "/tmp/scratch.md" }, // a file of the system's temporary folder: nobody's
+  ];
+  const { links, common } = readLinks(items, reads, sessions);
+  assert.deepEqual(links.map((link) => [link.grade, link.kind, link.from.itemId, link.to.sessionId, link.to.itemId, link.to.at, link.path]), [
+    ["read", "read", "a:1", "b", "b:0", 20, plan],
+    ["read", "read", "e:1", "b", "b:1", 45, plan],
+    ["read", "read", "b:2", "a", "a:0", 56, plan],
+  ]);
+  assert.deepEqual(common, []);
+  // a file that many sessions read after it was changed is one every session reads: counted, and drawn as no line
+  const many = Array.from({ length: COMMON_READ }, (_, n) => session("r" + n));
+  const readme = "/work/app/README.md";
+  const everyone = readLinks([say("a", 0, "change", 1, "+", { path: readme }), say("a", 1, "change", 1, "+", { path: plan })],
+    [...many.map((one) => ({ sessionId: one.id, at: 2, path: readme })), { sessionId: "r0", at: 3, path: plan }], [session("a"), ...many]);
+  assert.deepEqual([everyone.links.map((link) => link.path), everyone.common], [[plan], [{ path: readme, sessions: COMMON_READ }]]);
 });
 
 test("a piece is followed back to where its text first appeared and onward to where it went", () => {
@@ -1418,12 +1475,13 @@ test("a Claude Code session forked from another begins with copies of that one's
   mkdirSync(dir, { recursive: true });
   const user = (id: string, uuid: string, at: string, content: string) => ({ type: "user", uuid, sessionId: id, cwd, timestamp: at, message: { role: "user", content } });
   const agent = (id: string, uuid: string, at: string, text: string) => ({ type: "assistant", uuid, sessionId: id, cwd, timestamp: at, message: { role: "assistant", model: "claude-x", stop_reason: "end_turn", content: [{ type: "text", text }] } });
-  const base = [user("base", "u1", "2026-01-01T00:00:00Z", "암호는 moonstone"), agent("base", "a1", "2026-01-01T00:00:05Z", "알겠습니다"),
+  const reading = { ...agent("base", "r1", "2026-01-01T00:00:03Z", ""), message: { role: "assistant", model: "claude-x", stop_reason: "tool_use", content: [{ type: "tool_use", name: "Read", input: { file_path: cwd + "/PLAN.md" } }] } };
+  const base = [user("base", "u1", "2026-01-01T00:00:00Z", "암호는 moonstone"), reading, agent("base", "a1", "2026-01-01T00:00:05Z", "알겠습니다"),
     user("base", "u2", "2026-01-01T00:01:00Z", "이제 잊어"), agent("base", "a2", "2026-01-01T00:01:05Z", "네")];
   writeFileSync(join(dir, "base.jsonl"), base.map(line).join(""));
   // the fork: where it comes from, the other's first turn under the fork's id, then what was said in the fork itself
   writeFileSync(join(dir, "fork.jsonl"), line({ type: "derived-from", v: 1, sessionId: "fork", sessions: [{ type: "claude_code_session", id: "base", via: "fork" }] })
-    + base.slice(0, 2).map((row) => line({ ...row, sessionId: "fork" })).join("")
+    + base.slice(0, 3).map((row) => line({ ...row, sessionId: "fork" })).join("")
     + line(user("fork", "u3", "2026-01-01T00:02:00Z", "암호가 뭐였지?")) + line(agent("fork", "a3", "2026-01-01T00:02:05Z", "moonstone")));
   const project: Project = { id: "p", name: "forked", roots: [cwd] };
   const { transcripts } = await readClaudeSessions(project, home, Date.parse("2026-01-01T01:00:00Z"));
@@ -1432,6 +1490,8 @@ test("a Claude Code session forked from another begins with copies of that one's
   assert.equal(fork.forkKept, "u1"); // the last request it was given: it was made before the next one
   // its items keep the numbers their records give them, whatever is left out
   assert.deepEqual(fork.items.map((item) => [item.id, item.kind, item.text]), [["fork:2", "prompt", "암호가 뭐였지?"], ["fork:3", "answer", "moonstone"]]);
+  // the file the other read is the other's reading, though the fork's record holds a copy of it
+  assert.deepEqual([transcripts.find((one) => one.session.id === "base")!.reads?.map((read) => read.path), fork.reads], [[cwd + "/PLAN.md"], undefined]);
   assert.equal(fork.session.startedAt, Date.parse("2026-01-01T00:02:00Z"));
   assert.deepEqual(transcripts.find((one) => one.session.id === "base")!.items.length, 4);
   assert.deepEqual(recordedLinks(transcripts.map((one) => one.session)).links.map((link) => [link.kind, link.from.sessionId, link.to.sessionId]), [["fork", "base", "fork"]]);
@@ -1444,7 +1504,7 @@ test("a Claude Code session forked from another begins with copies of that one's
   // A fork of the fork, made before the fork's own request: its record names the whole way it came, the nearest last,
   // and begins with the same copies. It is a fork of the fork, and nothing of either is its own.
   writeFileSync(join(dir, "again.jsonl"), line({ type: "derived-from", v: 1, sessionId: "again", sessions: [{ type: "claude_code_session", id: "base", via: "fork" }, { type: "claude_code_session", id: "fork", via: "fork" }] })
-    + base.slice(0, 2).map((row) => line({ ...row, sessionId: "again" })).join("") + line(user("again", "u4", "2026-01-01T00:03:00Z", "암호는 몇 글자지?")) + line(agent("again", "a4", "2026-01-01T00:03:05Z", "9")));
+    + base.slice(0, 3).map((row) => line({ ...row, sessionId: "again" })).join("") + line(user("again", "u4", "2026-01-01T00:03:00Z", "암호는 몇 글자지?")) + line(agent("again", "a4", "2026-01-01T00:03:05Z", "9")));
   const later = (await readClaudeSessions(project, home, Date.parse("2026-01-01T01:00:00Z"))).transcripts.find((one) => one.session.id === "again")!;
   assert.deepEqual([later.session.origin, later.session.parentId, later.items.map((item) => item.text).join(" / "), later.forkKept], ["fork", "fork", "암호는 몇 글자지? / 9", "u1"]);
 });

@@ -4,7 +4,8 @@ import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { HOME } from "./home.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
-import type { Item, Project, Session } from "./model.ts";
+import type { Item, Project, Read, Session } from "./model.ts";
+import { geminiReads } from "./reads.ts";
 import { ms, oneLine, within } from "./util.ts";
 
 export function geminiHome(): string {
@@ -163,12 +164,13 @@ function fileChange(call: Record<string, unknown>, cwd: string): Change | undefi
   return { path: resolve(cwd, path), text, ...(operation && { operation }) };
 }
 
-interface Transcript { session: Session; items: Item[]; open: boolean }
+interface Transcript { session: Session; items: Item[]; open: boolean; reads: Read[] }
 
 function parse(doc: Record<string, unknown>, cwd: string, path: string, mtime: number): Transcript | undefined {
   const id = string(doc.sessionId);
   if (!id || !Array.isArray(doc.messages)) return;
   const items: Item[] = [];
+  const reads: Read[] = [];
   let turnId: string | null = null;
   let model: string | null = null;
   let open = false;
@@ -202,6 +204,7 @@ function parse(doc: Record<string, unknown>, cwd: string, path: string, mtime: n
         const callId = string(call?.id);
         const change = call && fileChange(call, cwd);
         if (callId && change) push("change:" + callId, "change", change.text, ms(call?.timestamp) || at, change);
+        for (const file of geminiReads(string(call?.name), call?.args, cwd)) reads.push({ sessionId: id, at: ms(call?.timestamp) || at, path: file });
       }
       if (calls.length) open = true;
       else if (text) open = false;
@@ -219,7 +222,7 @@ function parse(doc: Record<string, unknown>, cwd: string, path: string, mtime: n
       activity: "idle", nowFile: null, recordPath: path,
       counts: { prompts: items.filter((item) => item.kind === "prompt").length, answers: items.filter((item) => item.kind === "answer").length, changes: items.filter((item) => item.kind === "change").length },
     },
-    items, open,
+    items, open, reads,
   };
 }
 

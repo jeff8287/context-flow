@@ -158,10 +158,11 @@ async function reach(path: string, init?: RequestInit): Promise<Response> {
 
 /** What a line between two sessions says: how the one came out of the other, and how many pieces were sent along. */
 export function flowLabel(flow: Flow): string {
-  const ways = [...new Set(flow.links.filter((link) => link.kind !== "transfer" && link.kind !== "paste").map((link) => LINK[link.kind]))];
+  const ways = [...new Set(flow.links.filter((link) => link.kind !== "transfer" && link.kind !== "paste" && link.kind !== "read").map((link) => LINK[link.kind]))];
   const pieces = flow.links.filter((link) => link.kind === "transfer").length;
+  const reads = flow.links.filter((link) => link.kind === "read").length;
   const pastes = flow.links.filter((link) => link.kind === "paste").length;
-  return [...ways, pieces ? "조각 " + pieces : "", pastes ? "붙여넣기 " + pastes : "", flow.waiting.length ? "대기 " + flow.waiting.length : ""].filter(Boolean).join(" · ");
+  return [...ways, pieces ? "조각 " + pieces : "", reads ? "읽음 " + reads : "", pastes ? "붙여넣기 " + pastes : "", flow.waiting.length ? "대기 " + flow.waiting.length : ""].filter(Boolean).join(" · ");
 }
 
 /** Why a piece set to wait for a session will not go, or did not go, in a line. Empty when nothing stands in its way. */

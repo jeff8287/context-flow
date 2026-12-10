@@ -181,6 +181,12 @@ try {
   await open("dedupe");
   await shot("23-waiting");
 
+  // a file one session changed and another then read: the line between them, and what it says
+  await press(line("tests", "batch"));
+  await page.wait("[...document.querySelectorAll('#chat .ctx-card')].some((one) => one.textContent.includes('reserve.py'))", "읽은 파일의 카드가 열리지 않았습니다");
+  await note("읽음", "document.querySelector('#chat .ctx-card').innerText.replace(/\\s+/g, ' ')");
+  await shot("57-read");
+
   // 2. the paste the tool found, and what it rests on
   await press(line("cause", "tests"));
   await page.wait("document.querySelector('#chat .ctx-card') !== null", "붙여넣기 선의 카드가 열리지 않았습니다");
