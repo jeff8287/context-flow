@@ -12,6 +12,9 @@
 //                                   the one put there last first
 //   hidden.json                     the projects taken off the screen's list that are not this tool's to drop (the Codex
 //                                   sidebar's, or ones found from the folders): their ids, to be shown apart and put back
+//   worktrees.json                  the linked git worktrees sessions worked in, each with the repository it is of, as
+//                                   first seen, and its branch as last seen: a session that worked in one is of the
+//                                   repository's project also after the worktree was deleted (worktrees.ts)
 //   summaries/<id>.json             the summaries a session's agent wrote of its talk when the screen asked for one, to be
 //                                   handed on like a piece: the session, the item it was written after, and the text
 //   api-token                       the key a program on this computer (the Orca and Herdr plugins) shows to write through
@@ -129,6 +132,32 @@ export function hideProject(id: string, hidden: boolean): void {
   const part = join(home(), ".hidden.part"); // written whole or not at all
   writeFileSync(part, JSON.stringify(hidden ? [...rest, id] : rest) + "\n");
   renameSync(part, join(home(), "hidden.json"));
+}
+
+/** A linked worktree a session worked in: its folder, the main work tree of the repository it is of, its name in that
+ *  repository (the folder under .git/worktrees), and the branch checked out in it (null when none is). */
+export interface KeptWorktree { tree: string; repo: string; name: string; branch: string | null }
+
+/** The linked worktrees sessions worked in, as they were last seen. */
+export function readWorktrees(): KeptWorktree[] {
+  try {
+    const kept = JSON.parse(readFileSync(join(home(), "worktrees.json"), "utf8"));
+    if (!Array.isArray(kept)) return [];
+    return kept.filter((one) => typeof one?.tree === "string" && isAbsolute(one.tree) && typeof one.repo === "string" && isAbsolute(one.repo))
+      .map((one) => ({ tree: one.tree as string, repo: one.repo as string, name: typeof one.name === "string" ? one.name : "", branch: typeof one.branch === "string" ? one.branch : null }));
+  } catch {
+    return []; // none was ever seen
+  }
+}
+
+/** Keep a linked worktree as it is seen now, in the place of what was kept of the same folder. Says what is kept now. */
+export function keepWorktree(seen: KeptWorktree): KeptWorktree[] {
+  const kept = [...readWorktrees().filter((one) => one.tree !== seen.tree), seen];
+  mkdirSync(home(), { recursive: true });
+  const part = join(home(), ".worktrees.part"); // written whole or not at all
+  writeFileSync(part, JSON.stringify(kept, null, 1) + "\n");
+  renameSync(part, join(home(), "worktrees.json"));
+  return kept;
 }
 
 export function readTransfers(): Transfer[] {

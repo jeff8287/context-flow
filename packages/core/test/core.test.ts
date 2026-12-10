@@ -23,6 +23,7 @@ import { conclusionViews } from "../src/conclusions.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
+import { ofProject } from "../src/worktrees.ts";
 import { goneOf, talkOf } from "../src/read.ts";
 import { LABEL, servicePath, servicePlist } from "../src/service.ts";
 import { buildSnapshot, fileBeingChanged, findProjects, nearestProject, waitingOf } from "../src/snapshot.ts";
@@ -35,6 +36,9 @@ import { grown, Interest } from "../src/watch.ts";
 
 const scratchDir = mkdtempSync(join(tmpdir(), "context-flow-test-"));
 process.env.CONTEXT_FLOW_GEMINI_HOME = join(scratchDir, "gemini-home");
+// this tool's own files, where a test does not give it a folder of its own: never the person's (the worktrees seen are kept there)
+const ownHome = join(scratchDir, "own-home");
+process.env.CONTEXT_FLOW_HOME = ownHome;
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const session = (id: string, more: Partial<Session> = {}): Session => ({
   id, client: "codex", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
@@ -275,7 +279,7 @@ test("a piece set to wait goes with the next prompt of its session, once, and is
   const whole: string = JSON.parse(spawnSync("sh", [hook], { input: JSON.stringify({ session_id: "e", hook_event_name: "UserPromptSubmit", transcript_path: "/home/someone/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-e.jsonl" }),
     env: { ...process.env, CONTEXT_FLOW_HOME: home, CONTEXT_FLOW_NODE: process.execPath }, encoding: "utf8" }).stdout).hookSpecificOutput.additionalContext;
   assert.ok(whole.includes("\n" + long + "\n</context-piece>"));
-  delete process.env.CONTEXT_FLOW_HOME;
+  process.env.CONTEXT_FLOW_HOME = ownHome;
 });
 
 test("the hook answers Gemini CLI at BeforeAgent, and the Gemini app at the first call of its model in a turn", () => {
@@ -300,7 +304,7 @@ test("the hook answers Gemini CLI at BeforeAgent, and the Gemini app at the firs
   const cut: string = JSON.parse(run({ conversationId: "app", hookEventName: "PreInvocation", invocationNum: 0 })).injectSteps[0].systemMessage.systemMessage;
   assert.ok(cut.length <= 15000 && cut.length > 14000 && Buffer.byteLength(cut) < 48 * 1024, String(cut.length));
   assert.ok(cut.includes('<context-piece id="ca2"') && cut.endsWith("</context-piece>"));
-  delete process.env.CONTEXT_FLOW_HOME;
+  process.env.CONTEXT_FLOW_HOME = ownHome;
 });
 
 test("what a hook put with a prompt is read beside it in a Codex rollout, and ties the piece to that prompt", async () => {
@@ -729,7 +733,7 @@ test("pieces that wait can be taken to go with a message sent from here; the hoo
   assert.equal(existsSync(join(home, "pending", "b")), false);
   assert.deepEqual(readPending().map((one) => one.id), ["cf3"]);
   assert.deepEqual(readTransfers(), []); // whoever sent the message writes down what went; taking them does not
-  delete process.env.CONTEXT_FLOW_HOME;
+  process.env.CONTEXT_FLOW_HOME = ownHome;
 });
 
 test("a new session is begun by its own client, in the folder asked for, like a session of that client already there", async () => {
@@ -1065,7 +1069,7 @@ test("the basket is kept whole in one file, and nothing kept is an empty basket"
   writeBasket([]);
   assert.deepEqual(readBasket(), []);
   assert.deepEqual(readdirSync(process.env.CONTEXT_FLOW_HOME), ["basket.json"]); // no half-written file is left beside it
-  delete process.env.CONTEXT_FLOW_HOME;
+  process.env.CONTEXT_FLOW_HOME = ownHome;
 });
 
 // ---------- several projects on one map ----------
@@ -1163,7 +1167,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   const claude = join(scratchDir, "only-claude");
   const codex = join(scratchDir, "only-codex");
   const repo = join(base, "repo"); // a git work tree
-  const tree = join(base, "repo-tree"); // a linked work tree: what it holds is a .git file
+  const tree = join(base, "repo-tree"); // a linked worktree of repo: what it holds is a .git file, and it is of repo's project
   const desktop = join(repo, ".claude", "worktrees", "desktop");
   const deleted = join(repo, ".claude", "worktrees", "deleted");
   const notes = join(base, "notes"); // a folder that lies in no work tree but the "home" one's
@@ -1206,17 +1210,17 @@ test("where the Codex app has no projects, the folders the sessions worked in st
 
   const found = folderProjects(Date.now(), claude, codex);
   // a project a work tree (or a folder in none), the one worked in last first; a folder under a work tree is of that tree
-  assert.deepEqual(found.map((one) => [one.name, one.roots]), [["repo", [repo]], ["repo-tree", [tree]], ["notes", [notes]], ["cli", [cli]], ["only", [base]]]);
-  assert.ok(found.every((one) => /^dir-[0-9a-f]{12}$/.test(one.id)) && new Set(found.map((one) => one.id)).size === 5);
+  assert.deepEqual(found.map((one) => [one.name, one.roots]), [["repo", [repo]], ["notes", [notes]], ["cli", [cli]], ["only", [base]]]);
+  assert.ok(found.every((one) => /^dir-[0-9a-f]{12}$/.test(one.id)) && new Set(found.map((one) => one.id)).size === 4);
   // the folder the others lie under says which folders under it are theirs; none of the others holds another's
-  assert.deepEqual(found.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [], [cli, notes, repo, tree].sort()]);
+  assert.deepEqual(found.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [cli, notes, repo].sort()]);
   // so every session is of one project, and of one only
   const mine: Record<string, string[]> = {};
   for (const project of found) {
     const sessions = (await readClaudeSessions(project, claude, hour(6).getTime())).transcripts.map((one) => one.session.id);
     mine[project.name] = [...sessions, ...readCodexThreads(project, new Map(), codex).sessions.map((one) => one.id)].sort();
   }
-  assert.deepEqual(mine, { repo: ["in-deleted-worktree", "in-desktop", "in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
+  assert.deepEqual(mine, { repo: ["in-deleted-worktree", "in-desktop", "in-repo", "in-tree", "in-web", "t1"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
   // a new session of the outer project is not begun in a folder that is another project's
   const home = found.find((one) => one.name === "only")!;
   assert.deepEqual(freshPlan(home, [], { client: "claude", cwd: repo }), { error: "새 세션은 이 프로젝트의 폴더 안에서만 시작합니다" });
@@ -1228,7 +1232,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   try {
     // that is what there is to choose from while the Codex app has no projects
     forgetProjects();
-    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["repo", "repo-tree", "notes", "cli", "only"]]);
+    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["repo", "notes", "cli", "only"]]);
     // the screen is not told which folders are another project's: a snapshot's project is its name and its folders
     const made = await buildSnapshot(home, new Map(), hour(6).getTime(), [], [], { claude: new Map(), codexHolders: () => [], agyHolds: () => false });
     assert.deepEqual([Object.keys(made.snapshot.project).sort(), made.snapshot.sessions.map((one) => one.id)], [["id", "name", "roots"], ["at-home"]]);
@@ -1238,12 +1242,12 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     try {
       const at = "http://127.0.0.1:" + (await served.ready);
       const listed = (await (await fetch(at + "/api/projects")).json()) as { from: string; projects: Project[] };
-      assert.deepEqual([listed.from, listed.projects.map((one) => Object.keys(one).sort().join(" ") + ":" + one.name)], ["folders", ["repo", "repo-tree", "notes", "cli", "only"].map((name) => "id name roots:" + name)]);
+      assert.deepEqual([listed.from, listed.projects.map((one) => Object.keys(one).sort().join(" ") + ":" + one.name)], ["folders", ["repo", "notes", "cli", "only"].map((name) => "id name roots:" + name)]);
       const snap = (await (await fetch(at + "/api/snapshot?project=" + home.id)).json()) as Snapshot;
       assert.deepEqual(snap.sessions.map((one) => one.id), ["at-home"]);
       assert.ok(snap.notes.some((note) => note.startsWith("Codex 앱의 사이드바에 프로젝트가 없어서")));
       // a project is asked for by its folder or its name as well (the Codex thread there has no record to be read, and is left out)
-      assert.deepEqual(((await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot).sessions.map((one) => one.id).sort(), ["in-deleted-worktree", "in-desktop", "in-repo", "in-web"]);
+      assert.deepEqual(((await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot).sessions.map((one) => one.id).sort(), ["in-deleted-worktree", "in-desktop", "in-repo", "in-tree", "in-web"]);
     } finally {
       await served.close();
     }
@@ -1251,19 +1255,19 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     // in none of them follow, found as before and said to be found: the one worked in last first.
     writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
     const beside = readProjects();
-    assert.deepEqual([beside.from, beside.projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, Boolean(one.found)])], ["sidebar", [["side", [repo], false], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]]);
+    assert.deepEqual([beside.from, beside.projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, Boolean(one.found)])], ["sidebar", [["side", [repo], false], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]]);
     // the folder the others lie under says which folders under it are theirs, the sidebar project's among them
-    assert.deepEqual(beside.projects.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [], [cli, notes, repo, tree].sort()]);
+    assert.deepEqual(beside.projects.map((one) => (one.not ?? []).slice().sort()), [[], [], [], [cli, notes, repo].sort()]);
     // every session is of one project still: what worked under the sidebar project's folder is its own, as before
     const theirs: Record<string, string[]> = {};
     for (const project of beside.projects) {
       const sessions = (await readClaudeSessions(project, claude, hour(6).getTime())).transcripts.map((one) => one.session.id);
       theirs[project.id === "side" ? project.id : project.name] = [...sessions, ...readCodexThreads(project, beside.assigned, codex).sessions.map((one) => one.id)].sort();
     }
-    assert.deepEqual(theirs, { side: ["in-deleted-worktree", "in-desktop", "in-repo", "in-web", "t1"], "repo-tree": ["in-tree"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
+    assert.deepEqual(theirs, { side: ["in-deleted-worktree", "in-desktop", "in-repo", "in-tree", "in-web", "t1"], notes: ["in-notes"], cli: ["t2"], only: ["at-home"] });
     // the screen is told which ones were found, and the map of one says so, naming it
-    assert.deepEqual(beside.projects.map((one) => Object.keys(shown(one)).sort().join(" ")), ["id name roots", ...Array<string>(4).fill("found id name roots")]);
-    assert.deepEqual([foldersNote("sidebar", [beside.projects[0]]), foldersNote("sidebar", beside.projects.slice(0, 3))?.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘repo-tree’, ‘notes’)")], [undefined, true]);
+    assert.deepEqual(beside.projects.map((one) => Object.keys(shown(one)).sort().join(" ")), ["id name roots", ...Array<string>(3).fill("found id name roots")]);
+    assert.deepEqual([foldersNote("sidebar", [beside.projects[0]]), foldersNote("sidebar", beside.projects.slice(0, 3))?.startsWith("Codex 앱의 사이드바에 없는 폴더에서 찾은 프로젝트입니다(‘notes’, ‘cli’)")], [undefined, true]);
     // A Codex thread the app put in a project of its sidebar is that project's wherever it worked (a work tree Codex
     // made elsewhere): the folder it worked in is no project for that.
     const elsewhere = join(scratchDir, "only-elsewhere");
@@ -1272,12 +1276,12 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } }, "thread-project-assignments": { t3: { projectId: "side" } } }));
     forgetProjects();
     const put = readProjects();
-    assert.deepEqual(put.projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "repo-tree", "notes", "cli", "only"]);
+    assert.deepEqual(put.projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "notes", "cli", "only"]);
     assert.deepEqual(readCodexThreads(put.projects[0], put.assigned, codex).sessions.map((one) => one.id).sort(), ["t1", "t3"]);
     // (not put in a project, it is found by its folder like any other)
     writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [repo] } } }));
     forgetProjects();
-    assert.deepEqual(readProjects().projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "only-elsewhere", "repo-tree", "notes", "cli", "only"]);
+    assert.deepEqual(readProjects().projects.map((one) => (one.id === "side" ? one.id : one.name)), ["side", "only-elsewhere", "notes", "cli", "only"]);
     more.exec("delete from threads where id = 't3'");
     more.close();
     forgetProjects();
@@ -1293,13 +1297,13 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     keepFolder(join(scratchDir, "only-gone"), hour(2).getTime());
     keepFolder(newRepo, hour(6).getTime());
     keepFolder(plain, hour(7).getTime());
-    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true], ["repo-tree", [tree], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]);
+    assert.deepEqual(readProjects().projects.map((one) => [one.id === "side" ? one.id : one.name, one.roots, /^dir-/.test(one.id) || one.id === "side"]), [["side", [repo], true], ["only-plain", [plain], true], ["only-new", [newRepo], true], ["notes", [notes], true], ["cli", [cli], true], ["only", [base], true]]);
     // the kept ones are the ones the screen may drop again; the sidebar's and the ones found are not
-    assert.deepEqual(readProjects().projects.map((one) => (one.kept ? "kept" : one.found ? "found" : "")), ["", "kept", "kept", "found", "found", "found", "found"]);
+    assert.deepEqual(readProjects().projects.map((one) => (one.kept ? "kept" : one.found ? "found" : "")), ["", "kept", "kept", "found", "found", "found"]);
     // the project a session begun in a folder is of: the one it is in, kept or the sidebar's; of the ones found, the
     // one that is its work tree; or, in none, its work tree, not kept yet
     assert.deepEqual([projectFor(join(repo, "packages", "web")).project.id, projectFor(join(newRepo, "src")).project.name, projectFor(join(newRepo, "src")).known], ["side", "only-new", true]);
-    assert.deepEqual([projectFor(notes).project.name, projectFor(notes).known, projectFor(join(tree, "src")).project.name], ["notes", true, "repo-tree"]);
+    assert.deepEqual([projectFor(notes).project.name, projectFor(notes).known, projectFor(join(tree, "src")).project.id], ["notes", true, "side"]);
     // (a repository made under the folder of a project found from the folders is not of it: a project of its own)
     const inner = join(base, "inner");
     mkdirSync(join(inner, ".git"), { recursive: true });
@@ -1311,7 +1315,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     assert.deepEqual([unknown.known, unknown.project.roots, unknown.project.name], [false, [other], "only-other"]);
     process.env.CONTEXT_FLOW_PROJECTS = "folders";
     // found from the folders, a kept folder counts as a folder a session worked in when it was kept: of its work tree
-    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["only-plain", "only-new", "repo", "repo-tree", "notes", "cli", "only"]]);
+    assert.deepEqual([readProjects().from, readProjects().projects.map((one) => one.name)], ["folders", ["only-plain", "only-new", "repo", "notes", "cli", "only"]]);
     // there, a folder kept that sessions worked in is on the list for that, and is not the screen's to take off
     assert.deepEqual(readProjects().projects.filter((one) => one.kept).map((one) => one.name), ["only-plain", "only-new"]);
     // taken off, its folder is let go (and only it), and it is off the list
@@ -1322,7 +1326,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
     delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
     delete process.env.CONTEXT_FLOW_CODEX_HOME;
     delete process.env.CONTEXT_FLOW_PROJECTS;
-    delete process.env.CONTEXT_FLOW_HOME;
+    process.env.CONTEXT_FLOW_HOME = ownHome;
   }
   // where neither client was ever used there is nothing to choose from, and nothing is said of what is not there
   forgetProjects();
@@ -1330,6 +1334,105 @@ test("where the Codex app has no projects, the folders the sessions worked in st
   assert.deepEqual(readCodexThreads(home, new Map(), join(scratchDir, "no-codex")).notes, []);
   assert.deepEqual((await readClaudeSessions(home, join(scratchDir, "no-claude"))).notes, []);
 });
+
+test("a session that worked in a linked worktree is of its repository's project wherever the worktree lies, also once it was deleted, and says its branch", async () => {
+  forgetProjects();
+  // (by their real paths: a file under /var/folders, where the scratch folder lies, is taken for a scratch note and is in no overlap)
+  const real = realpathSync(scratchDir);
+  const base = join(real, "wt");
+  const claude = join(scratchDir, "wt-claude");
+  const codex = join(scratchDir, "wt-codex");
+  const work = join(base, "work"); // a folder of repositories, as a project of the Codex app's sidebar may be
+  const repo = join(work, "app"); // a repository
+  const lib = join(base, "lib"); // another, outside that folder
+  const trees = join(real, "wt-trees"); // where a tool that runs sessions side by side makes their worktrees
+  const fix = join(trees, "app-fix");
+  const gone = join(trees, "app-gone"); // deleted once it was seen
+  const lent = join(trees, "app-lib"); // named after app, and a worktree of lib
+  const linked = (tree: string, of: string, head: string) => {
+    const gitDir = join(of, ".git", "worktrees", tree.split("/").at(-1)!);
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), head);
+    mkdirSync(join(tree, "src"), { recursive: true });
+    writeFileSync(join(tree, ".git"), "gitdir: " + gitDir + "\n");
+  };
+  mkdirSync(join(repo, "src"), { recursive: true });
+  linked(fix, repo, "ref: refs/heads/fix/login\n");
+  linked(gone, repo, "ref: refs/heads/try/cache\n");
+  linked(lent, lib, "0123456789abcdef0123456789abcdef01234567\n"); // a commit checked out alone
+  const at = (minute: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + minute * 60_000).toISOString();
+  // a session of Claude Code that worked in a folder and changed a file, at that minute
+  const session = (id: string, cwd: string, file: string, minute: number) => {
+    const dir = join(claude, "projects", folderName(cwd));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, id + ".jsonl"),
+      line({ type: "user", uuid: id + "-u", cwd, timestamp: at(minute), message: { role: "user", content: id + "의 요청" } }) +
+      line({ type: "assistant", uuid: id + "-a", cwd, timestamp: at(minute), message: { role: "assistant", model: "m", stop_reason: "tool_use", content: [{ type: "tool_use", name: "Edit", input: { file_path: file } }] } }) +
+      line({ type: "user", cwd, timestamp: at(minute + 1), message: { role: "user", content: [{ type: "tool_result", content: "ok" }] }, toolUseResult: { filePath: file, structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-x", "+y"] }] } }) +
+      line({ type: "assistant", cwd, timestamp: at(minute + 1), message: { role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "text", text: "고쳤습니다" }] } }));
+  };
+  session("in-repo", repo, join(repo, "src", "login.ts"), 0);
+  session("in-fix", fix, join(fix, "src", "login.ts"), 10);
+  session("in-gone", join(gone, "src"), join(gone, "src", "login.ts"), 20); // in a folder of the worktree
+  session("in-lib", lent, join(lent, "src", "login.ts"), 30);
+  mkdirSync(codex, { recursive: true });
+  const db = new DatabaseSync(join(codex, "state_5.sqlite"));
+  db.exec("create table threads (id text primary key, rollout_path text, cwd text, title text, name text, model text, created_at_ms integer, updated_at_ms integer, thread_source text, source text, archived integer, first_user_message text, attached_thread_parent_id text); create table thread_spawn_edges (parent_thread_id text, child_thread_id text);");
+  db.prepare("insert into threads (id, cwd, title, created_at_ms, updated_at_ms, archived) values (?, ?, ?, ?, ?, 0)").run("t-fix", join(fix, "src"), "worktree에서", Date.parse(at(5)), Date.parse(at(5)));
+  db.close();
+  process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
+  process.env.CONTEXT_FLOW_CODEX_HOME = codex;
+  process.env.CONTEXT_FLOW_HOME = join(scratchDir, "wt-flow");
+  process.env.CONTEXT_FLOW_PROJECTS = "folders";
+  const live: Live = { claude: new Map(), codexHolders: () => [], agyHolds: () => false };
+  const later = Date.parse("2026-01-02T00:00:00Z");
+  try {
+    // found from the folders, a repository is one project with its worktrees, wherever they lie; one named after
+    // another repository is of the one it is a worktree of
+    const found = () => readProjects().projects.map((one) => [one.name, one.roots]);
+    assert.deepEqual(found(), [["lib", [lib]], ["app", [repo]]]);
+    const app = readProjects().projects[1];
+    assert.deepEqual(readCodexThreads(app, new Map(), codex).sessions.map((one) => one.id), ["t-fix"]);
+    const made = await buildSnapshot(app, new Map(), later, [], [], live);
+    // each says the worktree it worked in and the branch checked out there
+    assert.deepEqual(made.snapshot.sessions.map((one) => [one.id, one.worktree ?? null]), [["in-repo", null], ["in-fix", { name: "app-fix", branch: "fix/login" }], ["in-gone", { name: "app-gone", branch: "try/cache" }]]);
+    // the file each changed in its own worktree is one file of the repository, changed by all three at once
+    assert.deepEqual(made.snapshot.overlaps.map((one) => [one.path, one.touches.map((touch) => touch.sessionId), one.close?.length]), [["src/login.ts", ["in-repo", "in-fix", "in-gone"], 3]]);
+    const other = await buildSnapshot(readProjects().projects[0], new Map(), later, [], [], live);
+    assert.deepEqual(other.snapshot.sessions.map((one) => [one.id, one.worktree ?? null]), [["in-lib", { name: "app-lib", branch: null }]]);
+    // a map of the worktree itself says no branch: every session on it has the same one
+    const ofTree = await buildSnapshot({ id: "fix", name: "app-fix", roots: [fix] }, new Map(), later, [], [], live);
+    assert.deepEqual(ofTree.snapshot.sessions.map((one) => [one.id, one.worktree ?? null]), [["in-fix", null]]);
+    // what was seen is kept: a session of a worktree deleted since is of the repository still, with the branch it had
+    rmSync(gone, { recursive: true });
+    forgetProjects();
+    assert.deepEqual(found(), [["lib", [lib]], ["app", [repo]]]);
+    const after = await buildSnapshot(readProjects().projects[1], new Map(), later, [], [], live);
+    assert.deepEqual(after.snapshot.sessions.map((one) => [one.id, one.worktree?.branch ?? null]), [["in-repo", null], ["in-fix", "fix/login"], ["in-gone", "try/cache"]]);
+    assert.deepEqual(after.snapshot.overlaps.map((one) => one.path), ["src/login.ts"]);
+    // With projects in the Codex app's sidebar, a session of a worktree is of the one its repository lies in, though
+    // the worktree lies outside it: the worktrees are no projects found beside it
+    delete process.env.CONTEXT_FLOW_PROJECTS;
+    writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({ "local-projects": { side: { name: "사이드바의 것", rootPaths: [work] } } }));
+    forgetProjects();
+    const beside = readProjects();
+    assert.deepEqual(beside.projects.map((one) => [one.id === "side" ? one.id : one.name, Boolean(one.found)]), [["side", false], ["lib", true]]);
+    assert.deepEqual((await readClaudeSessions(beside.projects[0], claude, later)).transcripts.map((one) => one.session.id).sort(), ["in-fix", "in-gone", "in-repo"]);
+    assert.deepEqual(readCodexThreads(beside.projects[0], beside.assigned, codex).sessions.map((one) => one.id), ["t-fix"]);
+    // A project of the worktree itself (or of a folder in it) has what was done there too; one whose folder holds the
+    // worktree and not the repository has none of it
+    assert.deepEqual([ofProject(join(fix, "src"), { roots: [fix] }), ofProject(join(fix, "src"), { roots: [join(fix, "src")] }), ofProject(join(fix, "src"), { roots: [trees] })], [true, true, false]);
+    // and a session begun in a worktree from the screen is of the project its repository lies in
+    assert.deepEqual([projectFor(join(fix, "src")).project.id, nearestProject(fix, beside.projects)?.id, projectFor(lent).project.name], ["side", "side", "lib"]);
+  } finally {
+    delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
+    delete process.env.CONTEXT_FLOW_CODEX_HOME;
+    delete process.env.CONTEXT_FLOW_PROJECTS;
+    process.env.CONTEXT_FLOW_HOME = ownHome;
+    forgetProjects();
+  }
+});
+
 
 test("a bundle keeps where tiles were put, and which project each session is of when it is taken from several", () => {
   const { snapshot, bodies } = madeUp();
@@ -1405,7 +1508,7 @@ test("what a hook or a server left half done is cleared away: a piece taken and 
     assert.deepEqual(readdirSync(join(home, "pieces")), []);
     assert.deepEqual(readPending().map((one) => one.id), ["cf1", "cf3", "cf4"]); // what waits is never cleared away, however long it waits
   } finally {
-    delete process.env.CONTEXT_FLOW_HOME;
+    process.env.CONTEXT_FLOW_HOME = ownHome;
   }
 });
 test("a screen is told of changes to the records of its own sessions, of a record it does not know once, and of pieces and of what processes say always", () => {
@@ -1474,7 +1577,7 @@ test("the files sent along with a message are kept under names that stay in thei
     assert.equal(existsSync(old), false);
     assert.equal(existsSync(kept.dir!), false);
   } finally {
-    if (before === undefined) delete process.env.CONTEXT_FLOW_HOME;
+    if (before === undefined) process.env.CONTEXT_FLOW_HOME = ownHome;
     else process.env.CONTEXT_FLOW_HOME = before;
   }
 });
@@ -1791,7 +1894,7 @@ test("the pictures that went with a request are read from the client's record, w
     assert.equal(uploadedFile(join(dirname(kept), "link.png")), null);
     assert.equal(uploadedFile(dirname(kept)), null); // a folder is not a file
   } finally {
-    if (before === undefined) delete process.env.CONTEXT_FLOW_HOME;
+    if (before === undefined) process.env.CONTEXT_FLOW_HOME = ownHome;
     else process.env.CONTEXT_FLOW_HOME = before;
   }
 });

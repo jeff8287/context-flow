@@ -21,6 +21,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 | 무엇 | 어디서 | 자세히 | PR |
 |---|---|---|---|
+| linked worktree에서 일한 세션은 타일 아래 줄과 대화창 머리에 브랜치가 나옵니다. 마우스를 올리면 worktree 이름도 나옵니다 | 지도, 대화창 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법', 2절 '지도' | [#123](https://github.com/jeff8287/context-flow/issues/123) |
 | 처음 열면 둘러보기를 권합니다. 예시 프로젝트로 Claude와 ChatGPT를 흉내 낸 화면에서 일을 여러 세션에 나눈 뒤, 맥락 흐름에서 지도 읽기, 역추적, 조각 끌어다 넘기기, 확대, 포크, 새 세션, 시간 흐름을 단계마다 안내를 따라 해 봅니다. 내 기록은 읽지 않습니다 | 처음 열 때 뜨는 창, 지도 왼쪽 위 ? 단추 | [TOUR.md](TOUR.md) | |
 | 대화에서 고른 글을 결론으로 표시하고, 같은 세션의 앞 결론을 대신한다고 적을 수 있습니다. 결론마다 받은 세션, 지난 결론만 받은 세션, 받지 않은 세션을 보이고, 지난 결론만 받은 세션의 타일에 표시를 답니다. 새 결론은 고른 세션들에 한 번에 걸어 둡니다 | 고른 글의 '결론' 단추, 결론 카드, 지도 | [USAGE.md](USAGE.md) 3절 '결론 표시', [DEMO.md](DEMO.md#20-고친-결론을-아직-받지-않은-세션을-찾는다) | [#128](https://github.com/jeff8287/context-flow/issues/128) |
 | 어떤 선에도 닿지 않는 세션을 일한 폴더별로 묶고(둘 이상이면 테와 이름), 같은 때 작업한 세션을 한 줄에 시작한 차례로 띠 위에 놓습니다 | 지도 | [USAGE.md](USAGE.md) 2절 '지도', [WHY.md](WHY.md#39-지도의-꼴) 3.9절 | [#127](https://github.com/jeff8287/context-flow/issues/127) |
@@ -77,6 +78,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Claude 앱 Code 탭에서 worktree로 연 세션(Codex 사이드바가 없을 때) | worktree(`.claude/worktrees/<이름>`)마다 따로 프로젝트가 됐습니다 | 본 저장소 프로젝트에 나옵니다 | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 | Codex의 승인 검토 스레드만 일한 폴더(사이드바가 없을 때) | 세션이 하나도 없는 프로젝트로 목록에 나왔습니다 | 프로젝트로 치지 않습니다 | [#101](https://github.com/jeff8287/context-flow/issues/101) |
 | 다른 창(Gemini 앱, 터미널의 agy CLI)에서 허락을 기다리거나 오래 걸리는 명령을 돌리는 대화 | 2분 조용하면 '답 기다림'으로 떨어졌고, 이 화면에서 말을 보낼 수 있었습니다 | 그 클라이언트가 살아 있는 동안 '작업 중'이고, 허락을 기다리면 '!'와 '허용 기다림', 알림이 나옵니다. 그 턴이 끝날 때까지 보내기는 막힙니다. Gemini CLI는 전과 같습니다 | [#109](https://github.com/jeff8287/context-flow/issues/109) |
+| 본 저장소 밖에 만든 linked worktree(`git worktree add ../<이름>`, Codex 앱의 `~/.codex/worktrees/…`, Orca 같은 도구가 만든 것)에서 일한 세션 | worktree마다 따로 프로젝트가 됐고, 본 저장소가 사이드바에 있어도 '사이드바에 없는 폴더'로 나왔습니다. 다른 worktree에서 같은 파일을 고친 것은 같은 파일 겹침으로 잡히지 않았습니다 | 본 저장소가 든 프로젝트에 나오고, worktree를 지운 뒤에도 그렇습니다. 같은 파일 겹침은 저장소 안의 경로로 견줍니다 | [#123](https://github.com/jeff8287/context-flow/issues/123) |
 
 ## 알아 둘 것
 

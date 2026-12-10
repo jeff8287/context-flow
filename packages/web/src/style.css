@@ -223,6 +223,8 @@ button { cursor: pointer; }
 .tile-status span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* the state is said in full; only at work does it give way, by what is being worked on */
 .tile:not(.running) .tile-status { flex: none; }
+/* the branch of the worktree a session worked in: gives way first when the line is full */
+.tile-branch { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
 /* the small marks, side by side in one pill */
 .tile-marks { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 5px 0 4px; border-radius: 9px; background: color-mix(in srgb, currentColor 13%, transparent); font-size: 10.5px; font-weight: 600; }
 .chipx { display: inline-flex; align-items: center; gap: 2px; border-radius: 5px; }

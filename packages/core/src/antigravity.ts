@@ -13,7 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { geminiHome } from "./gemini.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
 import type { Item, Project, Session } from "./model.ts";
-import { ms, oneLine, within } from "./util.ts";
+import { ms, oneLine } from "./util.ts";
+import { ofProject } from "./worktrees.ts";
 
 export function antigravityHome(): string {
   return process.env.CONTEXT_FLOW_ANTIGRAVITY_HOME || join(geminiHome(), "antigravity");
@@ -233,7 +234,7 @@ export function readAntigravitySessions(project: Project, home = antigravityHome
   let unread = 0;
   let skipped = 0;
   for (const summary of summaries(home)) {
-    const cwd = summary.folders.find((folder) => within(folder, project));
+    const cwd = summary.folders.find((folder) => ofProject(folder, project));
     if (!cwd) continue;
     if (!kept(home, summary, ".db")) {
       if (kept(home, summary, ".pb")) unread += 1;

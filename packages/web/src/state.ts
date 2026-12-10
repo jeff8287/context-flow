@@ -142,6 +142,11 @@ export function projName(project: Project): string {
   return above ? project.name + " (" + above + ")" : project.name;
 }
 
+/** What is said of the linked worktree a session worked in: the branch checked out there, and the worktree's name. */
+export function branchWords(worktree: { name: string; branch: string | null }): string {
+  return worktree.branch ? "브랜치 " + worktree.branch + " (worktree " + worktree.name + ")" : "worktree " + worktree.name + " (브랜치 없이 커밋에 고정)";
+}
+
 /** Whether the server answered the last thing asked of it; main.ts says so on the screen when it did not. */
 export const net = { down: false, changed: () => {} };
 async function reach(path: string, init?: RequestInit): Promise<Response> {

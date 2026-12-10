@@ -219,14 +219,17 @@ export function recordedLinks(sessions: Session[], before: Map<string, string> =
 const HALF_HOUR = 30 * 60 * 1000;
 
 /** Files that more than one session changed. A session's changes to a file within half an hour count as one touch;
- *  two sessions' changes within half an hour of each other are a stretch of changing it at once (close). */
-export function overlaps(items: Item[], project: Project): Overlap[] {
+ *  two sessions' changes within half an hour of each other are a stretch of changing it at once (close). pathOf: the
+ *  path a change is compared by (snapshot.ts gives a file in a linked worktree its place in the repository's main work
+ *  tree, so that two worktrees' changes to one file are one file's). */
+export function overlaps(items: Item[], project: Project, pathOf: (path: string, item: Item) => string = (path) => path): Overlap[] {
   const byPath = new Map<string, Item[]>();
   for (const item of items) {
     if (item.kind !== "change" || !item.path || scratch(item.path)) continue;
-    const list = byPath.get(item.path) ?? [];
+    const path = pathOf(item.path, item);
+    const list = byPath.get(path) ?? [];
     list.push(item);
-    byPath.set(item.path, list);
+    byPath.set(path, list);
   }
   const out: Overlap[] = [];
   for (const [path, list] of byPath) {

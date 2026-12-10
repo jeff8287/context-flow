@@ -57,6 +57,9 @@ export interface Session {
   needs?: "approval" | "input";
   /** The file being changed most recently, when the session is running. */
   nowFile: string | null;
+  /** When it worked in a linked git worktree: the worktree's name in its repository, and the branch checked out there
+   *  (as now, or as last seen when the worktree was deleted; null when none is). */
+  worktree?: { name: string; branch: string | null };
   recordPath: string | null;
   counts: { prompts: number; answers: number; changes: number };
 }
