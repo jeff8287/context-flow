@@ -26,6 +26,9 @@ export interface Built {
   gone: Map<string, Item[][]>;
   /** Every item of those stretches, by id: a piece can be cut from one and sent on, as from any other item. */
   left: Map<string, Item>;
+  /** For a fork: the request of its parent it was made before, where the records say (links.ts, forkedBefore). What
+   *  pastes were looked for with; scripts/paste-eval.ts looks for them again, by other rules, with it. */
+  before: Map<string, string>;
 }
 
 /** What a prompt asks, for its label: the desktop app puts the files and the selection it attaches before the request itself. */
@@ -249,6 +252,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
     bodies,
     gone,
     left,
+    before,
   };
 }
 

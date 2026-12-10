@@ -1519,7 +1519,7 @@ test("what Orca knows of the worktrees it made is read from its CLI, and from it
 
 test("a session's context, for another program: what came into it and went out of it, what waits, and who changed the same files, each with how it is known", () => {
   const { snapshot, bodies } = madeUp();
-  const made = { snapshot, bodies, gone: new Map(), left: new Map() };
+  const made = { snapshot, bodies, gone: new Map(), left: new Map(), before: new Map() };
   const of = (id: string) => contextOf(made, snapshot.sessions.find((one) => one.id === id)!, "http://127.0.0.1:8801");
   const b = of("b");
   assert.deepEqual([b.session.id, b.session.project, b.open], ["b", { id: "p", name: "app" }, "http://127.0.0.1:8801/?session=b"]);

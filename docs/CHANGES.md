@@ -101,4 +101,5 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 - PR마다 타입 검사, 시험, 빌드가 돕니다([#7](https://github.com/jeff8287/context-flow/pull/7)). 시험은 60개이고 모두 지어낸 기록으로 돕니다.
 - 데모의 그림을 `npm run demo:shots`로 다시 찍습니다. DEMO.md의 단계를 헤드리스 Chrome으로 차례대로 눌러 가며 찍으므로, 그림이 지금 화면과 같고 따라 하기의 단계가 실제로 되는지도 함께 확인됩니다. 이 명령으로 단계 그림을 모두 지금 화면으로 다시 찍었습니다. 데모의 Codex 대역이 화면의 서버가 스레드 목록을 읽는 순간과 겹치면 승인 뒤에 끝나 버리던 것도 고쳤습니다([#36](https://github.com/jeff8287/context-flow/pull/36)).
 - Linux 컨테이너처럼 root로 도는 곳에서 `demo:shots`가 Chromium을 띄우지 못하던 것을 고쳤습니다. Chrome이 뜨지 않으면 Chrome이 남긴 말을 함께 알려 주고 뒷정리를 합니다([#39](https://github.com/jeff8287/context-flow/pull/39)).
+- 붙여넣기 찾기의 정확도를 재는 스크립트(`scripts/paste-eval.ts`, `scripts/clipboard-log.ts`)와 절차를 더했습니다. 판정할 표본과 판정 페이지를 만들고, 두 사람의 판정에서 정밀도와 코헨 카파를, 클립보드 기록에서 재현율을 내고, 기준을 바꿔 가며 그립니다([PASTE-EVAL.md](PASTE-EVAL.md), [#131](https://github.com/jeff8287/context-flow/issues/131)).
 - 실제 클라이언트로 확인한 것과 하지 못한 것은 [WHY.md의 6절](WHY.md#6-한계와-확인하지-못한-것)에 날짜와 함께 적어 두었습니다.

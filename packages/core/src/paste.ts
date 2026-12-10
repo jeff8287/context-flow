@@ -23,6 +23,17 @@ const PARTS = 8;
  *  sessions of one computer were given more than once (#122), 28 of 33 came within this of the one before. */
 export const SAME_WITHIN = 30 * 60_000;
 
+/** What makes the text a prompt shares with another session's item a paste: how many letters in all (min), how long
+ *  one unbroken stretch of them (long), and whether the text is flattened first (flatten: as a screen shows it). The
+ *  map draws by RULE; scripts/paste-eval.ts tries others against what people judged (#131). */
+export interface PasteRule { min: number; long: number; flatten: boolean }
+export const RULE: PasteRule = { min: MIN, long: LONG, flatten: true };
+
+/** The text matched for an item, and where each of its letters stood: flattened, or as it was. */
+function shaped(text: string, kind: ItemKind, flatten: boolean): { text: string; raw: Uint32Array } {
+  return flatten ? flat(text, kind) : { text, raw: Uint32Array.from({ length: text.length }, (_, at) => at) };
+}
+
 /** Text with what a screen does not show taken out, and for each letter left, where it stood. */
 export function flat(text: string, kind: ItemKind): { text: string; raw: Uint32Array } {
   const out = new Uint16Array(text.length);
@@ -80,11 +91,12 @@ const flats = new Map<string, { size: number; text: string }>();
  *  map there is more that a prompt may have been pasted from. */
 const keptIn = new Map<string, Map<string, { size: number; links: Link[] }>>();
 
-function flatOf(item: Item): string {
-  const have = flats.get(item.id);
+function flatOf(item: Item, flatten = true): string {
+  const key = flatten ? item.id : "as-is:" + item.id;
+  const have = flats.get(key);
   if (have && have.size === item.text.length) return have.text;
-  const made = flat(item.kind === "prompt" ? typedPart(item.text) : item.text, item.kind).text;
-  flats.set(item.id, { size: item.text.length, text: made });
+  const made = shaped(item.kind === "prompt" ? typedPart(item.text) : item.text, item.kind, flatten).text;
+  flats.set(key, { size: item.text.length, text: made });
   return made;
 }
 
@@ -97,10 +109,13 @@ function topIn(byId: Map<string, Session>, id: string): string {
 
 /** A link for each stretch of a prompt that was said or changed earlier in another session. What was found for a
  *  prompt is kept while the recorded items it points to remain visible. Gemini can rewrite its record on rewind.
- *  before: for a fork, the request of its parent that it was made before, where that is known (links.ts). */
-export function pasteLinks(items: Item[], sessions: Session[], scope = "", before: Map<string, string> = new Map()): Link[] {
-  let kept = keptIn.get(scope);
-  if (!kept) keptIn.set(scope, (kept = new Map()));
+ *  before: for a fork, the request of its parent that it was made before, where that is known (links.ts). rule: what
+ *  counts as a paste (the map's, unless another is being tried). */
+export function pasteLinks(items: Item[], sessions: Session[], scope = "", before: Map<string, string> = new Map(), rule: PasteRule = RULE): Link[] {
+  const room = scope + "|" + rule.min + "|" + rule.long + "|" + rule.flatten; // what was found by one rule is no answer for another
+  let kept = keptIn.get(room);
+  if (!kept) keptIn.set(room, (kept = new Map()));
+  const flatOne = (item: Item) => flatOf(item, rule.flatten);
   const byId = new Map(sessions.map((session) => [session.id, session]));
   // a subagent or a side talk is part of the session it hangs off: text does not move by going between them
   const topOf = (id: string) => topIn(byId, id);
@@ -131,7 +146,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
     // every window of every prompt, and which prompts hold it: a fresh prompt is matched through it, and any prompt
     // tells whether an agent was only saying back what a person had typed
     const index = new Map<string, number[]>(); // window -> [prompt, place, prompt, place, …]
-    const texts = prompts.map(flatOf);
+    const texts = prompts.map(flatOne);
     texts.forEach((text, t) => {
       for (let q = 0; q + K <= text.length; q += 1) {
         if (q && text.charCodeAt(q - 1) !== 32) continue;
@@ -145,7 +160,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
     const hits: { s: number; p: number; window: string }[] = [];
     const spread = new Map<string, Map<string, number>>(); // when each session first said a window
     sources.forEach((source, s) => {
-      const text = flatOf(source);
+      const text = flatOne(source);
       for (let p = 0; p + K <= text.length; p += 1) {
         if (p && text.charCodeAt(p - 1) !== 32) continue;
         const window = text.substr(p, K);
@@ -193,7 +208,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
         per.set(hit.s, segs);
         if (segs.some((seg) => seg.p0 - seg.q0 === hit.p - q && q >= seg.q0 && q < seg.q1)) continue; // inside a stretch already grown
         const a = texts[t];
-        const b = flatOf(source);
+        const b = flatOne(source);
         let q0 = q;
         let p0 = hit.p;
         while (q0 > 0 && p0 > 0 && a.charCodeAt(q0 - 1) === b.charCodeAt(p0 - 1)) { q0 -= 1; p0 -= 1; }
@@ -215,14 +230,14 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
         for (const seg of segs) for (let q = seg.q0; q < seg.q1; q += 1) if (!seen[q]) { seen[q] = 1; if (!taken || !taken[q]) count += 1; }
         return count;
       };
-      let left = [...per].map(([s, segs]) => ({ s, segs, all: cover(segs) })).filter((one) => one.all >= MIN && one.segs.some((seg) => seg.q1 - seg.q0 >= LONG));
+      let left = [...per].map(([s, segs]) => ({ s, segs, all: cover(segs) })).filter((one) => one.all >= rule.min && one.segs.some((seg) => seg.q1 - seg.q0 >= rule.long));
       const taken = new Uint8Array(length);
       const links: Link[] = [];
-      let promptFlat: ReturnType<typeof flat> | null = null;
+      let promptFlat: ReturnType<typeof shaped> | null = null;
       while (left.length) {
         // The most of the prompt that is not yet accounted for; among items that account for about as much, the one
         // that said it first: where the text first appeared, not a later copy of it.
-        const scored = left.map((one) => ({ ...one, gain: cover(one.segs, taken) })).filter((one) => one.gain >= MIN);
+        const scored = left.map((one) => ({ ...one, gain: cover(one.segs, taken) })).filter((one) => one.gain >= rule.min);
         if (!scored.length) break;
         const most = Math.max(...scored.map((one) => one.gain));
         const near = scored.filter((one) => one.gain >= most * 0.9).sort((x, y) => sources[x.s].at - sources[y.s].at);
@@ -232,8 +247,8 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
         left = left.filter((one) => one.s !== pick.s);
         if (given?.has(pick.s)) continue; // the session had this from the start: nothing was carried into it
         const source = sources[pick.s];
-        promptFlat ??= flat(typedPart(prompt.text), "prompt");
-        const sourceFlat = flat(source.text, source.kind);
+        promptFlat ??= shaped(typedPart(prompt.text), "prompt", rule.flatten);
+        const sourceFlat = shaped(source.text, source.kind, rule.flatten);
         const segs = [...pick.segs].sort((x, y) => y.q1 - y.q0 - (x.q1 - x.q0));
         const range = (map: Uint32Array, from: number, to: number): [number, number] => [map[from], map[to - 1] + 1];
         const parts = segs.slice(0, PARTS).map((seg) => ({ from: range(sourceFlat.raw, seg.p0, seg.p1), to: range(promptFlat!.raw, seg.q0, seg.q1) }));
