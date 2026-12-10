@@ -58,13 +58,20 @@ const LANE = 7; // between two lines side by side
 
 async function load() {
   try {
-    map = await request("map.read");
-    // the heads of what was said come in parts, since a big project's are more than one answer holds
-    map.items = [];
-    for (let from = map.made ? 0 : null; from !== null; ) {
-      const part = await request("items.read", { made: map.made, from });
-      map.items.push(...part.items);
-      from = part.next;
+    const read = await request("map.read");
+    if (read.away && map?.project && map.folder === read.folder) {
+      // the server did not answer: the map of this folder read last stays, with why above it, until the worker says the
+      // server is back
+      map.note = read.note;
+    } else {
+      map = read;
+      // the heads of what was said come in parts, since a big project's are more than one answer holds
+      map.items = [];
+      for (let from = map.made ? 0 : null; from !== null; ) {
+        const part = await request("items.read", { made: map.made, from });
+        map.items.push(...part.items);
+        from = part.next;
+      }
     }
   } catch (error) {
     map = { note: error.message };
