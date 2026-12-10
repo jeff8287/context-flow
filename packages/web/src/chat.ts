@@ -683,11 +683,11 @@ export function closeChat() {
   act.render();
 }
 
-function chip(sign: string, kind: string, id: string): HTMLElement {
+function chip(sign: string, kind: string, id: string, item?: string): HTMLElement {
   const made = h("button", "tie-chip");
   made.append(sign + " " + kind, h("b", "", name(id)));
-  made.title = "이 세션의 대화 열기";
-  made.onclick = () => act.openChat(id);
+  made.title = item ? "이 세션의 대화를 그 요청에서 열기" : "이 세션의 대화 열기";
+  made.onclick = () => act.openChat(id, item);
   made.onpointerenter = () => act.hover(id);
   made.onpointerleave = () => act.hover(null);
   return made;
@@ -699,6 +699,11 @@ function ties(session: Session): HTMLElement {
   for (const flow of state.graph.flows) {
     if (flow.to === session.id) box.append(chip("←", flowLabel(flow), flow.from));
     if (flow.from === session.id) box.append(chip("→", flowLabel(flow), flow.to));
+  }
+  // sessions given the same request: each opens at it, where its answer follows
+  for (const one of state.graph.same) {
+    if (!one.members.some((member) => member.sessionId === session.id)) continue;
+    for (const member of one.members) if (member.sessionId !== session.id) box.append(chip("=", "같은 요청", member.sessionId, member.itemId));
   }
   // sessions that changed the same files: one button that puts them on the map, where the tie is drawn
   const shares = state.graph.shares.filter((share) => share.a === session.id || share.b === session.id);
@@ -748,30 +753,47 @@ function waysFrom(item: Said): { sessionId: string; itemId: string; at: number }
   return out.length > 1 ? out.map((one) => ({ ...one, at: heads.get(one.itemId)?.at ?? 0 })).sort((a, b) => a.at - b.at) : [];
 }
 
-/** Under a request from which the talk went on in more than one way: which of them this is, and the steps to the others. */
-function waysBar(item: Said): HTMLElement | null {
-  const ways = waysFrom(item);
-  const here = ways.findIndex((one) => one.itemId === item.id);
-  if (here === -1) return null;
+/** Steps between one place in the talks of several sessions: which of them this is, and the ones before and after it.
+ *  head: what the places are, before the steps (none: only the steps). */
+function stepBar(places: { sessionId: string; itemId: string }[], here: number, words: { back: string; on: string; count: string; head?: string }): HTMLElement {
   const bar = h("div", "ways");
+  if (words.head) bar.append(h("b", "", words.head));
   const step = (by: number, sign: string, label: string) => {
-    const to = ways[here + by];
+    const to = places[here + by];
     const made = h("button", "", sign);
     made.type = "button";
     made.disabled = !to;
     made.setAttribute("aria-label", label);
     if (to) {
-      made.title = label + ": ‘" + flat(name(to.sessionId), 40) + "’";
+      const client = state.sessions.get(to.sessionId)?.client;
+      made.title = label + ": ‘" + flat(name(to.sessionId), 40) + "’" + (client ? " · " + CLIENT[client] : "");
       made.onclick = () => act.openChat(to.sessionId, to.itemId);
       made.onpointerenter = () => act.hover(to.sessionId);
       made.onpointerleave = () => act.hover(null);
     }
     return made;
   };
-  const count = h("span", "", here + 1 + "/" + ways.length);
-  count.title = "이 자리에서 대화가 " + ways.length + "갈래로 이어졌습니다. 요청을 고쳐 보내거나 세션을 갈라 낸 것입니다. 넘기면 그 갈래의 세션이 열립니다";
-  bar.append(step(-1, "‹", "앞 갈래"), count, step(1, "›", "다음 갈래"));
+  const count = h("span", "", here + 1 + "/" + places.length);
+  count.title = words.count;
+  bar.append(step(-1, "‹", words.back), count, step(1, "›", words.on));
   return bar;
+}
+
+/** Under a request from which the talk went on in more than one way: which of them this is, and the steps to the others. */
+function waysBar(item: Said): HTMLElement | null {
+  const ways = waysFrom(item);
+  const here = ways.findIndex((one) => one.itemId === item.id);
+  if (here === -1) return null;
+  return stepBar(ways, here, { back: "앞 갈래", on: "다음 갈래", count: "이 자리에서 대화가 " + ways.length + "갈래로 이어졌습니다. 요청을 고쳐 보내거나 세션을 갈라 낸 것입니다. 넘기면 그 갈래의 세션이 열립니다" });
+}
+
+/** Under a request that was typed into other sessions too: which of them this is, and the steps to the others, where
+ *  each one's answer to it follows. In the order the request was said. */
+function sameBar(item: Said): HTMLElement | null {
+  const one = state.graph.same.find((group) => group.members.some((member) => member.itemId === item.id));
+  if (!one) return null;
+  const here = one.members.findIndex((member) => member.itemId === item.id);
+  return stepBar(one.members, here, { head: "같은 요청", back: "앞 세션", on: "다음 세션", count: "같은 요청을 세션 " + one.members.length + "개에 30분 안에 보냈습니다. 넘기면 그 세션의 같은 요청이 열리고, 그 아래에 그 세션의 답이 있습니다" });
 }
 
 function bubble(item: Said, who: "user" | "agent"): HTMLElement {
@@ -802,8 +824,7 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   carries(grab, () => { const spec = specOf(item.id, 0, whole()); return spec ? [spec] : []; });
   acts.append(grab);
   made.append(acts);
-  const ways = who === "user" ? waysBar(item) : null;
-  if (ways) made.append(ways);
+  if (who === "user") made.append(...[waysBar(item), sameBar(item)].filter((bar): bar is HTMLElement => bar !== null));
   const long = who === "user" && typedPart(item.text).length > 600;
   if (long) text.classList.add("clip");
   if (item.more || long) {

@@ -229,6 +229,17 @@ export interface Overlap {
   close?: { a: string; b: string; from: number; to: number; by: string }[];
 }
 
+/** One request typed into several sessions, each within half an hour of the one before (paste.ts): the same work given
+ *  to several agents, as a rule to compare what they make of it. Nothing moved between them, so it is drawn round
+ *  their tiles, never as an arrow. members: for each session, its first request of these words, in the order they
+ *  were said. excerpt: the beginning of the words. chars: how many letters they are, as a screen shows them. */
+export interface SameRequest {
+  id: string;
+  excerpt: string;
+  chars: number;
+  members: { sessionId: string; itemId: string; at: number }[];
+}
+
 /** What happens in a turn carried on from this tool, as the screen is told of it. Both clients are turned into these. */
 export type TurnEvent =
   | { t: "prompt"; text: string }
@@ -260,6 +271,8 @@ export interface Snapshot {
   far?: FarLink[];
   hooks: Record<Client, HookState>;
   overlaps: Overlap[];
+  /** Requests typed into more than one session. Left out in a record exported before they were kept. */
+  sameRequests?: SameRequest[];
   /** What could not be read, said plainly rather than left out silently. */
   notes: string[];
 }

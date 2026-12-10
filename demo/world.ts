@@ -39,6 +39,9 @@ export const SESSIONS: Record<string, { id: string; client: "codex" | "claude"; 
   message: { id: id(11), client: "claude", project: "web", title: "예약 실패 안내 문구" },
   map: { id: id(12), client: "codex", project: "web", title: "좌석 배치도 컴포넌트" },
   form: { id: id(13), client: "claude", project: "web", title: "예약 폼 접근성 점검" },
+  // given the same request a minute apart, to compare what the two clients make of it
+  slow: { id: id(18), client: "codex", project: "web", title: "좌석 화면이 느린 까닭" },
+  slowToo: { id: id(19), client: "claude", project: "web", title: "좌석 화면이 느린 까닭 (견줘 보기)" },
 };
 
 export const GEMINI_SESSION = { id: id(14), title: "좌석 안내 문구 검토" };

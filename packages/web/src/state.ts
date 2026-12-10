@@ -1,7 +1,7 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
-import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { Client, HookState, ItemKind, Link, LinkKind, Piece, Place, Project, SameRequest, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 
 import { receivedBands, type ReceivedBand } from "./received.ts";
 import { atOnceOf, type AtOnce } from "./notice.ts";
@@ -39,6 +39,8 @@ export interface Graph {
   shares: Share[];
   /** The stretches of time two sessions on the list changed one file at once. */
   atOnce: AtOnce[];
+  /** Requests typed into more than one session on the list, with only those sessions as members. */
+  same: SameRequest[];
   /** Subagents and side talks, by the session they hang off. */
   kids: Map<string, Session[]>;
   /** For each session, the sessions a flow joins it to. */
@@ -61,7 +63,7 @@ export const state = {
   /** Which clients the server can start: one that is not on this computer is not offered for a new session. */
   clients: { codex: true, claude: true, gemini: true, agy: true } as Record<StartingClient, boolean>,
   sessions: new Map<string, Session>(),
-  graph: { flows: [], received: new Map(), shares: [], atOnce: [], kids: new Map(), near: new Map() } as Graph,
+  graph: { flows: [], received: new Map(), shares: [], atOnce: [], same: [], kids: new Map(), near: new Map() } as Graph,
   /** The sessions switched on in the sidebar: the ones the map shows. */
   on: new Set<string>(),
   /** The session whose talk is open. */
@@ -393,11 +395,14 @@ export function buildGraph(snap: Snapshot): Graph {
     const name = one.path.split("/").pop()!;
     if (one.now && pair && !pair.now.includes(name)) pair.now.push(name);
   }
+  const same = (snap.sameRequests ?? [])
+    .map((one) => ({ ...one, members: one.members.filter((member) => listed.has(member.sessionId)) }))
+    .filter((one) => one.members.length > 1);
   const kids = new Map<string, Session[]>();
   for (const session of snap.sessions) {
     if (top(session)) continue;
     const id = owner(session.id)?.id;
     if (id && id !== session.id) kids.set(id, [...(kids.get(id) ?? []), session]);
   }
-  return { flows, received: receivedBands(flows), shares: [...pairs.values()], atOnce, kids, near };
+  return { flows, received: receivedBands(flows), shares: [...pairs.values()], atOnce, same, kids, near };
 }

@@ -17,7 +17,7 @@ import { serve } from "../src/server.ts";
 import { farLinks, FILES_NOTE, filesIn, filesNote, forkedBefore, handoffLinks, overlaps, pieceBlock, recordedLinks, transferLinks, withBlocks, withoutPieces, withPieces, type Kept } from "../src/links.ts";
 import { agyRecordOf, readClaudeLive, settleActivity, type ClaudeLive, type Live } from "../src/live.ts";
 import type { Item, Place, Project, Session, Snapshot, Transfer, TurnEvent } from "../src/model.ts";
-import { flat, forgetPastes, pasteLinks } from "../src/paste.ts";
+import { flat, forgetPastes, pasteLinks, SAME_WITHIN, sameRequests } from "../src/paste.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
 import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
 import { tracePiece } from "../src/trace.ts";
@@ -444,6 +444,37 @@ test("what an agent only said back, what everybody says, and what was said later
   const links = pasteLinks(items, sessions);
   assert.deepEqual(links.map((link) => link.id), ["paste:w:0>x:0"]);
   assert.ok(diff.slice(links[0].from.start, links[0].from.end).startsWith("새 측정에서는"));
+});
+
+test("one request typed into several sessions, each within half an hour of the one before, is one request given to them all", () => {
+  forgetPastes();
+  const minute = 60_000;
+  const asked = "결제 화면에서 카드 승인이 실패하면 주문이 결제 대기로 남는 문제를 고쳐 주세요. 실패 응답을 받으면 주문을 취소 상태로 바꾸고, 사용자에게 다시 시도할 수 있다고 알려야 합니다.";
+  const sessions = [session("a"), session("b", { client: "claude" }), session("c", { client: "gemini" }), session("d"), session("e"),
+    session("f", { origin: "fork", parentId: "a" }), session("sub", { origin: "subagent", parentId: "b" })];
+  const items = [
+    say("a", 0, "prompt", 0, asked),
+    say("f", 0, "prompt", 0, asked), // what the fork holds of the talk it was made from: not typed into it
+    say("b", 0, "prompt", 2 * minute, asked.replace(". ", ".\n\n- ")), // the same words as a screen shows them
+    say("sub", 0, "prompt", 3 * minute, asked), // handed to a subagent by an agent
+    say("f", 1, "prompt", 5 * minute, asked), // typed into the fork as well, to compare
+    say("a", 1, "prompt", 10 * minute, asked), // said again in the same session: a is still one of them, by its first
+    say("c", 0, "prompt", 2 * minute + SAME_WITHIN, asked), // within half an hour of the one before it (the fork's)
+    say("d", 0, "prompt", 2 * minute + 2 * SAME_WITHIN + minute, asked), // more than half an hour after the last: alone
+    say("e", 0, "prompt", 0, "짧은 요청은 같아도 묶지 않습니다."),
+    say("d", 1, "prompt", 1, "짧은 요청은 같아도 묶지 않습니다."),
+    say("e", 1, "prompt", 300 * minute, asked + " 다른 세션에는 보내지 않았습니다."),
+    say("e", 2, "prompt", 301 * minute, asked + " 다른 세션에는 보내지 않았습니다."), // the same request twice in one session only
+  ];
+  const found = sameRequests(items, sessions);
+  assert.deepEqual(found.map((one) => [one.id, one.members.map((member) => member.itemId)]), [["same:a:0", ["a:0", "b:0", "f:1", "c:0"]]]);
+  assert.equal(found[0].chars, flat(asked, "prompt").text.length);
+  assert.equal(found[0].excerpt, asked);
+  // a paste can be both: what two sessions were given was what a third had said
+  const said = say("a", 2, "answer", 20 * minute, SAID);
+  const pasted = [say("b", 1, "prompt", 21 * minute, SHOWN), say("c", 1, "prompt", 22 * minute, SHOWN)];
+  assert.deepEqual(pasteLinks([said, ...pasted], sessions).map((link) => link.id), ["paste:a:2>b:1", "paste:a:2>c:1"]);
+  assert.deepEqual(sameRequests([said, ...pasted], sessions).map((one) => one.members.map((member) => member.itemId)), [["b:1", "c:1"]]);
 });
 
 test("a piece is followed back to where its text first appeared and onward to where it went", () => {

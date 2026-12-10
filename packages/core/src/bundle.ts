@@ -90,6 +90,9 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
           return { path: overlap.path, touches: overlap.touches.filter((touch) => chosen.has(touch.sessionId)), ...(close.length ? { close } : {}) };
         })
         .filter((overlap) => new Set(overlap.touches.map((touch) => touch.sessionId)).size > 1),
+      sameRequests: (snapshot.sameRequests ?? [])
+        .map((same) => ({ ...same, members: same.members.filter((member) => chosen.has(member.sessionId)) }))
+        .filter((same) => same.members.length > 1),
       notes,
     },
     ...(chosen.size < all.size ? { colourHistory: colourHistory(snapshot, chosen) } : {}),

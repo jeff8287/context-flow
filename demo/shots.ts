@@ -515,6 +515,19 @@ try {
   await scrollTalk("start");
   await shot("43-fork-at-end");
 
+  // one request given to a Codex and a Claude Code session: a frame round their two tiles with the request's
+  // beginning on it, and in the talk the steps from one's answer to the other's
+  await press(closer);
+  await putOn([SESSIONS.slow.id, SESSIONS.slowToo.id]);
+  await page.wait("document.querySelector('#world .same-name') !== null", "같은 요청을 받은 두 세션에 테두리가 없습니다");
+  await press("#world .same-name");
+  await page.wait(showing(SESSIONS.slow.title) + " && [...document.querySelectorAll('#chat .ways')].some((one) => one.textContent.includes('같은 요청'))", "같은 요청의 대화에 넘기기 막대가 없습니다");
+  await note("같은 요청", "document.querySelector('#world .same-name').textContent + ' / ' + [...document.querySelectorAll('#chat .ways')].map((one) => one.innerText.replace(/\\s+/g, ' ')).join(', ')");
+  await shot("55-same-request", 900);
+  await press("#chat .ways button[aria-label='다음 세션']");
+  await page.wait(showing(SESSIONS.slowToo.title) + " && " + talkSays("1.1MB"), "같은 요청의 다음 세션이 열리지 않았습니다");
+  await shot("56-same-request-next");
+
   // 17. a session that was given context in nine turns: from further off its lines meet at one place, close up its
   // neighbouring turns are one dot that says how many, and further in each turn is a dot of its own
   await press(closer);

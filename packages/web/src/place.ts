@@ -22,7 +22,9 @@ export interface Frame { x: number; y: number; w: number; h: number }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
-/** Where each session's tile goes, from the upper left corner on. room: how wide the picture may be before a row is begun. */
+/** Where each session's tile goes, from the upper left corner on. room: how wide the picture may be before a row is begun.
+ *  shares: sessions that stand together though no context went between them: those that changed the same files, and
+ *  those given the same request (map.ts). */
 export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number): Map<string, Spot> {
   const spots = new Map<string, Spot>();
   const root = new Map(sessions.map((session) => [session.id, session.id]));
@@ -74,7 +76,7 @@ export function layout(sessions: Session[], flows: Flow[], shares: Share[], room
       }
       if (!moved) break;
     }
-    // a session tied only by a shared file goes right under the session it shares with
+    // a session tied only by a shared file, or by a request both were given, goes right under the session it shares with
     const inFlow = new Set(mine.flatMap((flow) => [flow.from, flow.to]));
     const under = new Map<string, string>();
     for (const share of shares) {

@@ -6,7 +6,7 @@
 // off a screen has lost them). A run of K letters starting at a word is a window. A prompt and an earlier item of
 // another session that share a window are grown from it, letter by letter, into the whole stretch they share.
 import { PIECE_MARK } from "./links.ts";
-import type { Item, ItemKind, Link, Session } from "./model.ts";
+import type { Item, ItemKind, Link, SameRequest, Session } from "./model.ts";
 
 /** The shortest run of letters that counts as the same text. */
 export const K = 32;
@@ -18,6 +18,10 @@ export const LONG = 64;
 /** A window found in the items of this many sessions is something everybody says: not a sign of a paste. */
 const COMMON = 5;
 const PARTS = 8;
+/** How soon after it was typed into one session the same request must be typed into another to be one request given
+ *  to both: as soon as links.ts keeps two changes of a file together. Of the requests of MIN letters or more that the
+ *  sessions of one computer were given more than once (#122), 28 of 33 came within this of the one before. */
+export const SAME_WITHIN = 30 * 60_000;
 
 /** Text with what a screen does not show taken out, and for each letter left, where it stood. */
 export function flat(text: string, kind: ItemKind): { text: string; raw: Uint32Array } {
@@ -84,6 +88,13 @@ function flatOf(item: Item): string {
   return made;
 }
 
+/** The session on the map that a session is part of: a subagent or a side talk is part of the session it hangs off. */
+function topIn(byId: Map<string, Session>, id: string): string {
+  let session = byId.get(id);
+  for (let guard = 0; session && (session.origin === "subagent" || session.origin === "side") && session.parentId && guard < 8; guard += 1) session = byId.get(session.parentId) ?? session;
+  return session?.id ?? id;
+}
+
 /** A link for each stretch of a prompt that was said or changed earlier in another session. What was found for a
  *  prompt is kept while the recorded items it points to remain visible. Gemini can rewrite its record on rewind.
  *  before: for a fork, the request of its parent that it was made before, where that is known (links.ts). */
@@ -92,11 +103,7 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
   if (!kept) keptIn.set(scope, (kept = new Map()));
   const byId = new Map(sessions.map((session) => [session.id, session]));
   // a subagent or a side talk is part of the session it hangs off: text does not move by going between them
-  const topOf = (id: string): string => {
-    let session = byId.get(id);
-    for (let guard = 0; session && (session.origin === "subagent" || session.origin === "side") && session.parentId && guard < 8; guard += 1) session = byId.get(session.parentId) ?? session;
-    return session?.id ?? id;
-  };
+  const topOf = (id: string) => topIn(byId, id);
   // A fork began with what its parent had said up to where it was made: that is not pasted into it again. Where it
   // was made is the request it was made before, when the records tell (a request said again is forked before that
   // request, however long afterwards), and never later than when the fork itself began. What the parent said after
@@ -253,4 +260,52 @@ export function pasteLinks(items: Item[], sessions: Session[], scope = "", befor
 export function forgetPastes(): void {
   flats.clear();
   keptIn.clear();
+}
+
+/** The requests typed into more than one session: the same words, as a screen shows them and MIN letters or more,
+ *  each typed within SAME_WITHIN of the one before. A session is one member however often it was given them; its
+ *  first request of them stands for it. What a fork or a copy holds of the talk it was made from was not typed into it:
+ *  a request found at the same moment in another session of the same line of forks and copies is left out. */
+export function sameRequests(items: Item[], sessions: Session[]): SameRequest[] {
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  /** The session a line of forks and copies began with (the one it names, when that is not read here). */
+  const lineOf = (id: string): string => {
+    let at = id;
+    for (let guard = 0; guard < 16; guard += 1) {
+      const session = byId.get(at);
+      if (!session?.parentId || (session.origin !== "fork" && session.origin !== "imported")) break;
+      at = session.parentId;
+    }
+    return at;
+  };
+  // what a person typed, by its words: a prompt handed to a subagent was written by an agent
+  const byWords = new Map<string, Item[]>();
+  for (const item of items) {
+    if (item.kind !== "prompt" || topIn(byId, item.sessionId) !== item.sessionId) continue;
+    const words = flatOf(item);
+    if (words.length < MIN) continue;
+    byWords.set(words, [...(byWords.get(words) ?? []), item]);
+  }
+  const found: SameRequest[] = [];
+  for (const [words, said] of byWords) {
+    said.sort((a, b) => a.at - b.at);
+    const typed = said.filter((item, at) => !said.slice(0, at).some((other) => other.sessionId !== item.sessionId && Math.abs(other.at - item.at) < 1000 && lineOf(other.sessionId) === lineOf(item.sessionId)));
+    let run: Item[] = [];
+    const end = () => {
+      const members = run.filter((item, at) => run.findIndex((other) => other.sessionId === item.sessionId) === at);
+      if (members.length < 2) return;
+      found.push({
+        id: "same:" + members[0].id,
+        excerpt: typedPart(members[0].text).replace(/\s+/g, " ").trim().slice(0, 160),
+        chars: words.length,
+        members: members.map((item) => ({ sessionId: item.sessionId, itemId: item.id, at: item.at })),
+      });
+    };
+    for (const item of typed) {
+      if (run.length && item.at - run[run.length - 1].at > SAME_WITHIN) { end(); run = []; }
+      run.push(item);
+    }
+    end();
+  }
+  return found.sort((a, b) => a.members[0].at - b.members[0].at);
 }

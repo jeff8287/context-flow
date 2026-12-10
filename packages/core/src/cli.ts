@@ -50,6 +50,7 @@ if (command === "scan") {
     links: count(snapshot.links, (link) => link.kind),
     overlaps: snapshot.overlaps.length,
     topOverlaps: snapshot.overlaps.slice(0, 5).map((overlap) => overlap.path + " (" + new Set(overlap.touches.map((touch) => touch.sessionId)).size + ")"),
+    sameRequests: (snapshot.sameRequests ?? []).map((same) => same.members.length),
     notes: snapshot.notes,
     ms: Date.now() - began,
   }, null, 1));

@@ -8,7 +8,7 @@ import { readGeminiSessions } from "./gemini.ts";
 import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, handoffLinks, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
-import { pasteLinks } from "./paste.ts";
+import { pasteLinks, sameRequests } from "./paste.ts";
 import type { Item, ItemHead, Project, Session, Snapshot, Transfer, Waiting } from "./model.ts";
 import { readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
@@ -210,7 +210,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   notes.push("점선 화살표(붙여넣기)는 기록에 남은 것이 아니라 글자를 견줘 찾은 것입니다: 요청에 친 글 가운데 80자 이상이, 다른 세션이 그보다 먼저 한 답변이나 변경과 같을 때. 파일에서 직접 복사한 글도 잡힐 수 있습니다.");
   const bodies = new Map(items.map((item) => [item.id, item]));
   return {
-    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links: [...recorded.links, ...handed, ...sent, ...pasted], waiting: waitingOf(pending, sessions, items), far: farLinks(transfers, sessions, items), hooks: hookStates(), overlaps: overlaps(items, whole), notes },
+    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links: [...recorded.links, ...handed, ...sent, ...pasted], waiting: waitingOf(pending, sessions, items), far: farLinks(transfers, sessions, items), hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), notes },
     bodies,
     gone,
     left,
