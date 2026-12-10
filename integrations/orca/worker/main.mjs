@@ -91,6 +91,8 @@ export default async function activate(orca) {
     const project = await projectOf(place.path, reach);
     if (!project) return { folder: place.path, note: "이 폴더에서 돈 세션이 Context Flow에 아직 없습니다" };
     const snap = await ask("/api/snapshot?project=" + encodeURIComponent(project.id), reach);
+    // a file one session read after another changed it is not drawn here yet: the panel draws pieces, pastes and what the records say was made
+    snap.links = snap.links.filter((one) => one.kind !== "read");
     const { agents } = await call("agents.list");
     const terminalOf = new Map(agents.filter((one) => one.sessionId && one.terminalId).map((one) => [one.sessionId, one.terminalId]));
     // An agent Orca runs as a chat has no terminal. What is said in a chat goes through neither Orca's prompt hook

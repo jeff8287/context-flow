@@ -41,11 +41,14 @@ function say(session: string, text: string): string {
 test("the demo's records tell its story: two forks from different turns of one session, a pasted finding, pieces sent from a session, a subagent and another project, two files changed by two sessions, one request given to two clients", { skip }, async () => {
   useDemoHomes();
   const made = await make();
-  assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 12, paste: 1 });
+  assert.deepEqual(made.links, { fork: 2, subagent: 1, transfer: 12, read: 1, paste: 1 });
   const { snapshot } = await read();
   const paste = snapshot.links.find((link) => link.kind === "paste");
   assert.equal(paste?.from.sessionId, SESSIONS.cause.id);
   assert.equal(paste?.to.sessionId, SESSIONS.tests.id);
+  // the batch at work read the file the session that wrote the tests changed last
+  const reading = snapshot.links.find((link) => link.kind === "read");
+  assert.deepEqual([reading?.from.sessionId, reading?.to.sessionId, reading?.path], [SESSIONS.tests.id, SESSIONS.batch.id, join(PROJECTS.api.root, "app", "reserve.py")]);
   assert.deepEqual(snapshot.overlaps.map((one) => one.path).sort(), ["app/cleanup.py", "app/reserve.py", "src/ReserveForm.tsx"]);
   // the two sessions at work changed one of them within half an hour of each other: at once, the one waiting for approval last
   const cleanup = snapshot.overlaps.find((one) => one.path === "app/cleanup.py");

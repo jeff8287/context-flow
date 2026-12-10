@@ -1979,7 +1979,9 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   head.append(h("span", "ctx-when", day(link.to.at) + " " + clock(link.to.at)));
   // a fork made before a request took what was said before that request, and no more
   const before = link.kind === "fork" && link.from.itemId ? state.snap?.items.find((head) => head.id === link.from.itemId) : undefined;
-  const whole = before ? "‘" + flat(before.label, 36) + "’ 요청 앞까지의 대화" : STANDS[link.kind] ?? LINK[link.kind];
+  // a file read: which, from the project's folder on
+  const file = link.kind === "read" ? folderName(link.path ?? "") : "";
+  const whole = before ? "‘" + flat(before.label, 36) + "’ 요청 앞까지의 대화" : file ? file + " · 고친 다음에 읽었습니다" : STANDS[link.kind] ?? LINK[link.kind];
   const body = h("div", "ctx-text" + (ofText(link) ? "" : " whole"), ofText(link) ? (link.excerpt ?? "") + ((link.chars ?? 0) > (link.excerpt?.length ?? 0) ? "…" : "") : whole);
   const row = h("div", "ctx-row");
   const jump = (label: string, session: string, item?: string, span?: Span) => {
@@ -1987,8 +1989,8 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
     made.onclick = () => act.openChat(session, item, span);
     row.append(made);
   };
-  jump(before ? "갈라진 자리" : "나온 자리", link.from.sessionId, link.from.itemId, fromSpan(link));
-  jump("받은 자리", link.to.sessionId, link.to.itemId, toSpan(link));
+  jump(before ? "갈라진 자리" : file ? "고친 자리" : "나온 자리", link.from.sessionId, link.from.itemId, fromSpan(link));
+  jump(file ? "읽은 턴" : "받은 자리", link.to.sessionId, link.to.itemId, toSpan(link));
   if (ofText(link) && link.from.itemId && !link.summary) { // a summary was written for this, and is no stretch of anything said before
     const trace = h("button", "", "역추적");
     trace.title = "이 글이 처음 나온 곳까지 거슬러 가고, 그 뒤 어디로 퍼졌는지 봅니다";
@@ -1997,6 +1999,7 @@ function linkCard(link: Link, facing: "from" | "to" | "both"): HTMLElement {
   }
   if (link.chars) row.append(h("span", "", link.chars.toLocaleString() + (found ? "자 같음" : "자")));
   if (found) card.title = "기록에 남은 전달이 아닙니다. 이 요청에 친 글이, 다른 세션이 먼저 한 말이나 변경과 같아서 찾았습니다";
+  if (file) card.title = (link.path ?? "") + "\n이 파일을 고친 뒤에 다른 세션이 읽었다고 기록에 있습니다. 읽은 것을 그 세션이 썼는지는 기록만으로 알 수 없습니다";
   card.append(head, body, row);
   card.onpointerenter = () => act.hover(other);
   card.onpointerleave = () => act.hover(null);

@@ -88,6 +88,14 @@ export interface Item {
 /** An item without its text, for drawing. */
 export type ItemHead = Omit<Item, "text" | "added"> & { size: number; label: string };
 
+/** A file a session read (reads.ts): by a tool for reading files, or by a command that prints one. Kept beside the
+ *  items: it is not something said, and an item is known by its number. at: when it was read. path: in full. */
+export interface Read {
+  sessionId: string;
+  at: number;
+  path: string;
+}
+
 /** Where on a session a link starts or ends. */
 export interface End {
   sessionId: string;
@@ -101,11 +109,12 @@ export interface End {
   end?: number;
 }
 
-/** recorded: the record says so. paste: found by matching text. (Overlap is not a link; see Overlap.)
+/** recorded: the record says so. paste: found by matching text. read: the record says a session read a file after
+ *  another changed it; whether it used what it read, the record does not say. (Overlap is not a link; see Overlap.)
  *  handoff: Orca handed a session on to another agent ("에이전트에게 넘기기"): the new session's first request names the
  *  record of the one it carries on. */
-export type Grade = "recorded" | "paste";
-export type LinkKind = "fork" | "spawn" | "subagent" | "side" | "import" | "handoff" | "transfer" | "paste";
+export type Grade = "recorded" | "read" | "paste";
+export type LinkKind = "fork" | "spawn" | "subagent" | "side" | "import" | "handoff" | "transfer" | "read" | "paste";
 
 export interface Link {
   id: string;
@@ -122,6 +131,8 @@ export interface Link {
   /** For a piece that was sent: it was a summary its session's agent wrote of its talk (Piece.summary), not a stretch
    *  cut from the item at the link's start. That item is the last the summary was written after. */
   summary?: boolean;
+  /** For a read: the file, in full. The link goes from the change of it that was read to the request of the turn that read it. */
+  path?: string;
 }
 
 /** One move of a piece along a link, found by following it: back towards where it first appeared, or onward to where it went. */

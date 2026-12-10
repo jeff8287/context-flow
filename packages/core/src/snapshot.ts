@@ -9,7 +9,8 @@ import { hookStates } from "./hooks.ts";
 import { farLinks, forkedBefore, handoffLinks, overlaps, recordedLinks, transferLinks, withoutPieces, type Kept } from "./links.ts";
 import { readLive, settleActivity, type Live } from "./live.ts";
 import { pasteLinks, sameRequests } from "./paste.ts";
-import type { Item, ItemHead, Project, Session, Snapshot, Transfer, Waiting } from "./model.ts";
+import type { Item, ItemHead, Project, Read, Session, Snapshot, Transfer, Waiting } from "./model.ts";
+import { readLinks } from "./reads.ts";
 import { readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
 
@@ -88,10 +89,11 @@ export function fileBeingChanged(items: Item[]): string | null {
 }
 
 /** One project's sessions with what they said and changed, as the records and the live processes have them. */
-async function readProject(project: Project, assigned: Map<string, string>, now: number, live: Live): Promise<{ sessions: Session[]; items: Item[]; notes: string[]; forks: Map<string, Fork>; gone: Map<string, Item[][]> }> {
+async function readProject(project: Project, assigned: Map<string, string>, now: number, live: Live): Promise<{ sessions: Session[]; items: Item[]; reads: Read[]; notes: string[]; forks: Map<string, Fork>; gone: Map<string, Item[][]> }> {
   const notes: string[] = [];
   const sessions: Session[] = [];
   const items: Item[] = [];
+  const reads: Read[] = [];
   const forks = new Map<string, Fork>();
   const gone = new Map<string, Item[][]>();
   const codex = readCodexThreads(project, assigned);
@@ -108,6 +110,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     session.nowFile = session.activity === "running" ? fileBeingChanged(rollout.items) : null;
     sessions.push(session);
     items.push(...rollout.items);
+    reads.push(...rollout.reads);
     if (rollout.gone.length) gone.set(session.id, rollout.gone);
     if (rollout.base) forks.set(session.id, { base: rollout.base });
   }
@@ -119,6 +122,7 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     transcript.session.nowFile = transcript.session.activity === "running" ? fileBeingChanged(transcript.items) : null;
     sessions.push({ ...transcript.session }); // its own copy: the reader keeps the one it made, and what is settled here is this snapshot's
     items.push(...transcript.items);
+    reads.push(...(transcript.reads ?? []));
     if (transcript.gone) gone.set(transcript.session.id, transcript.gone);
     if (transcript.forkKept) forks.set(transcript.session.id, { request: transcript.forkKept });
   }
@@ -133,7 +137,10 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     sessions.push(session);
     items.push(...transcript.items);
   };
-  for (const transcript of gemini.transcripts) settled(transcript, { open: transcript.open, since: 0 });
+  for (const transcript of gemini.transcripts) {
+    settled(transcript, { open: transcript.open, since: 0 });
+    reads.push(...transcript.reads);
+  }
   for (const transcript of [...antigravity.transcripts, ...agy.transcripts]) settled(transcript, { open: transcript.open, since: 0, listed: transcript.listed, asks: transcript.asks });
   // A copy Codex made of a Claude Code session, never talked to since, is the same conversation twice: keep the original.
   const have = new Set(sessions.map((session) => session.id));
@@ -142,9 +149,10 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     notes.push("Codex가 Claude Code에서 가져온 사본 " + copies.size + "개는 그 뒤 이어 쓴 것이 없어 원본 세션 하나로 그렸습니다.");
     for (let at = sessions.length - 1; at >= 0; at -= 1) if (copies.has(sessions[at].id)) sessions.splice(at, 1);
     for (let at = items.length - 1; at >= 0; at -= 1) if (copies.has(items[at].sessionId)) items.splice(at, 1);
+    for (let at = reads.length - 1; at >= 0; at -= 1) if (copies.has(reads[at].sessionId)) reads.splice(at, 1);
     for (const id of copies) gone.delete(id);
   }
-  return { sessions, items, notes, forks, gone };
+  return { sessions, items, reads, notes, forks, gone };
 }
 
 /** What a fork's own record says of where it was made. base (Codex): the thread its history lies in and how far
@@ -160,6 +168,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   const notes: string[] = [];
   const sessions: Session[] = [];
   const items: Item[] = [];
+  const reads: Read[] = [];
   const holders = new Map<string, Project[]>();
   const forks = new Map<string, Fork>();
   const gone = new Map<string, Item[][]>();
@@ -180,6 +189,7 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
       sessions.push(session);
     }
     for (const item of part.items) if (fresh.has(item.sessionId)) items.push(item);
+    for (const read of part.reads) if (fresh.has(read.sessionId)) reads.push(read);
   }
   if (many) for (const session of sessions) session.projectId = (nearestProject(session.cwd, holders.get(session.id)!) ?? holders.get(session.id)![0]).id;
   const whole: Project = many ? { id: projects.map((one) => one.id).join(","), name: projects.map((one) => one.name).join(" + "), roots: [...new Set(projects.flatMap((one) => one.roots))] } : { id: projects[0].id, name: projects[0].name, roots: projects[0].roots };
@@ -208,9 +218,14 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
   // Orca's request quotes what the session handed on last asked and said: that is the hand-off itself, and no paste.
   const pasted = pasteLinks(items, sessions, whole.id, before).filter((paste) => !handed.some((link) => link.to.itemId === paste.to.itemId && link.from.sessionId === paste.from.sessionId));
   notes.push("점선 화살표(붙여넣기)는 기록에 남은 것이 아니라 글자를 견줘 찾은 것입니다: 요청에 친 글 가운데 80자 이상이, 다른 세션이 그보다 먼저 한 답변이나 변경과 같을 때. 파일에서 직접 복사한 글도 잡힐 수 있습니다.");
+  const read = readLinks(items, reads, sessions);
+  if (read.common.length) {
+    const named = read.common.slice(0, 3).map((one) => basename(one.path) + " (세션 " + one.sessions + "개)").join(", ");
+    notes.push("여러 세션이 늘 읽는 파일 " + read.common.length + "개는 읽은 선을 긋지 않고 읽은 세션의 수로만 셉니다: " + named + (read.common.length > 3 ? " 외 " + (read.common.length - 3) + "개" : "") + ".");
+  }
   const bodies = new Map(items.map((item) => [item.id, item]));
   return {
-    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links: [...recorded.links, ...handed, ...sent, ...pasted], waiting: waitingOf(pending, sessions, items), far: farLinks(transfers, sessions, items), hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), notes },
+    snapshot: { version: 1, madeAt: now, project: whole, ...(many ? { projects: projects.map((one) => ({ id: one.id, name: one.name, roots: one.roots })) } : {}), sessions, items: items.map(head), links: [...recorded.links, ...handed, ...sent, ...read.links, ...pasted], waiting: waitingOf(pending, sessions, items), far: farLinks(transfers, sessions, items), hooks: hookStates(), overlaps: overlaps(items, whole), sameRequests: sameRequests(items, sessions), notes },
     bodies,
     gone,
     left,

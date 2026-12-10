@@ -3,7 +3,8 @@
 // last asked of a session, and the pieces that went along a line. Letters keep their size on the screen whatever the
 // zoom, so that what is shown can be read; it is the room around them that grows.
 // The map: the sessions that are switched on, as tiles, and what ties them. Context that moved is a coloured line
-// with beads running the way it went; a paste that was only found by matching text is a dashed line; pieces set to
+// with beads running the way it went; a file one session read after another changed it is a line of long dashes, no
+// beads running; a paste that was only found by matching text is a dashed line; pieces set to
 // go and not yet gone are a dotted line with a hollow head; files two sessions both changed are a grey dotted line.
 // Sessions given the same request stand together in a frame that has the beginning of the request on its edge.
 // A tile can be dragged to another place; it stays there (kept for the project) until the map is tidied again.
@@ -577,8 +578,10 @@ export function drawMap() {
     const label = flowLabel(flow);
     const waits = !strand.links.length; // nothing has gone along it yet
     const found = !waits && strand.links.every((link) => link.grade === "paste"); // nothing recorded: only text that matches
-    const look = waits ? " wait" : found ? " found" : "";
-    const tip = "‘" + name(flow.from) + "’ → ‘" + name(flow.to) + "’ · " + label + (waits ? " · 받는 세션에 다음 말을 치면 함께 갑니다" : found ? " · 기록에는 없고 글자를 견줘 찾았습니다 · 누르면 근거를 봅니다" : " · 누르면 넘어간 것을 봅니다");
+    // nothing sent: a file one changed and the other read (with, maybe, text that matches)
+    const read = !waits && !found && strand.links.every((link) => link.grade !== "recorded");
+    const look = waits ? " wait" : found ? " found" : read ? " read" : "";
+    const tip = "‘" + name(flow.from) + "’ → ‘" + name(flow.to) + "’ · " + label + (waits ? " · 받는 세션에 다음 말을 치면 함께 갑니다" : found ? " · 기록에는 없고 글자를 견줘 찾았습니다 · 누르면 근거를 봅니다" : read ? " · 한 세션이 고친 파일을 다른 세션이 읽었다고 기록에 있습니다. 읽은 것을 썼는지는 모릅니다 · 누르면 읽은 파일을 봅니다" : " · 누르면 넘어간 것을 봅니다");
     const lift = liftOf(flow);
     // close up, at the heights of the dots of its turns (two lines between the same tiles then keep apart by those)
     const y1 = strand.fromY ?? a.cy + lift;
@@ -701,14 +704,14 @@ export function drawMap() {
         taken.push({ x: a.r + 36, y: y1, ...size(label) });
         pill(a.r + 36, y1, "flow", color, label, "‘" + name(flow.from) + "’에서 " + together.length + "개 세션으로 · " + label, flow.from, together.map((one) => one.to).join(" "), "", () => act.openEdge(flow.from, null));
       } else {
-        const went = [...flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").map((link) => link.excerpt ?? ""), ...flow.waiting.map((piece) => piece.excerpt)].filter(Boolean);
+        const went = [...flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste" || link.kind === "read").map((link) => (link.kind === "read" ? (link.path ?? "").split("/").pop() ?? "" : link.excerpt ?? "")), ...flow.waiting.map((piece) => piece.excerpt)].filter(Boolean);
         // A label stays on its own line (off it, nobody could tell whose it is) and keeps off the other labels and off
         // the tiles. Where there is no room for that, what it lists gives way first; then the label comes down to a
         // mark (how many pieces went, or a bare dot) that says the rest when the pointer is on it. Only a mark may
         // touch a tile, and it is put on another label only when its line has no free place at all.
         const full = size(label, went.length);
         const bare = size(label, 0);
-        const count = flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste").length + flow.waiting.length;
+        const count = flow.links.filter((link) => link.kind === "transfer" || link.kind === "paste" || link.kind === "read").length + flow.waiting.length;
         const brief = count ? String(count) : "";
         const small = tiny(brief);
         // Close up, of the places where it fits, the one that the fewest other lines run through: in front of a tile that
@@ -736,7 +739,7 @@ export function drawMap() {
         }
         const [px, py] = spot;
         taken.push({ x: px, y: py, ...room });
-        pill(px, py, "flow" + look, color, label, tip, flow.from, flow.to, "", () => act.openEdge(flow.from, flow.to), room === full ? went.map((text) => "“" + short(text, 24) + "”") : [], room === small ? brief : undefined);
+        pill(px, py, "flow" + look, color, label, tip, flow.from, flow.to, "", () => act.openEdge(flow.from, flow.to), room === full ? went.map((text) => (read ? short(text, 24) : "“" + short(text, 24) + "”")) : [], room === small ? brief : undefined);
       }
     });
   }
