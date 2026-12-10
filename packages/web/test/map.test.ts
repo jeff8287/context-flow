@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Overlap, Session } from "../../core/src/model.ts";
 import { atOnceOf, noticeLine, noticesOf } from "../src/notice.ts";
-import { GG, GX, H, W, ZP, ZX, ZY, layout, placeZones, planZones, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
+import { apartGroups, apartOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Rect } from "../src/route.ts";
 import type { Flow, Share } from "../src/state.ts";
 
@@ -37,6 +37,42 @@ test("groups of tied sessions stand side by side while there is room, and under 
   assert.deepEqual(["a", "c", "j"].map((id) => packed.get(id)), [{ x: beside, y: 0 }, { x: beside, y: H + 40 }, { x: 2 * beside, y: 0 }]); // two fit under one another beside it; the third begins the next stack
   assert.deepEqual(packed.get("e"), { x: 0, y: high + 40 });
   assert.ok(apartAll(packed));
+});
+
+test("a session's folder is the one it worked in, else the one that holds most of what it changed; its work is what it holds, rests taken out", () => {
+  const minute = 60_000;
+  const change = (sessionId: string, path: string, at = 0) => ({ sessionId, kind: "change" as const, at, path });
+  const sessions = [session("a"), session("b", "p", { cwd: "/work/app/src" }), session("c"), session("d", "p", { cwd: "/elsewhere/worktree" }), session("e")];
+  const items = [change("a", "/work/app/docs/x.md"), change("a", "/work/app/docs/y.md", 10 * minute), change("a", "/work/app/src/z.ts", 50 * minute), change("b", "/work/app/docs/x.md"), change("e", "/work/app/README.md"), change("e", "/tmp/notes.md")];
+  const apart = apartOf(sessions, items, ["/work/app"]);
+  assert.deepEqual(sessions.map((one) => apart.get(one.id)!.where), ["/work/app/docs", "/work/app/src", "", "/elsewhere/worktree", ""]);
+  assert.deepEqual(apart.get("a")!.busy, [[0, 10 * minute], [50 * minute, 50 * minute]]); // forty minutes of nothing is a rest
+  assert.deepEqual(apart.get("c")!.busy, [[1000, 1000]]); // nothing held: from when it began to when it was last at work
+});
+
+test("sessions nothing ties stand folder by folder, and in a folder those at work at the same time side by side, in the order they began", () => {
+  const minute = 60_000;
+  const at = (id: string, from: number, to: number) => session(id, "p", { startedAt: from * minute, updatedAt: to * minute });
+  const sessions = [at("p", 0, 20), at("q", 10, 30), at("r", 100, 110), at("s", 200, 210)];
+  const apart = new Map(sessions.map((one) => [one.id, { where: "", busy: [[one.startedAt, one.updatedAt]] as [number, number][] }]));
+  assert.deepEqual(apartGroups(sessions, apart).map((one) => one.runs.map((run) => run.map((session) => session.id))), [[["s"], ["r"], ["p", "q"]]]);
+  // three to a row: the last at work first; p and q, at work at the same time, are not broken over two rows
+  const spots = layout(sessions, [], [], 3 * W + 2 * GAP, apart);
+  assert.deepEqual(["s", "r", "p", "q"].map((id) => spots.get(id)), [{ x: 0, y: 0 }, { x: W + GAP, y: 0 }, { x: 0, y: H + GAP }, { x: W + GAP, y: H + GAP }]);
+  // with no more than one folder there is no name to make room for; with two, each folder has room above it for its name
+  const two = new Map(apart).set("s", { where: "/work/app/docs", busy: [[200 * minute, 210 * minute]] });
+  const apartSpots = layout(sessions, [], [], 3 * W + 2 * GAP, two);
+  assert.deepEqual([apartSpots.get("s"), apartSpots.get("r")], [{ x: 0, y: NAME }, { x: 0, y: NAME + H + 40 + NAME }]);
+  assert.ok(apartAll(spots) && apartAll(apartSpots));
+  // a session tied to another stands with it, not among these
+  assert.deepEqual(untied(sessions, [flow("p", "r")], []).map((one) => one.id), ["q", "s"]);
+  // many of them are set out at once
+  const many = Array.from({ length: 400 }, (_, n) => at("m" + n, (n * 37) % 2000, ((n * 37) % 2000) + 25));
+  const manyApart = new Map(many.map((one, n) => [one.id, { where: n % 5 ? "" : "/work/app/f" + (n % 3), busy: [[one.startedAt, one.updatedAt]] as [number, number][] }]));
+  const began = performance.now();
+  const laid = layout(many, [], [], 1600, manyApart);
+  assert.ok(performance.now() - began < 300, "400 sessions laid out in " + Math.round(performance.now() - began) + " ms");
+  assert.ok(laid.size === 400 && apartAll(laid));
 });
 
 test("the parts of several projects never overlap, wherever a tile is put by hand: a part that grows pushes the next along", () => {

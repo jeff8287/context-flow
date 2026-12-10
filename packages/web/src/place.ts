@@ -1,10 +1,13 @@
 // Where the tiles stand. Nothing of the page in here, so that it can be tried without one.
 // One project: the sessions that are tied stand in columns that follow the way context went, group beside group as
-// far as the room goes (a short group under another, beside a tall one); the sessions nothing ties stand in a grid.
+// far as the room goes (a short group under another, beside a tall one); the sessions nothing ties stand in a grid,
+// by the folder they worked in (each folder in a frame of its own, when there is more than one) and, in a folder,
+// those that were at work at the same time side by side in one row, in the order they began.
 // Several projects: each has a part of the map to itself (a zone), laid out as it would be alone. The zones are set
 // in rows so that the whole picture fills the window as well as it can, and they never overlap: a tile that was put
 // somewhere by hand is kept as a place within its own zone, so a zone that grows pushes the next one along.
-import type { Session } from "../../core/src/model.ts";
+import type { ItemHead, Session } from "../../core/src/model.ts";
+import { under } from "../../core/src/util.ts";
 import type { Flow, Share } from "./state.ts";
 
 export const W = 172; // a tile
@@ -16,34 +19,126 @@ export const GG = 112; // between two groups of tied sessions that stand side by
 export const ZP = 26; // between a project's frame and its tiles: room for a line to run along the tiles, inside the frame
 export const ZX = 2 * ZP + 60; // between the tiles of two projects side by side: their frames, and room for a line and its label
 export const ZY = 2 * ZP + 30;
+/** Above the tiles of a folder of sessions nothing ties, when there is more than one: room for its frame and name. */
+export const NAME = 22;
+/** A rest this long in what a session holds ends a stretch of work (the time drawer folds such rests too). */
+const REST = 30 * 60_000;
 
 export interface Spot { x: number; y: number }
 export interface Frame { x: number; y: number; w: number; h: number }
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+/** Where and when a session worked, as its records tell. where: the folder, in full; "" for the project's own.
+ *  busy: the stretches it was at work, from the first thing it holds to the last, rests of more than half an hour
+ *  taken out. */
+export interface Apart { where: string; busy: [number, number][] }
+
+/** Where and when each session worked. Where: the folder it worked in, when that is not the project's own (a work
+ *  tree elsewhere, or a folder inside the project); else the folder of the project's that holds most of the files it
+ *  changed; else the project's own. roots: the folders of the projects on the map. */
+export function apartOf(sessions: Session[], items: Pick<ItemHead, "sessionId" | "kind" | "at" | "path">[], roots: string[]): Map<string, Apart> {
+  const bySession = new Map<string, typeof items>();
+  for (const item of items) {
+    const list = bySession.get(item.sessionId);
+    if (list) list.push(item);
+    else bySession.set(item.sessionId, [item]);
+  }
+  const out = new Map<string, Apart>();
+  for (const session of sessions) {
+    const own = bySession.get(session.id) ?? [];
+    const root = roots.filter((one) => under(session.cwd, one)).sort((a, b) => b.length - a.length)[0];
+    let where = "";
+    if (!root) where = session.cwd;
+    else if (session.cwd !== root) where = root + "/" + session.cwd.slice(root.length + 1).split("/")[0];
+    else {
+      const changed = new Map<string, number>(); // by the project's folder the file lies in
+      for (const item of own) {
+        const rest = item.kind === "change" && item.path && under(item.path, root) ? item.path.slice(root.length + 1) : "";
+        if (rest.includes("/")) changed.set(root + "/" + rest.split("/")[0], (changed.get(root + "/" + rest.split("/")[0]) ?? 0) + 1);
+      }
+      where = [...changed].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? "";
+    }
+    const busy: [number, number][] = [];
+    for (const at of own.map((item) => item.at).sort((a, b) => a - b)) {
+      const last = busy.at(-1);
+      if (last && at - last[1] <= REST) last[1] = at;
+      else busy.push([at, at]);
+    }
+    out.set(session.id, { where, busy: busy.length ? busy : [[session.startedAt, session.updatedAt]] });
+  }
+  return out;
+}
+
+const rank = (session: Session) => (session.activity === "running" ? 0 : session.activity === "waiting" ? 1 : 2);
+const first = (group: Session[]) => Math.min(...group.map(rank));
+const latest = (group: Session[]) => Math.max(...group.map((session) => session.updatedAt));
+
+/** The sessions nothing ties, as they stand: by the folder they worked in, and in each folder in runs of sessions
+ *  that were at work at the same time (a session at work while another of the run was), each run in the order its
+ *  sessions began. What is at work, and then what was at work last, comes first. A session apart says nothing of is
+ *  in the project's own folder and a run of its own. */
+export function apartGroups(alone: Session[], apart: Map<string, Apart>): { where: string; runs: Session[][] }[] {
+  const busyOf = (session: Session) => apart.get(session.id)?.busy ?? [];
+  const together = (a: Session, b: Session) => busyOf(a).some(([from, to]) => busyOf(b).some(([start, end]) => from <= end && start <= to));
+  const folders = new Map<string, Session[]>();
+  for (const session of alone) {
+    const where = apart.get(session.id)?.where ?? "";
+    folders.set(where, [...(folders.get(where) ?? []), session]);
+  }
+  const out = [...folders].map(([where, sessions]) => {
+    const runs: Session[][] = [];
+    for (const session of sessions) {
+      const joined = runs.filter((run) => run.some((other) => together(session, other)));
+      const merged = [session, ...joined.flat()];
+      for (const run of joined) runs.splice(runs.indexOf(run), 1);
+      runs.push(merged);
+    }
+    for (const run of runs) run.sort((a, b) => a.startedAt - b.startedAt);
+    runs.sort((a, b) => first(a) - first(b) || latest(b) - latest(a));
+    return { where, runs };
+  });
+  return out.sort((a, b) => first(a.runs.flat()) - first(b.runs.flat()) || latest(b.runs.flat()) - latest(a.runs.flat()));
+}
+
+/** The sessions no flow nor share ties to another. */
+export function untied(sessions: Session[], flows: Flow[], shares: Share[]): Session[] {
+  const tied = new Set([...flows.flatMap((flow) => [flow.from, flow.to]), ...shares.flatMap((share) => [share.a, share.b])]);
+  return sessions.filter((session) => !tied.has(session.id));
+}
+
 /** Where each session's tile goes, from the upper left corner on. room: how wide the picture may be before a row is begun.
  *  shares: sessions that stand together though no context went between them: those that changed the same files, and
- *  those given the same request (map.ts). */
-export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number): Map<string, Spot> {
+ *  those given the same request (map.ts). apart: where and when the sessions worked (apartOf), for those nothing ties. */
+export function layout(sessions: Session[], flows: Flow[], shares: Share[], room: number, apart: Map<string, Apart> = new Map()): Map<string, Spot> {
   const spots = new Map<string, Spot>();
   const root = new Map(sessions.map((session) => [session.id, session.id]));
   const find = (id: string): string => { let at = id; while (root.get(at) !== at) at = root.get(at)!; return at; };
   for (const flow of flows) root.set(find(flow.from), find(flow.to));
   for (const share of shares) root.set(find(share.a), find(share.b));
-  const rank = (session: Session) => (session.activity === "running" ? 0 : session.activity === "waiting" ? 1 : 2);
-  const first = (group: Session[]) => Math.min(...group.map(rank));
-  const latest = (group: Session[]) => Math.max(...group.map((session) => session.updatedAt));
   const byRoot = new Map<string, Session[]>();
   for (const session of sessions) byRoot.set(find(session.id), [...(byRoot.get(find(session.id)) ?? []), session]);
   const groups = [...byRoot.values()];
   const tied = groups.filter((group) => group.length > 1).sort((a, b) => first(a) - first(b) || latest(b) - latest(a));
-  const alone = groups.filter((group) => group.length === 1).map((group) => group[0]).sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+  const alone = groups.filter((group) => group.length === 1).map((group) => group[0]);
   let y = 0;
+  // Folder by folder, one under another; in a folder, row by row, and a run is not broken over two rows when it fits in one.
   const grid = (reach: number) => {
     const per = Math.max(1, Math.floor((Math.max(room, reach) + GAP) / (W + GAP)));
-    alone.forEach((session, at) => spots.set(session.id, { x: (at % per) * (W + GAP), y: y + Math.floor(at / per) * (H + GAP) }));
-    if (alone.length) y += Math.ceil(alone.length / per) * (H + GAP) - GAP + 40;
+    const folders = apartGroups(alone, apart);
+    for (const folder of folders) {
+      if (folders.length > 1) y += NAME;
+      let at = 0;
+      for (const run of folder.runs) {
+        const left = per - (at % per);
+        if (at % per && run.length > left) at += left;
+        for (const session of run) {
+          spots.set(session.id, { x: (at % per) * (W + GAP), y: y + Math.floor(at / per) * (H + GAP) });
+          at += 1;
+        }
+      }
+      y += Math.ceil(at / per) * (H + GAP) - GAP + 40;
+    }
   };
   // What is at work goes on top: the untied sessions first when one of them is running and no tied group has a running one.
   const aloneFirst = alone.some((session) => session.activity === "running") && !tied.some((group) => first(group) === 0);
@@ -166,8 +261,8 @@ export function zoneOrder(zones: Zone[], flows: Flow[]): Zone[] {
   return zones.map((zone, at) => ({ zone, at })).filter(({ zone }) => zone.sessions.length).sort((a, b) => (gave.get(b.zone.id) ?? 0) - (gave.get(a.zone.id) ?? 0) || a.at - b.at).map(({ zone }) => zone);
 }
 
-/** The zones set out by a plan. pins: where tiles were put by hand, each a place within its own zone. */
-export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: Plan, pins: Map<string, Spot> = new Map(), laid?: Map<string, Map<string, Spot>>): Placed {
+/** The zones set out by a plan. pins: where tiles were put by hand, each a place within its own zone. apart: as for layout. */
+export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: Plan, pins: Map<string, Spot> = new Map(), laid?: Map<string, Map<string, Spot>>, apart: Map<string, Apart> = new Map()): Placed {
   const byId = new Map(zones.map((zone) => [zone.id, zone]));
   const spots = new Map<string, Spot>();
   const frames = new Map<string, Frame>();
@@ -180,7 +275,7 @@ export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: 
       const zone = byId.get(id);
       if (!zone?.sessions.length) continue;
       const ids = new Set(zone.sessions.map((session) => session.id));
-      const local = laid?.get(id) ?? layout(zone.sessions, flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to)), shares.filter((share) => ids.has(share.a) && ids.has(share.b)), plan.each);
+      const local = laid?.get(id) ?? layout(zone.sessions, flows.filter((flow) => ids.has(flow.from) && ids.has(flow.to)), shares.filter((share) => ids.has(share.a) && ids.has(share.b)), plan.each, apart);
       const at = (session: string) => pins.get(session) ?? local.get(session)!;
       const all = [...ids].map(at);
       const left = Math.min(...all.map((spot) => spot.x));
@@ -204,7 +299,7 @@ export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: 
  *  life): tried for several widths of a zone and every way of breaking the zones into rows. Of the ways that come
  *  out the same size, the one with the fewest rows, and then the widest. view: the room the picture has.
  *  With one zone this settles how wide a single project lays itself out. */
-export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: { w: number; h: number }): Plan {
+export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: { w: number; h: number }, apart: Map<string, Apart> = new Map()): Plan {
   const ids = zones.filter((zone) => zone.sessions.length).map((zone) => zone.id);
   let best: { plan: Plan; size: number } | null = null;
   // every way of breaking the zones into rows, in their order; with many zones, only the even ways
@@ -231,7 +326,7 @@ export function planZones(zones: Zone[], flows: Flow[], shares: Share[], view: {
     for (const zone of zones) {
       if (!zone.sessions.length) continue;
       const mine = new Set(zone.sessions.map((session) => session.id));
-      laid.set(zone.id, layout(zone.sessions, flows.filter((flow) => mine.has(flow.from) && mine.has(flow.to)), shares.filter((share) => mine.has(share.a) && mine.has(share.b)), each));
+      laid.set(zone.id, layout(zone.sessions, flows.filter((flow) => mine.has(flow.from) && mine.has(flow.to)), shares.filter((share) => mine.has(share.a) && mine.has(share.b)), each, apart));
     }
     for (const rows of ways) {
       const frames = [...placeZones(zones, flows, shares, { each, rows }, undefined, laid).frames.values()];
