@@ -1,3 +1,4 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // node packages/core/src/cli.ts scan [project]     what the records hold for one project, in numbers
 // node packages/core/src/cli.ts serve [--port N]    the local API and the screen
 // node packages/core/src/cli.ts export <project> --out FILE [--sessions ID,ID,…] [--mask] [--mask-words WORD,WORD,…]
@@ -14,7 +15,8 @@
 //                                                   it and went out of it, the pieces set to wait, the sessions that
 //                                                   changed the same files. <session>: its id, its record's path, or the
 //                                                   folder it worked in. --port: of the server the address to open it is of
-import { writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,8 +32,27 @@ import { buildSnapshot, findProject, findProjects } from "./snapshot.ts";
 
 process.removeAllListeners("warning"); // node:sqlite still announces itself as experimental on every start
 
-const [command, ...rest] = process.argv.slice(2);
-const flag = (name: string) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
+const rawArgs = process.argv.slice(2);
+if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+  console.log([
+    "맥락 흐름 (context-flow) — 멀티 프로젝트 에이전트 세션 2D 지도·플로팅 채팅·터미널 허브",
+    "",
+    "사용법:",
+    "  context-flow [--port 8801] [--open]     로컬 허브 서버 띄우기 (--open: 브라우저 바로 열기)",
+    "  context-flow serve [--port 8801] [--open]",
+    "  context-flow service install|uninstall|restart|status [--port N]",
+    "  context-flow scan [project]",
+    "  context-flow context <session id | record path | folder> [--port N]",
+    "  context-flow export <project[,project]> --out FILE.html|FILE.json [--sessions ID,ID] [--mask]",
+  ].join("\n"));
+  process.exit(0);
+}
+const command = rawArgs[0] && !rawArgs[0].startsWith("-") ? rawArgs[0] : "serve";
+const rest = rawArgs[0] === command ? rawArgs.slice(1) : rawArgs;
+const flag = (name: string) => {
+  const at = rest.indexOf(name);
+  return at >= 0 && at + 1 < rest.length ? rest[at + 1] : undefined;
+};
 
 if (command === "scan") {
   const { projects, assigned, from } = readProjects();
@@ -90,7 +111,21 @@ if (command === "scan") {
   console.log(JSON.stringify({ out, bytes: Buffer.byteLength(text), ...(masked ? { covered: masked.covered } : {}), sessions: bundle.snapshot.sessions.length, items: bundle.items.length, chars: bundle.items.reduce((sum, item) => sum + item.text.length, 0), links: kinds, titles: bundle.snapshot.sessions.filter((session) => session.origin !== "subagent" && session.origin !== "side").map((session) => session.title) }, null, 1));
 } else if (command === "serve") {
   const here = dirname(fileURLToPath(import.meta.url));
-  serve(Number(flag("--port") ?? 8801), join(here, "..", "..", "web", "dist"), join(here, "..", "..", ".."));
+  const webDist = join(here, "..", "..", "web", "dist");
+  const root = join(here, "..", "..", "..");
+  if (!existsSync(join(webDist, "index.html")) && existsSync(join(root, "packages", "web", "src"))) {
+    console.log("맥락 흐름 화면을 빌드하는 중입니다…");
+    spawnSync("npm", ["run", "build"], { cwd: root, stdio: "inherit" });
+  }
+  const served = serve(Number(flag("--port") ?? 8801), webDist, root);
+  const bound = await served.ready;
+  const hubUrl = "http://127.0.0.1:" + bound + "/?projects=active";
+  console.log("맥락 흐름: http://127.0.0.1:" + bound + " (멀티 프로젝트 허브: " + hubUrl + ")");
+  if (rest.includes("--open")) {
+    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+    const openArgs = process.platform === "win32" ? ["/c", "start", "", hubUrl] : [hubUrl];
+    spawn(opener, openArgs, { detached: true, stdio: "ignore" }).unref();
+  }
 } else if (command === "service") {
   const port = Number(flag("--port") ?? 8801);
   const up = async () => {

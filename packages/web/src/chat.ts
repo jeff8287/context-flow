@@ -24,6 +24,8 @@ import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
 import { ofText, STANDS } from "./words.ts";
+import { drawTerminalPane } from "./terminal-pane.ts";
+import { drawWinDock, syncWindowChrome } from "./window.ts";
 
 type Said = Item & { more?: number };
 const TICK = String.fromCharCode(96);
@@ -682,9 +684,12 @@ export function closeChat() {
   state.trace = null;
   state.fresh = null;
   state.focus = null;
+  state.minimized = false;
   have = { id: "", count: -1 };
   pane().hidden = true;
+  pane().classList.remove("minimized", "term-on");
   el<HTMLElement>("pick").hidden = true;
+  drawWinDock();
   act.render();
 }
 
@@ -1961,6 +1966,7 @@ async function submit(id: string) {
   if (!text && (going.length || !along.length)) return;
   box.value = "";
   box.style.height = "auto";
+  state.drafts.delete(id);
   trouble = { id: "", text: "" };
   const body = part("talk");
   body?.querySelectorAll(":scope > .turn-error").forEach((node) => node.remove());
@@ -2000,6 +2006,7 @@ async function submit(id: string) {
   } catch (error) {
     sending.remove();
     box.value = text;
+    state.drafts.set(id, text);
     body?.append(h("div", "turn-error", "보내지 못했습니다: " + (error as Error).message));
     if (body) body.scrollTop = body.scrollHeight;
   }
@@ -2017,6 +2024,14 @@ function composer(form: HTMLFormElement, id: string) {
   const row = h("div", "composer-row");
   const box = h("textarea", "");
   box.rows = 1;
+  const savedDraft = state.drafts.get(id) ?? "";
+  if (savedDraft) {
+    box.value = savedDraft;
+    requestAnimationFrame(() => {
+      box.style.height = "auto";
+      box.style.height = Math.min(140, box.scrollHeight) + "px";
+    });
+  }
   const later = h("button", "later", "다음 말에 싣기");
   later.type = "button";
   later.hidden = true;
@@ -2039,6 +2054,8 @@ function composer(form: HTMLFormElement, id: string) {
   row.append(clip, box, later, go);
   form.append(redoBar, waitbar, basket, files, row, foot, input);
   box.oninput = () => {
+    if (box.value) state.drafts.set(id, box.value);
+    else state.drafts.delete(id);
     box.style.height = "auto";
     box.style.height = Math.min(140, box.scrollHeight) + "px";
     tune();
@@ -2264,12 +2281,33 @@ function redrawContext() {
   if (session) drawTabs(session);
 }
 
+function attachTerminalOutput(id: string, snippet: string) {
+  const prev = state.drafts.get(id) ?? pane().querySelector<HTMLTextAreaElement>(".composer textarea")?.value ?? "";
+  const next = prev ? prev.trimEnd() + "\n\n" + snippet : snippet;
+  state.drafts.set(id, next);
+  const area = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (area) {
+    area.value = next;
+    area.style.height = "auto";
+    area.style.height = Math.min(140, area.scrollHeight) + "px";
+  }
+  state.tab = "talk";
+  void drawChat(id).then(() => {
+    const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+    box?.focus();
+    tune();
+  });
+}
+
 function drawTabs(session: Session) {
   const row = part("tabs");
   if (!row) return;
   row.textContent = "";
   const count = state.graph.flows.filter((flow) => flow.from === session.id || flow.to === session.id).reduce((sum, flow) => sum + flow.links.length + flow.waiting.length, 0) + farOf(session.id).length;
-  for (const [key, label] of [["talk", "대화"], ["context", "맥락"]] as const) {
+  const list: readonly [typeof state.tab, string][] = !state.bundle && !state.alone
+    ? [["talk", "대화"], ["terminal", "터미널"], ["context", "맥락"]]
+    : [["talk", "대화"], ["context", "맥락"]];
+  for (const [key, label] of list) {
     const tab = h("button", "tab t-" + key + (state.tab === key ? " on" : ""));
     tab.append(label);
     if (key === "context" && count + state.basket.length) tab.append(h("b", "", String(count + state.basket.length)));
@@ -2296,7 +2334,7 @@ export function drawTrace() {
   const box = pane();
   box.hidden = false;
   box.classList.add("ctx-on");
-  box.classList.remove("no-send");
+  box.classList.remove("no-send", "term-on");
   const mapId = (id: string) => owner(id)?.id ?? id;
   box.style.setProperty("--c", colorOf(mapId(trace.piece.sessionId)));
   box.textContent = "";
@@ -2315,6 +2353,7 @@ export function drawTrace() {
     else closeChat();
   };
   head.append(title, close);
+  syncWindowChrome(head);
   const list = h("div", "ctx trace");
   const heads = new Map(state.snap!.items.map((item) => [item.id, item]));
   /** A stop of a project that is not on the map ends the way for now: a press puts that project on the map and
@@ -2778,7 +2817,7 @@ export function drawNew() {
     browseError = "";
   }
   box.hidden = false;
-  box.classList.remove("ctx-on", "no-send");
+  box.classList.remove("ctx-on", "no-send", "term-on");
   box.style.setProperty("--c", "var(--ink)");
   box.textContent = "";
   const head = h("header", "chat-head");
@@ -2789,6 +2828,7 @@ export function drawNew() {
   close.title = "닫기";
   close.onclick = closeChat;
   head.append(title, close);
+  syncWindowChrome(head);
   const body = h("div", "talk fresh");
   const setup = claudeSetup();
   const pick = h("div", "client-pick");
@@ -2900,6 +2940,7 @@ export function drawEdge() {
   const box = pane();
   box.hidden = false;
   box.classList.add("ctx-on"); // the list is all there is to show
+  box.classList.remove("term-on");
   box.style.setProperty("--c", colorOf(edge.from));
   box.textContent = "";
   const head = h("header", "chat-head edge-head");
@@ -2921,6 +2962,7 @@ export function drawEdge() {
   close.title = "닫기";
   close.onclick = closeChat;
   head.append(title, close);
+  syncWindowChrome(head);
   const list = h("div", "ctx");
   const flow = state.graph.flows.find((one) => one.from === edge.from && one.to === edge.to);
   const there = flow?.links ?? [];
@@ -2954,7 +2996,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     wantModel = "";
     dropRedo();
     endAnswer = undefined;
-    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "ctx"));
+    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "term-pane"), h("div", "ctx"));
     watchReading(part("talk")!);
     if (!talks(session.client)) {
       const form = h("form", "composer waits");
@@ -2967,6 +3009,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     }
   }
   box.classList.toggle("ctx-on", state.tab === "context");
+  box.classList.toggle("term-on", state.tab === "terminal");
   box.classList.toggle("no-send", !top(session) || Boolean(state.bundle)); // a subagent's talk, and an exported record, are read here, not carried on
   const head = part("chat-head")!;
   const body = part("talk")!;
@@ -2983,6 +3026,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   head.append(title, ...(forks(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
   if (forks(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
   head.append(close);
+  syncWindowChrome(head);
   part("ties")!.replaceWith(ties(session));
   drawOthers();
   drawTabs(session);
@@ -2991,6 +3035,12 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   drawModels(session);
   tune();
   if (state.tab === "context") drawContext(session);
+  if (state.tab === "terminal") {
+    const termBox = part("term-pane");
+    if (termBox && (!quiet || !termBox.childElementCount || !same)) {
+      drawTerminalPane(termBox, session, (snippet) => attachTerminalOutput(session.id, snippet));
+    }
+  }
   if (same) redrawConclusions(id);
   if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
   if (same && have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus) return;

@@ -21,7 +21,7 @@
 - **찾기.** 작업 중인 세션, 허락을 기다리는 세션, 답을 받고 멈춘 세션이 한눈에 갈립니다. 타일을 누르면 그 대화가 열립니다.
 - **넘기기.** 대화에서 글을 끌어 골라 담고, 다른 세션에 보내는 말에 붙입니다. 받는 세션이 다른 창에서 작업 중이면 걸어 두었다가 그 세션의 다음 말에 실어 보냅니다.
 - **거슬러 가기.** 조각 하나를 고르면 그 글이 처음 나온 세션까지 거슬러 간 길과 그 뒤 퍼져 나간 길이 나옵니다. 프로젝트를 넘어서도 따라갑니다.
-- **이어 쓰기.** 지도 옆 대화창에서 그 세션의 대화를 이어 갑니다. 답하는 것은 그 세션의 클라이언트(Codex, Claude Code, Gemini CLI, agy CLI) 그대로이고, 승인 요청은 화면의 카드로 받습니다.
+- **이어 쓰기 & 터미널 허브.** 지도 위에서 세션을 누르면 플로팅 창(최대화·최소화 독 `#win-dock`, `Alt+1..6`, `Alt+M`, `Alt+W`, `Alt+T`, `Alt+N`)으로 대화(`대화` · `터미널` · `조각`)를 바로 띄우고, 작업 중이던 프로젝트들을 한 화면에 모으는 **다중 프로젝트 커맨드 허브**(`/?projects=active` 또는 상단 허브 바)를 지원합니다. 답은 그 세션의 CLI(Codex, Claude Code, Gemini CLI, agy)가 처리하며, **`터미널`** 탭(`Alt+T` 또는 `>_`)에서 프로젝트 명령을 바로 실행할 수도 있습니다.
 
 ![조각이 지나온 길](docs/img/11-trace.png)
 
@@ -61,6 +61,15 @@ npm run demo
 
 ## 내 기록으로 쓰기
 
+설치 없이 바로 띄우려면 `npx`로 실행합니다(Node.js 23.6 이상).
+
+```sh
+npx context-flow --open                 # http://127.0.0.1:8801 브라우저 자동 열기
+npx context-flow --open --port 8801
+```
+
+저장소에서 직접 실행할 때:
+
 ```sh
 npm install
 npm run build
@@ -96,7 +105,9 @@ npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니
 | [docs/PILOT.md](docs/PILOT.md) | 사전 연구 진행. 참가자 한 사람이 평가 과제, 클립보드 기록, 세션 집계를 한 자리에서 하는 절차와 `npm run pilot` |
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | 오케스트레이션 도구(Orca, Herdr, Conductor, Claude Squad, OpenClaw)를 살핀 결과와 먼저 이을 대상 |
 | [plugin/README.md](plugin/README.md) | 걸어 둔 조각을 다음 말에 싣는 훅 |
-| [integrations/README.md](integrations/README.md) | Orca 플러그인과 Herdr 플러그인. BizRouter 잔액, 지도 패널, 조각 싣기 |
+| [integrations/README.md](integrations/README.md) | Orca, Herdr, VS Code/Cursor 통합 가이드 |
+| [integrations/orca/README.md](integrations/orca/README.md) | Orca 사이드바 2D 그래프 · 웹 허브 연동 플러그인 |
+| [integrations/vscode/README.md](integrations/vscode/README.md) | VS Code · Cursor 사이드바 트리 + 2D 분할 그래프 확장 |
 
 ## 지금 상태
 

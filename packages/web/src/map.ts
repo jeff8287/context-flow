@@ -20,7 +20,7 @@ import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
 import { apartGroups, apartOf, GX, GY, H, W, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
-import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, type Flow, type Share } from "./state.ts";
+import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -119,6 +119,7 @@ function folderLabel(where: string): string {
 let fitted = d3.zoomIdentity;
 let shown = "";
 let again = 0;
+let lastFrames = new Map<string, Frame>();
 
 /** Light up one session, the lines that touch it and the sessions at their other ends; the rest steps back. */
 export function focusMap(id: string | null) {
@@ -227,6 +228,44 @@ export function fitMap() {
   if (zoom) d3.select(el<HTMLElement>("map")).transition().duration(220).call(zoom.transform, fitted);
 }
 
+/** Smoothly pan and zoom to frame a specific project's zone (or all tiles if only one project is loaded). */
+export function focusZone(projectId: string) {
+  if (!zoom) return;
+  const host = el<HTMLElement>("map");
+  const frame = lastFrames.get(projectId);
+  if (!frame) return fitMap();
+  const box = host.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const chatEl = el<HTMLElement>("chat");
+  const chatVisible = !chatEl.hidden && !chatEl.classList.contains("minimized") && el<HTMLElement>("app").classList.contains("chat-float");
+  const rightPad = chatVisible ? Math.min(box.width * 0.45, chatEl.getBoundingClientRect().width + 24) : 28;
+  const availW = Math.max(220, box.width - 28 - rightPad);
+  const availH = Math.max(180, box.height - 116);
+  const k = Math.max(0.45, Math.min(1.25, availW / (frame.w + 24), availH / (frame.h + 28)));
+  const tx = 28 + (availW - frame.w * k) / 2 - frame.x * k;
+  const ty = 62 + (availH - frame.h * k) / 2 - frame.y * k;
+  d3.select(host).transition().duration(260).call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(k));
+}
+
+/** Smoothly center a specific session tile inside the comfortable viewport area. */
+export function panToSession(sessionId: string) {
+  if (!zoom) return;
+  const spot = placed.get(sessionId);
+  if (!spot) return;
+  const host = el<HTMLElement>("map");
+  const box = host.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const chatEl = el<HTMLElement>("chat");
+  const chatVisible = !chatEl.hidden && !chatEl.classList.contains("minimized") && el<HTMLElement>("app").classList.contains("chat-float");
+  const rightReserve = chatVisible ? Math.min(box.width * 0.42, chatEl.getBoundingClientRect().width + 16) : 0;
+  const k = Math.max(0.85, Math.min(1.4, d3.zoomTransform(host).k));
+  const cx = spot.x + W / 2;
+  const cy = spot.y + H / 2;
+  const targetX = (box.width - rightReserve) / 2;
+  const targetY = box.height * 0.48;
+  d3.select(host).transition().duration(260).call(zoom.transform, d3.zoomIdentity.translate(targetX - cx * k, targetY - cy * k).scale(k));
+}
+
 /** Below FAR only names and lines are shown; from NEAR on, what was asked and what went along the lines. */
 const FAR = 0.75;
 const NEAR = 1.35;
@@ -330,6 +369,7 @@ export function drawMap() {
     shifts = new Map();
   }
   placed = spots;
+  lastFrames = new Map(frames);
   el<HTMLElement>("tidy").hidden = ![...pins.keys()].some((id) => ids.has(id));
   // the frame round each set of sessions given the same request: of each project's on its own, when several are on the map
   const sameFrames = same.flatMap((one) => [...d3.group(one.members, (member) => zoneOf.get(member.sessionId)).values()].filter((part) => part.length > 1).map((part) => {
@@ -838,16 +878,27 @@ export function drawMap() {
     world.append(made);
   }
 
-  // each project's frame, around wherever its tiles stand, with its name on its upper edge (over any line that crosses there)
+  // each project's frame, around wherever its tiles stand, with its name and urgency badges on its upper edge
   for (const one of zones ? projectsOn() : []) {
     const frame = frames.get(one.id);
     if (!frame) continue;
-    const zone = h("div", "zone");
+    const projectTops = tops().filter((s) => s.projectId === one.id && s.activity !== "archived");
+    const needsCount = projectTops.filter((s) => s.activity === "running" && s.needs).length;
+    const waitingCount = projectTops.filter((s) => s.activity === "waiting").length;
+    const runningCount = projectTops.filter((s) => s.activity === "running" && !s.needs).length;
+    const zone = h("div", "zone" + (needsCount + waitingCount > 0 ? " has-urgent" : ""));
     zone.style.left = frame.x + "px";
     zone.style.top = frame.y + "px";
     zone.style.width = frame.w + "px";
     zone.style.height = frame.h + "px";
-    const name = h("span", "zone-name", projName(one));
+    const name = h("button", "zone-name");
+    name.type = "button";
+    name.title = projName(one) + " · 누르면 이 프로젝트 영역을 한눈에 맞춥니다";
+    name.append(h("span", "zone-title", projName(one)));
+    if (needsCount) name.append(h("b", "zone-badge needs", "허용 " + needsCount));
+    if (waitingCount) name.append(h("b", "zone-badge wait", "답 기다림 " + waitingCount));
+    if (runningCount) name.append(h("b", "zone-badge live", "작업 " + runningCount));
+    name.onclick = () => act.focusZone(one.id);
     name.style.left = frame.x + 16 + "px";
     name.style.top = frame.y + "px";
     world.append(zone, name);
@@ -897,7 +948,7 @@ export function drawMap() {
       tile.classList.add("needs");
       status.append(h("i", "bang", "!"), h("span", "", stateWord(session) + (quiet >= 2 ? " · " + quiet + "분째" : "")));
     } else if (session.activity === "running") status.append(h("i", "pulse"), h("span", "", "작업 중" + (quiet >= 2 ? " · " + quiet + "분째 조용" : session.nowFile ? " · " + session.nowFile.split("/").pop() : "")));
-    else if (session.activity === "waiting") status.append(h("span", "", "답 기다림"));
+    else if (session.activity === "waiting") status.append(h("i", "wait-dot"), h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));
     meta.append(status);
     // the task Orca ran it for, by the name the person gave its worktree there; else the branch of the worktree it

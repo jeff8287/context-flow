@@ -5,10 +5,11 @@ import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapsho
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
-import { drawMap, fitMap, focusMap, spotsOf, stepZoom, tidyMap } from "./map.ts";
+import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
-import { offerTour, settleTour } from "./tour.ts";
+import { offerTour, settleTour, touring } from "./tour.ts";
+import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
@@ -28,6 +29,7 @@ function defaults(): string[] {
   const live = tops().filter((session) => session.activity !== "archived");
   const picks = new Set(live.filter((session) => session.activity === "running").map((session) => session.id));
   const alive = new Set(live.map((session) => session.id));
+  const cap = many() ? 16 : FIRST;
   const near = new Set<string>();
   for (const flow of state.graph.flows) {
     if (picks.has(flow.from)) near.add(flow.to);
@@ -37,9 +39,9 @@ function defaults(): string[] {
     if (picks.has(share.a)) near.add(share.b);
     if (picks.has(share.b)) near.add(share.a);
   }
-  for (const id of near) if (picks.size < FIRST && alive.has(id)) picks.add(id);
+  for (const id of near) if (picks.size < cap && alive.has(id)) picks.add(id);
   const recent = [...live].sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const session of recent) if (picks.size < FIRST && session.activity === "waiting") picks.add(session.id);
+  for (const session of recent) if (picks.size < cap && session.activity === "waiting") picks.add(session.id);
   for (const session of recent) if (picks.size < 3) picks.add(session.id);
   // with several projects on the map, each is seen on it: one that has fewer than three sessions on shows the ones it was last in
   if (many()) for (const one of projectsOn()) {
@@ -53,6 +55,18 @@ function defaults(): string[] {
     }
   }
   return [...picks];
+}
+
+function activeProjects(list: Project[], limit = 4): Project[] {
+  const visible = list.filter((one) => !one.hidden);
+  const now = Date.now();
+  const twoWeeks = 14 * 24 * 60 * 60_000;
+  const sorted = [...visible].sort(
+    (a, b) => (state.projectActivity[b.id] ?? 0) - (state.projectActivity[a.id] ?? 0)
+  );
+  const recent = sorted.filter((one) => (state.projectActivity[one.id] ?? 0) > 0 && now - (state.projectActivity[one.id] ?? 0) <= twoWeeks);
+  if (recent.length >= 2) return recent.slice(0, Math.min(5, Math.max(limit, recent.length)));
+  return sorted.slice(0, Math.min(limit, sorted.length));
 }
 
 function toggle(id: string) {
@@ -220,11 +234,89 @@ function exportAs(kind: "html" | "json") {
   el<HTMLElement>("io-menu").hidden = true;
 }
 
+let urgentCursor = 0;
+const isUrgentSession = (session: Session) => session.activity !== "archived" && ((session.activity === "running" && Boolean(session.needs)) || session.activity === "waiting");
+
+function drawHubBar() {
+  const bar = el<HTMLElement>("hub-bar");
+  if (!state.snap || touring()) {
+    bar.hidden = true;
+    return;
+  }
+  const liveTops = tops().filter((session) => session.activity !== "archived");
+  const urgent = liveTops.filter(isUrgentSession).sort((a, b) => Number(Boolean(b.needs)) - Number(Boolean(a.needs)) || b.updatedAt - a.updatedAt);
+  const running = liveTops.filter((session) => session.activity === "running" && !session.needs);
+  const active = state.bundle ? [] : activeProjects(state.projects, 4);
+  const loaded = projectsOn();
+  if (!many() && active.length < 2 && !urgent.length && !running.length) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  bar.textContent = "";
+
+  if (!state.bundle && active.length >= 2) {
+    const hubBtn = h("button", "hub-chip hub-all" + (many() ? " on" : ""));
+    hubBtn.type = "button";
+    hubBtn.textContent = "활성 " + active.length + "개";
+    hubBtn.title = many() ? "지금 보는 프로젝트 하나만 단독으로 보기" : "최근 활성 프로젝트 " + active.length + "개를 한 지도에 모아 보기";
+    hubBtn.onclick = () => {
+      if (many()) {
+        const keep = loaded.find((one) => state.open && state.sessions.get(state.open)?.projectId === one.id) ?? loaded[0];
+        if (keep) void show([keep.id]);
+      } else {
+        void show(active.map((one) => one.id));
+      }
+    };
+    bar.append(hubBtn);
+  }
+
+  const needBtn = h("button", "hub-chip hub-need" + (urgent.length ? " hot" : ""));
+  needBtn.type = "button";
+  needBtn.disabled = !urgent.length;
+  needBtn.append(h("i", "hub-dot" + (urgent.some((s) => Boolean(s.needs)) ? " alert" : "")), h("span", "", "응답 필요 " + urgent.length));
+  needBtn.title = urgent.length ? "누를 때마다 답이나 허용을 기다리는 다음 세션으로 바로 갑니다" : "지금 응답을 기다리는 세션이 없습니다";
+  needBtn.onclick = () => {
+    if (!urgent.length) return;
+    const target = urgent[urgentCursor % urgent.length];
+    urgentCursor = (urgentCursor + 1) % urgent.length;
+    state.on.add(owner(target.id)?.id ?? target.id);
+    act.openChat(target.id);
+    requestAnimationFrame(() => act.panToSession(target.id));
+  };
+  bar.append(needBtn);
+
+  if (running.length) {
+    const runBadge = h("span", "hub-stat", "작업 중 " + running.length);
+    runBadge.title = running.map((s) => s.title).join("\n");
+    bar.append(runBadge);
+  }
+
+  if (loaded.length > 1) {
+    bar.append(h("span", "hub-sep"));
+    const list = h("div", "hub-projects");
+    for (const one of loaded) {
+      const mine = liveTops.filter((s) => s.projectId === one.id);
+      const u = mine.filter(isUrgentSession).length;
+      const pill = h("button", "hub-proj" + (u ? " urgent" : ""));
+      pill.type = "button";
+      pill.append(h("span", "", projName(one)));
+      if (u) pill.append(h("b", "", String(u)));
+      pill.title = projName(one) + (u ? " · 응답 필요 " + u + "개" : "") + " · 누르면 이 프로젝트 영역을 맞춥니다";
+      pill.onclick = () => act.focusZone(one.id);
+      list.append(pill);
+    }
+    bar.append(list);
+  }
+}
+
 function render() {
   if (!state.snap) return; // nothing read yet (no session anywhere): there is no list or map to draw, and the pane draws itself
   drawSide();
   drawIo();
   drawLegend();
+  drawHubBar();
+  drawWinDock();
   el<HTMLElement>("drawer").hidden = !state.lanes;
   el<HTMLElement>("lanes-toggle").classList.toggle("on", state.lanes);
   if (state.lanes) drawLanes();
@@ -243,10 +335,12 @@ function openChat(id: string, item?: string, span?: Span, atTop = false) {
   if (state.trace) state.trace.shown = false; // the way stays on the map; the pane goes to the talk
   if (state.focus !== (owner(id)?.id ?? id)) state.focus = null; // the session looked at alone is looked at no more
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
+  if (item || span || state.open !== id) state.tab = "talk";
   state.open = id;
   state.edge = null;
   state.fresh = null;
-  state.tab = "talk";
+  state.minimized = false;
+  touchDock(id);
   el<HTMLElement>("chat").hidden = false; // before the map is drawn, so that the map fits the room the talk leaves it
   render();
   void drawChat(id, item, false, span, atTop);
@@ -257,6 +351,8 @@ function openEdge(from: string, to: string | null) {
   if (!state.sessions.has(from)) return;
   state.trace = null;
   state.fresh = null;
+  state.minimized = false;
+  syncWindowMode();
   el<HTMLElement>("chat").hidden = false;
   if (to === null) {
     state.on.add(from);
@@ -284,6 +380,8 @@ async function openTrace(piece: Piece, text: string) {
     const top = owner(id)?.id;
     if (top && tops().some((session) => session.id === top)) state.on.add(top);
   }
+  state.minimized = false;
+  syncWindowMode();
   el<HTMLElement>("chat").hidden = false;
   render();
   drawTrace();
@@ -469,6 +567,17 @@ function drawPicker() {
   list.textContent = "";
   if (state.alone) return;
   if (!state.bundle) list.append(h("div", "proj-hint", "이름을 누르면 그 프로젝트만 봅니다. 앞의 네모는 지금 지도에 함께 올리고, 뒤의 ×는 목록에서 뺍니다." + (foundFrom === "folders" ? " Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 최근 순으로 보입니다." : "")));
+  if (!state.bundle && !touring()) {
+    const active = activeProjects(state.projects, 5);
+    if (active.length >= 2) {
+      const allBtn = h("button", "proj-active-btn");
+      allBtn.type = "button";
+      allBtn.textContent = "활성 프로젝트 한눈에 보기 (" + active.length + "개)";
+      allBtn.title = active.map((one) => one.name).join(", ");
+      allBtn.onclick = () => void show(active.map((one) => one.id));
+      list.append(allBtn);
+    }
+  }
   // the ones on the map first, in the order they were put there; then the rest, as the Codex sidebar has them (or,
   // found from the folders, the one worked in last first); then, under a line that says so, the ones found from the
   // folders that the sidebar does not have, the one worked in last first; the ones taken off the list at its foot
@@ -740,6 +849,8 @@ function openNew() {
   if (state.trace) state.trace.shown = false;
   state.open = null;
   state.edge = null;
+  state.minimized = false;
+  syncWindowMode();
   state.fresh = state.fresh ?? { client };
   el<HTMLElement>("chat").hidden = false;
   render();
@@ -1099,6 +1210,20 @@ function wireUpdate() {
   act.openNew = openNew;
   act.openElsewhere = (id, session, item, span) => void openElsewhere(id, session, item, span);
   act.addProject = (id) => withProject(id, true);
+  act.focusZone = focusZone;
+  act.panToSession = panToSession;
+  act.minimizeChat = minimizeChat;
+  act.restoreChat = restoreChat;
+  act.toggleWindowMode = toggleWindowMode;
+  act.toggleTerminalTab = () => {
+    if (!state.open || state.bundle || state.alone) return;
+    state.minimized = false;
+    state.tab = state.tab === "terminal" ? "talk" : "terminal";
+    syncWindowMode();
+    void drawChat(state.open);
+  };
+  act.closeChat = closeChat;
+  initWindow();
   act.refresh = () => (project ? load(project, "again").catch(() => {}) : Promise.resolve()); // with no project yet there is nothing to read again
   act.began = (session, cwd) => {
     began = { session, cwd, at: Date.now() };
@@ -1254,9 +1379,11 @@ function wireUpdate() {
   // and is asked again a little later, so that the first session there comes up by itself.
   const address = new URLSearchParams(location.search);
   let sessionAsked = state.alone ? null : address.get("session");
+  const askActive = !state.alone && !touring() && (address.get("projects") === "active" || address.get("hub") === "1");
   const open = async () => {
-    const { projects, from, clients, looked } = await call<{ projects: Project[]; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
+    const { projects, activity, from, clients, looked } = await call<{ projects: Project[]; activity?: Record<string, number>; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
+    state.projectActivity = activity ?? {};
     if (clients) state.clients = clients;
     foundFrom = from ?? "sidebar";
     let opening: SessionContext["session"] | null = null;
@@ -1269,15 +1396,27 @@ function wireUpdate() {
       }
       sessionAsked = null;
     }
-    const wanted = opening?.project.id ?? address.get("project") ?? remembered();
+    const wanted = address.get("project") ?? opening?.project.id ?? remembered();
     const named = (name: string) => projects.find((one) => one.id === name || one.name === name || one.roots.includes(name));
     const whole = named(wanted);
     const asked = whole ? [whole] : [...new Set(wanted.split(",").map((part) => named(part.trim())).filter((one): one is Project => Boolean(one)))];
+    if (opening && asked.length && !asked.some((p) => p.id === opening.project.id)) {
+      const op = named(opening.project.id);
+      if (op) asked.push(op);
+    }
+    const activeSet = askActive ? activeProjects(projects, 5) : [];
+    if (opening && activeSet.length && !activeSet.some((p) => p.id === opening.project.id)) {
+      const op = named(opening.project.id);
+      if (op) activeSet.push(op);
+    }
     // a first session begun here: the project its folder is in, once its record is read (a session that wrote none
     // in a minute is waited for no longer)
     const theirs = began ? projectOfFolder(began.cwd, projects) : undefined;
     if (began && !theirs && Date.now() - began.at > 60_000) began = null;
-    const first = theirs ? [theirs] : began ? [] : asked.length ? asked : projects.filter((one) => !one.hidden).slice(0, 1);
+    const visible = projects.filter((one) => !one.hidden);
+    const activeCount = visible.filter((one) => (state.projectActivity[one.id] ?? 0) > 0).length;
+    const multiDefault = !touring() && !state.alone && activeCount >= 2 ? activeProjects(projects, 4) : [];
+    const first = theirs ? [theirs] : began ? [] : askActive ? activeSet : asked.length ? asked : (multiDefault.length >= 2 ? multiDefault : visible.slice(0, 1));
     if (!first.length) {
       if (!projects.length) showNone(looked ?? []);
       return false;
@@ -1320,7 +1459,10 @@ function wireUpdate() {
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if (!menu.hidden || !picker.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; }
-    else if (state.open || state.edge || state.trace || state.fresh) closeChat();
+    else if (state.open || state.edge || state.trace || state.fresh) {
+      if (effectiveMode() === "float" && !state.minimized && state.open && !state.edge && !state.trace && !state.fresh) minimizeChat();
+      else closeChat();
+    }
   });
   // What is at work changes while the page is open. The server says when the records change (listen, above); what no
   // record says (a client that died, a turn gone quiet) is found by reading them again every half minute while the

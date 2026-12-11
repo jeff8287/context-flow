@@ -44,7 +44,7 @@ function putBack(): void {
   } catch { /* as above */ }
 }
 /** Whether this screen is on the tour: the server put a cookie for it, named after its port. */
-const touring = () => document.cookie.split(/;\s*/).some((part) => part.startsWith("cf-tour-" + (location.port || "80") + "="));
+export const touring = () => document.cookie.split(/;\s*/).some((part) => part.startsWith("cf-tour-" + (location.port || "80") + "="));
 /** Before anything reads the screen's settings: the person's own are put back when the tour is over (ended, or left
  *  and ended by the server since). */
 export function settleTour(): void {

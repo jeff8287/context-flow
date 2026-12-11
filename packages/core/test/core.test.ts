@@ -21,7 +21,8 @@ import { flat, forgetPastes, pasteLinks, SAME_WITHIN, sameRequests } from "../sr
 import { commandReads, COMMON_READ, readLinks } from "../src/reads.ts";
 import { conclusionViews } from "../src/conclusions.ts";
 import { forgetPictures, picturesOf } from "../src/pictures.ts";
-import { folderProjects, foldersNote, forgetKept, forgetProjects, projectFor, readProjects, shown } from "../src/projects.ts";
+import { folderProjects, foldersNote, forgetKept, forgetProjects, projectActivity, projectFor, readProjects, shown } from "../src/projects.ts";
+import { allowedCwd, resumeCommandOf, shellQuote } from "../src/terminal.ts";
 import { tracePiece } from "../src/trace.ts";
 import { contextOf, pickSession } from "../src/context.ts";
 import { askOrca, forgetOrca, orcaHistory, orcaOf, orcaWorktrees, readOrca } from "../src/orca.ts";
@@ -2253,4 +2254,100 @@ test("what a fork was given when it was made is not pasted into it; what its par
   // (The first answer typed into a fork that was given it is no paste, though another session said the same since: the
   // fork had it from its parent. Nor is anything a paste into a fork that was given all of it, or into a copy.)
   assert.ok(!found.some((id) => id.includes(">edit:0") || id.includes(">end:") || id.includes(">early:1") || id.includes(">deep:0") || id.includes(">copy:")));
+});
+
+test("projectActivity, allowedCwd, resumeCommandOf, and /api/shell stream commands safely inside registered projects", async () => {
+  const dir = join(scratchDir, "hub-shell");
+  const repoA = join(dir, "repo-a");
+  const subA = join(repoA, "sub");
+  const repoB = join(dir, "repo-b");
+  const outside = join(dir, "outside");
+  const codex = join(dir, "codex");
+  const claude = join(dir, "claude");
+  const own = join(dir, "flow");
+  for (const p of [subA, repoB, outside, codex, join(claude, "projects", "-tmp-repo-b"), own]) mkdirSync(p, { recursive: true });
+  writeFileSync(join(codex, ".codex-global-state.json"), JSON.stringify({
+    "local-projects": { pa: { name: "Alpha", rootPaths: [repoA] }, pb: { name: "Beta", rootPaths: [repoB] } },
+  }));
+  const claudeRec = join(claude, "projects", "-tmp-repo-b", "c1.jsonl");
+  writeFileSync(claudeRec, line({ type: "user", cwd: repoB, timestamp: "2026-12-10T01:00:00.000Z", message: { role: "user", content: "hi" } }));
+  const tClaude = Date.UTC(2026, 11, 10, 1, 0, 0) / 1000;
+  utimesSync(claudeRec, tClaude, tClaude);
+
+  const prev = {
+    codex: process.env.CONTEXT_FLOW_CODEX_HOME,
+    claude: process.env.CONTEXT_FLOW_CLAUDE_HOME,
+    home: process.env.CONTEXT_FLOW_HOME,
+    noOsa: process.env.CONTEXT_FLOW_NO_OSASCRIPT,
+  };
+  process.env.CONTEXT_FLOW_CODEX_HOME = codex;
+  process.env.CONTEXT_FLOW_CLAUDE_HOME = claude;
+  process.env.CONTEXT_FLOW_HOME = own;
+  process.env.CONTEXT_FLOW_NO_OSASCRIPT = "1";
+  forgetProjects();
+
+  const served = serve(0, join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web", "public"));
+  try {
+    const at = "http://127.0.0.1:" + (await served.ready);
+    const { projects } = readProjects();
+    assert.deepEqual(projects.map((p) => Object.keys(shown(p)).sort().join(" ")), ["id name roots", "id name roots"]);
+    const actMap = projectActivity(projects, claude, codex);
+    assert.ok(actMap.pb > 0);
+    assert.equal(allowedCwd(outside, projects), null);
+    assert.ok(allowedCwd(subA, projects)?.endsWith("/repo-a/sub"));
+    assert.equal(shellQuote("a'b"), "'a'\\''b'");
+    assert.deepEqual(resumeCommandOf({ id: "s1", client: "claude", cwd: subA }), {
+      command: "claude --resume 's1'",
+      full: "cd '" + subA + "' && claude --resume 's1'",
+      resumable: true,
+    });
+
+    const listed = (await (await fetch(at + "/api/projects")).json()) as { activity: Record<string, number>; projects: Project[] };
+    assert.ok(listed.activity.pb > 0);
+
+    const origin = at;
+    const rejectOutside = await fetch(at + "/api/shell", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ cwd: outside, command: "pwd" }),
+    });
+    assert.equal(rejectOutside.status, 400);
+
+    const started = await fetch(at + "/api/shell", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ cwd: subA, command: "printf 'hello-hub\\n'" }),
+    });
+    assert.equal(started.status, 200);
+    const { id } = (await started.json()) as { id: string };
+
+    const crossSite = await fetch(at + "/api/shell/stream?id=" + id, { headers: { "sec-fetch-site": "cross-site" } });
+    assert.equal(crossSite.status, 403);
+
+    const streamRes = await fetch(at + "/api/shell/stream?id=" + id, { headers: { "sec-fetch-site": "same-origin" } });
+    assert.equal(streamRes.status, 200);
+    const sseText = await streamRes.text();
+    assert.ok(sseText.includes("hello-hub"));
+    assert.ok(sseText.includes('"code":0'));
+
+    const openTerm = await fetch(at + "/api/terminal/open", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ cwd: subA }),
+    });
+    assert.equal(openTerm.status, 200);
+    const termJson = (await openTerm.json()) as { opened: boolean; app: string; command: string };
+    assert.equal(termJson.opened, false);
+    assert.ok(termJson.command.includes("cd "));
+  } finally {
+    await served.close();
+    if (prev.codex === undefined) delete process.env.CONTEXT_FLOW_CODEX_HOME;
+    else process.env.CONTEXT_FLOW_CODEX_HOME = prev.codex;
+    if (prev.claude === undefined) delete process.env.CONTEXT_FLOW_CLAUDE_HOME;
+    else process.env.CONTEXT_FLOW_CLAUDE_HOME = prev.claude;
+    process.env.CONTEXT_FLOW_HOME = prev.home;
+    if (prev.noOsa === undefined) delete process.env.CONTEXT_FLOW_NO_OSASCRIPT;
+    else process.env.CONTEXT_FLOW_NO_OSASCRIPT = prev.noOsa;
+    forgetProjects();
+  }
 });

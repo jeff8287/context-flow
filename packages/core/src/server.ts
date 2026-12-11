@@ -22,7 +22,8 @@ import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Conclusion, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
-import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectFor, readProjects, shown } from "./projects.ts";
+import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectActivity, projectFor, readProjects, shown } from "./projects.ts";
+import { allowedCwd, createShellManager, openExternalTerminal, resumeCommandOf } from "./terminal.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { contextOf, findSession } from "./context.ts";
 import { standalonePage } from "./standalone.ts";
@@ -139,6 +140,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
   const takes = new Map<string, Taken>();
+  const shells = createShellManager();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let updating = false;
   let bound = port;
@@ -689,6 +691,35 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             updating = false;
           }
         }
+        if (url.pathname === "/api/shell") {
+          const command = typeof asked.command === "string" ? asked.command.trim() : "";
+          if (!command) return send(400, { error: "실행할 명령을 적어 주세요" });
+          const cwd = allowedCwd(String(asked.cwd ?? ""), readProjects().projects);
+          if (!cwd) return send(400, { error: "등록된 프로젝트 폴더 안에서만 실행할 수 있습니다" });
+          const job = shells.start(cwd, command);
+          return send(200, { id: job.id, cwd: job.cwd, command: job.command });
+        }
+        if (url.pathname === "/api/shell/stop") {
+          return send(200, { ok: shells.stop(String(asked.id ?? "")) });
+        }
+        if (url.pathname === "/api/terminal/open") {
+          const { projects } = readProjects();
+          let session: Session | undefined;
+          if (typeof asked.session === "string" && asked.session) {
+            const projId = typeof asked.project === "string" ? asked.project : "";
+            const made = projId ? await read(projId) : null;
+            session = made?.snapshot.sessions.find((one) => one.id === asked.session)
+              ?? newestFirst().flatMap((m) => m.snapshot.sessions).find((one) => one.id === asked.session)
+              ?? (await findSession(asked.session, read, newestFirst()))?.session;
+          }
+          const cwd = allowedCwd(String(asked.cwd ?? session?.cwd ?? ""), projects);
+          if (!cwd) return send(400, { error: "등록된 프로젝트 폴더 안에서만 열 수 있습니다" });
+          const command = session && asked.resume !== false
+            ? resumeCommandOf({ id: session.id, client: session.client, cwd }).command
+            : null;
+          const app = asked.app === "iterm" ? "iterm" : "terminal";
+          return send(200, await openExternalTerminal({ cwd, command, app }));
+        }
         const turn = turns.get(String(asked.turn ?? ""));
         if (!turn) return send(404, { error: "그런 턴이 없습니다" });
         if (url.pathname === "/api/turn/answer") return send(200, { ok: turn.answer(String(asked.id ?? ""), asked.allow === true) });
@@ -725,7 +756,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
-        return send(200, { projects: listed(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
+        return send(200, { projects: listed(projects), activity: projectActivity(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {
@@ -916,6 +947,21 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         request.on("close", quit);
         return;
       }
+      if (url.pathname === "/api/shell/stream") {
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면에서만 씁니다" });
+        const job = shells.get(url.searchParams.get("id") ?? "");
+        if (!job) return send(404, { error: "실행 기록을 찾지 못했습니다" });
+        response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
+        const write = (event: unknown) => response.write("data: " + JSON.stringify(event) + "\n\n");
+        for (const event of job.events) write(event);
+        if (job.done) return response.end();
+        const quit = job.listen((event) => {
+          write(event);
+          if (event.t === "done") response.end();
+        });
+        request.on("close", quit);
+        return;
+      }
       const wanted = normalize(url.pathname === "/" ? "/index.html" : url.pathname);
       const file = join(webDir, wanted);
       if (!file.startsWith(webDir) || !existsSync(file)) return send(404, { error: "없습니다" });
@@ -952,6 +998,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   };
   const end = (code: number) => {
     for (const turn of turns.values()) if (!turn.done) turn.stop();
+    shells.closeAll();
     letGo();
     setTimeout(() => process.exit(code), 300);
   };
@@ -968,6 +1015,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       watcher.close();
       tour?.stop();
       for (const turn of turns.values()) if (!turn.done) turn.stop();
+      shells.closeAll();
       letGo();
       server.close(() => resolve());
       server.closeAllConnections();

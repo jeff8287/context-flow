@@ -175,6 +175,31 @@ function foundBeside(arranged: Project[], assigned: Map<string, string>, now: nu
   return list;
 }
 
+/** The latest recorded activity time (ms) per project across all client folders. Fast: reads only folder/table timestamps. */
+export function projectActivity(projects: Project[], claude = claudeHome(), codex = codexHome()): Record<string, number> {
+  const times = new Map<string, number>();
+  for (const [folder, at] of workedFolders(claude, codex)) {
+    let matched: Project | undefined;
+    let deep = -1;
+    for (const project of projects) {
+      if (!ofProject(folder, project)) continue;
+      for (const root of project.roots) {
+        const placed = placeFor(folder, root);
+        if (under(placed, root) && root.length > deep) {
+          matched = project;
+          deep = root.length;
+        }
+      }
+    }
+    if (!matched) {
+      const root = projectRoot(folder);
+      matched = projects.find((project) => project.roots[0] === root);
+    }
+    if (matched) times.set(matched.id, Math.max(times.get(matched.id) ?? 0, at));
+  }
+  return Object.fromEntries(times);
+}
+
 /** Look for the folders again at the next asking: a session was just begun here, maybe in a folder no session
  *  worked in before, and is to be seen at once. */
 export function lookAgain(): void {

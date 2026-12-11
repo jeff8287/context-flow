@@ -60,6 +60,8 @@ export const state = {
   snap: null as Snapshot | null,
   /** Every project there is to choose from, whether or not it is on the map. */
   projects: [] as Project[],
+  /** Latest client activity timestamp (ms) keyed by project id, for ordering active projects. */
+  projectActivity: {} as Record<string, number>,
   /** Which clients the server can start: one that is not on this computer is not offered for a new session. */
   clients: { codex: true, claude: true, gemini: true, agy: true } as Record<StartingClient, boolean>,
   sessions: new Map<string, Session>(),
@@ -78,7 +80,11 @@ export const state = {
   basket: [] as Held[],
   attached: new Set<string>(),
   /** Which side of a session the pane shows, and the line of the map it shows instead of a session. */
-  tab: "talk" as "talk" | "context",
+  tab: "talk" as "talk" | "terminal" | "context",
+  windowMode: "float" as "float" | "dock",
+  minimized: false,
+  docked: [] as string[],
+  drafts: new Map<string, string>(),
   edge: null as { from: string; to: string } | null,
   trace: null as Trace | null,
   /** A session the address asked to be looked at alone (?session=…&focus=1): it and the sessions tied to it stay
@@ -125,6 +131,20 @@ export const act = {
   openElsewhere: (_project: string, _session: string, _item?: string, _span?: Span) => {},
   /** Put another project on the map beside what is there. False when there is no such project to put there. */
   addProject: async (_project: string) => false,
+  /** Pan and zoom smoothly to a project's zone on the 2D graph. */
+  focusZone: (_projectId: string) => {},
+  /** Pan smoothly to bring a specific session tile into comfortable view. */
+  panToSession: (_sessionId: string) => {},
+  /** Minimize the floating session window into the bottom dock. */
+  minimizeChat: () => {},
+  /** Restore a minimized floating session window from the dock. */
+  restoreChat: () => {},
+  /** Toggle between floating modal-free window and right-docked pane. */
+  toggleWindowMode: () => {},
+  /** Toggle between chat talk tab and workspace terminal tab on the open session. */
+  toggleTerminalTab: () => {},
+  /** Close the open session/edge/trace pane. */
+  closeChat: () => {},
 };
 
 /** The projects on the map: one, as a rule. */
