@@ -117,7 +117,8 @@ if (command === "scan") {
     console.log("맥락 흐름 화면을 빌드하는 중입니다…");
     spawnSync("npm", ["run", "build"], { cwd: root, stdio: "inherit" });
   }
-  const served = serve(Number(flag("--port") ?? 8801), webDist, root);
+  const checkout = existsSync(join(root, ".git")) ? root : undefined;
+  const served = serve(Number(flag("--port") ?? 8801), webDist, checkout);
   const bound = await served.ready;
   const hubUrl = "http://127.0.0.1:" + bound + "/?projects=active";
   console.log("맥락 흐름: http://127.0.0.1:" + bound + " (멀티 프로젝트 허브: " + hubUrl + ")");
@@ -157,7 +158,7 @@ if (command === "scan") {
     } catch { /* nothing listens there */ }
     console.log(JSON.stringify({ ...serviceStatus(), plist: plistPath(), url: "http://127.0.0.1:" + port, answers }, null, 1));
   } else {
-    console.error("usage: cli.ts service install|uninstall|restart|status [--port N]");
+    console.error("usage: context-flow service install|uninstall|restart|status [--port N]");
     process.exit(1);
   }
 } else if (command === "context") {
@@ -170,11 +171,11 @@ if (command === "scan") {
   };
   const found = await findSession(wanted, read);
   if (!found) {
-    console.error(JSON.stringify({ error: wanted ? "그런 세션을 찾지 못했습니다: " + wanted : "usage: cli.ts context <session id | record path | folder> [--port N]" }));
+    console.error(JSON.stringify({ error: wanted ? "그런 세션을 찾지 못했습니다: " + wanted : "usage: context-flow context <session id | record path | folder> [--port N]" }));
     process.exit(1);
   }
   console.log(JSON.stringify(contextOf(found.made, found.session, "http://127.0.0.1:" + (flag("--port") ?? 8801)), null, 1));
 } else {
-  console.error("usage: cli.ts scan [project] | serve [--port N] | export <project[,project]> --out FILE.html|FILE.json [--sessions ID,ID] [--mask] [--mask-words W,W] | service install|uninstall|restart|status | context <session> [--port N]");
+  console.error("usage: context-flow scan [project] | serve [--port N] [--open] | export <project[,project]> --out FILE.html|FILE.json [--sessions ID,ID] [--mask] [--mask-words W,W] | service install|uninstall|restart|status | context <session> [--port N]");
   process.exit(1);
 }

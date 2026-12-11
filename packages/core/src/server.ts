@@ -146,7 +146,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   let bound = port;
   apiToken(); // made now, so that a plugin finds it as soon as the server is up
   // the first-run tour is offered by the server that knows the code it runs: its own process is started from there
-  const tour = checkout ? makeTour(join(checkout, "demo", "tour.ts"), webDir, () => bound) : null;
+  const tourScript = checkout ? join(checkout, "demo", "tour.ts") : "";
+  const tour = tourScript && existsSync(tourScript) ? makeTour(tourScript, webDir, () => bound) : null;
   // The screens are told when the records change, so that they need not ask to find out. A burst of writing is told
   // of once it has had a moment to end, and a screen is told at most once a second.
   const screens = new Set<Screen>();

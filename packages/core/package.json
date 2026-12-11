@@ -3,5 +3,8 @@
   "private": true,
   "version": "0.0.1",
   "type": "module",
-  "main": "src/index.ts"
+  "main": "src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/cli.js', 0o755))\""
+  }
 }
