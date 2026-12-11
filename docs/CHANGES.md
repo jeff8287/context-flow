@@ -21,6 +21,9 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 | 무엇 | 어디서 | 자세히 | PR |
 |---|---|---|---|
+| `/?projects=active` 다중 프로젝트 커맨드 허브와 상단 허브 바, 플로팅 세션 창·최소화 독(`#win-dock`, `Esc`/`Alt+1..6`/`Alt+T`/`Alt+N`), 세션 내장 `터미널` 탭(`>_`, `/api/shell/stream`), `npx` CLI 실행(`--open`) | 웹 허브, 플로팅 창, 터미널 | [README.md](../README.md#내-기록으로-쓰기), [USAGE.md](USAGE.md#1-띄우기) | |
+| Orca 사이드바 2D 멀티 프로젝트 그래프(`전체`/`현재`), 카드 본문 미리보기 vs `[↗ 터미널]`/`[▶ 열기]`/`[↗ 폴더]` 분리, 연결선/파일겹침 인스펙터(`#edge-bar`), 2-클릭 조각 걸기, `[웹]` 허브 연동 | Orca 사이드바 패널 | [integrations/orca/README.md](../integrations/orca/README.md) | |
+| VS Code / Cursor 확장 (`integrations/vscode/`): Activity Bar 세션 트리, 중앙 분할 2D 그래프 Webview(`Cmd+Shift+G`), 통합 터미널 포커스·CLI 재개, BizRouter `SecretStorage` 상태바 | VS Code / Cursor 확장 | [integrations/vscode/README.md](../integrations/vscode/README.md) | [#158](https://github.com/jeff8287/context-flow/issues/158) |
 | 주소 `?session=<세션>`으로 그 세션의 프로젝트와 대화를 열고, `&focus=1`이면 그 세션과 이어진 세션만 앞에 둡니다. 다른 프로그램은 세션 하나가 받은 것, 보낸 것, 걸어 둔 것, 같은 파일을 고친 세션을 근거 등급과 함께 JSON으로 묻습니다(`npm run context -- <세션>`, 키를 보인 `/api/context`) | 주소, 터미널, API | [USAGE.md](USAGE.md) 1절 '다른 프로그램에서 세션 하나의 맥락 묻기' | [#130](https://github.com/jeff8287/context-flow/issues/130) |
 | Orca가 작업마다 만든 worktree에서 일한 세션에 Orca에서 붙인 작업 이름이 붙습니다. 세션 목록, 타일 아래 줄, 타일 카드, 대화창 머리에 나오고, 선이 없는 세션은 작업마다 'Orca · 작업 이름' 테로 묶입니다. 메모, 브랜치, 연결한 이슈와 PR은 마우스를 올리면 나옵니다 | 세션 목록, 지도, 대화창 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법', 2절 '지도' | [#150](https://github.com/jeff8287/context-flow/issues/150) |
 | linked worktree에서 일한 세션은 타일 아래 줄과 대화창 머리에 브랜치가 나옵니다. 마우스를 올리면 worktree 이름도 나옵니다 | 지도, 대화창 | [USAGE.md](USAGE.md) 1절 '프로젝트와 세션이 정해지는 법', 2절 '지도' | [#123](https://github.com/jeff8287/context-flow/issues/123) |

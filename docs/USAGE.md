@@ -20,13 +20,14 @@ npm run build          # 화면을 빌드합니다
 npm run serve          # http://127.0.0.1:8801
 ```
 
-포트를 바꾸려면 `npm run serve -- --port 9000`. 서버는 127.0.0.1에만 열리고, 이 컴퓨터의 그 화면에서 온 요청만 받습니다. 그 밖에는 이 사용자만 읽을 수 있는 키(`~/.context-flow/api-token`)를 보인 이 컴퓨터의 프로그램만 쓰기 요청을 보낼 수 있습니다. Orca와 Herdr 플러그인([integrations/README.md](../integrations/README.md))이 그렇게 합니다.
+포트를 바꾸려면 `npm run serve -- --port 9000`. 서버는 127.0.0.1에만 열리고, 이 컴퓨터의 그 화면에서 온 요청만 받습니다. 그 밖에는 이 사용자만 읽을 수 있는 키(`~/.context-flow/api-token`)를 보인 이 컴퓨터의 프로그램만 쓰기 요청을 보낼 수 있습니다. Orca·Herdr·VS Code/Cursor 통합([integrations/README.md](../integrations/README.md))이 그렇게 합니다.
 
 브라우저로 `http://127.0.0.1:8801`을 열고 왼쪽 위에서 프로젝트를 고릅니다. 주소로 바로 열 수도 있습니다.
 
 처음 열면 둘러보기를 권하는 창이 먼저 뜹니다. 예시 프로젝트로 화면을 익히는 안내이고, 건너뛰면 다시 권하지 않습니다. 지도 왼쪽 위의 ? 단추로 언제든 다시 봅니다([TOUR.md](TOUR.md)).
 
 ```
+http://127.0.0.1:8801/?projects=active               # 활성 프로젝트를 한 지도로 모으는 멀티 프로젝트 허브
 http://127.0.0.1:8801/?project=<프로젝트 이름>
 http://127.0.0.1:8801/?project=<이름>,<이름>        # 여러 프로젝트를 한 지도에
 http://127.0.0.1:8801/?session=<세션>               # 그 세션의 프로젝트와 대화를 엽니다

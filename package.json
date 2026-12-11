@@ -31,6 +31,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test packages/core/test/*.test.ts packages/web/test/*.test.ts demo/*.test.ts scripts/*.test.ts study/*.test.ts integrations/test/*.test.mjs",
     "check": "tsc -p packages/core --noEmit && tsc -p packages/web --noEmit && tsc -p demo --noEmit && tsc -p scripts --noEmit && tsc -p study --noEmit",
     "build": "npm run build -w @context-flow/web",
+    "prepare": "npm run build",
     "prepack": "npm run build",
     "demo": "npm run build && node --disable-warning=ExperimentalWarning demo/run.ts",
     "demo:say": "node --disable-warning=ExperimentalWarning demo/agent.ts say",
