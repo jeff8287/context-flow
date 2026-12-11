@@ -4,10 +4,11 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, mockHost, mountWorker, test } from "orca/testing";
+import { cleanTitle, orderProjects } from "../panel/graph.js";
 import * as main from "./main.mjs";
 
 const KEY = "sk-br-usage-v1-" + "k".repeat(32);
-const capabilities = ["workspace:read", "workspace:write", "agent:read", "secrets:own", "storage:own", "settings:own"];
+const capabilities = ["workspace:read", "workspace:write", "agent:read", "agent:launch", "secrets:own", "storage:own", "settings:own"];
 const settings = { serverUrl: "http://127.0.0.1:8801", bizrouterMinutes: 5 };
 const home = mkdtempSync(join(tmpdir(), "context-flow-orca-"));
 writeFileSync(join(home, "api-token"), "a".repeat(64));
@@ -203,6 +204,245 @@ test("a big project's heads come in parts, and a talk of long items is cut short
     assert.ok(around.items.length < 80);
     assert.ok(around.items.some((one) => one.id === "s1:100"));
     assert.equal(around.before + around.items.length + around.after, 200);
+  } finally {
+    net.done();
+  }
+});
+
+test("multi-project map.read merges all local workspaces, cross-project links, live Orca blocked state, and supports focused scope", async () => {
+  const end = (sessionId, at, itemId) => ({ sessionId, at, itemId });
+  const snapApi = {
+    madeAt: 300,
+    sessions: [
+      { id: "s1", title: "API 수정", client: "codex", activity: "idle", origin: "user", parentId: null, startedAt: 1, updatedAt: 10, cwd: "/repo/api", counts: { prompts: 1, answers: 1, changes: 0 } },
+    ],
+    items: [{ id: "s1:1", sessionId: "s1", turnId: null, kind: "answer", at: 10, size: 10, label: "API 완료", final: true }],
+    links: [{ id: "cross:1", grade: "recorded", kind: "transfer", from: end("s1", 10, "s1:1"), to: end("s2", 20, "s2:1"), excerpt: "API 스키마" }],
+    waiting: [],
+    hooks: { codex: "ready" },
+  };
+  const snapWeb = {
+    madeAt: 301,
+    sessions: [
+      { id: "s2", title: "웹 화면", client: "claude", activity: "idle", origin: "user", parentId: null, startedAt: 15, updatedAt: 25, cwd: "/repo/web", counts: { prompts: 2, answers: 1, changes: 0 } },
+      { id: "s3", title: "닫힌 세션", client: "claude", activity: "idle", origin: "user", parentId: null, startedAt: 5, updatedAt: 8, cwd: "/repo/web", counts: { prompts: 1, answers: 1, changes: 0 } },
+    ],
+    items: [{ id: "s2:1", sessionId: "s2", turnId: null, kind: "prompt", at: 20, size: 10, label: "반영해줘" }],
+    links: [],
+    waiting: [],
+    hooks: { claude: "ready" },
+  };
+  const net = stand((url) => {
+    if (url.includes("/api/folders") && decodeURIComponent(url).includes("/repo/api")) return [200, { of: { id: "p1", name: "api" } }];
+    if (url.includes("/api/folders") && decodeURIComponent(url).includes("/repo/web")) return [200, { of: { id: "p2", name: "web" } }];
+    if (url.includes("project=p1")) return [200, snapApi];
+    if (url.includes("project=p2")) return [200, snapWeb];
+    return [404, { error: "없습니다" }];
+  });
+  try {
+    const host = mockHost({
+      capabilities,
+      settings,
+      results: {
+        "workspace.readContext": { workspaceId: "w1", branch: "main", displayName: "api", terminals: [{ id: "t1" }] },
+        "workspace.list": {
+          workspaces: [
+            { id: "w1", kind: "folder", name: "api", path: "/repo/api", branch: "main", hostId: "local" },
+            { id: "w2", kind: "folder", name: "web", path: "/repo/web", branch: "feat", hostId: "local" },
+          ],
+          truncated: false,
+        },
+        "agents.list": (params) => {
+          if (params?.workspaceId === "w2") return { agents: [{ terminalId: "t2", title: "Claude", agent: "claude", state: "blocked", stateStartedAt: 25, sessionId: "s2" }] };
+          return { agents: [{ terminalId: null, title: "Codex Chat", agent: "codex", state: "waiting", stateStartedAt: 10, sessionId: "s1" }] };
+        },
+      },
+    });
+    const worker = await mountWorker(main, { host });
+    const all = await worker.request("map.read", { scope: "all" });
+    assert.deepEqual(all.projects.map((p) => p.id), ["p1", "p2"]);
+    assert.deepEqual(all.links.map((l) => [l.from, l.to]), [["s1", "s2"]]);
+    const s1 = all.sessions.find((s) => s.id === "s1");
+    const s2 = all.sessions.find((s) => s.id === "s2");
+    const s3 = all.sessions.find((s) => s.id === "s3");
+    assert.equal(s1.chat, true);
+    assert.equal(s1.activity, "waiting");
+    assert.equal(s2.terminal, "t2");
+    assert.equal(s2.activity, "running");
+    assert.equal(s2.needs, "approval");
+    assert.equal(s2.workspaceId, "w2");
+    assert.equal(s3.resumable, true);
+    assert.equal(s3.workspaceId, "w2");
+
+    const only = await worker.request("map.read", { scope: "focused" });
+    assert.deepEqual(only.projects.map((p) => p.id), ["p1"]);
+    assert.deepEqual(only.sessions.map((s) => s.id), ["s1"]);
+  } finally {
+    net.done();
+  }
+});
+
+test("focus opens workspace when no terminal runs a session, and session.resume opens workspace, resumes, and focuses its terminal", async () => {
+  const host = mockHost({
+    capabilities,
+    settings,
+    results: {
+      ...focused,
+      "workspace.open": { opened: true },
+      "agent.resume": { terminalId: "t9", started: true },
+    },
+  });
+  const worker = await mountWorker(main, { host });
+  const chatMove = await worker.request("focus", { session: "chat-only", workspaceId: "w1" });
+  assert.equal(chatMove.focused, false);
+  assert.equal(chatMove.openedWorkspace, true);
+  assert.deepEqual(paramsOf(host, "workspace.open").at(-1), { workspaceId: "w1" });
+
+  const resumed = await worker.request("session.resume", { session: "closed-1", workspaceId: "w1", client: "claude" });
+  assert.deepEqual(resumed, { resumed: true, started: true, terminalId: "t9", focused: true });
+  assert.deepEqual(paramsOf(host, "agent.resume")[0], { workspaceId: "w1", agent: "claude", sessionId: "closed-1" });
+  assert.equal(paramsOf(host, "terminal.focus").at(-1).terminalId, "t9");
+});
+
+test("handlers tolerate null inputs and multi-project map.read preserves stable project order when focused workspace switches", async () => {
+  const snapA = {
+    madeAt: 400,
+    sessions: [{ id: "sa", title: "Alpha", client: "codex", activity: "idle", origin: "user", parentId: null, startedAt: 1, updatedAt: 10, cwd: "/repo/a", counts: { prompts: 1, answers: 1, changes: 0 } }],
+    items: [],
+    links: [],
+    waiting: [],
+    hooks: {},
+  };
+  const snapB = {
+    madeAt: 401,
+    sessions: [{ id: "sb", title: "Beta", client: "claude", activity: "waiting", origin: "user", parentId: null, startedAt: 2, updatedAt: 20, cwd: "/repo/b", counts: { prompts: 1, answers: 1, changes: 0 } }],
+    items: [],
+    links: [],
+    waiting: [],
+    hooks: {},
+  };
+  const net = stand((url) => {
+    if (url.includes("/api/folders") && decodeURIComponent(url).includes("/repo/a")) return [200, { of: { id: "pa", name: "alpha" } }];
+    if (url.includes("/api/folders") && decodeURIComponent(url).includes("/repo/b")) return [200, { of: { id: "pb", name: "beta" } }];
+    if (url.includes("project=pa")) return [200, snapA];
+    if (url.includes("project=pb")) return [200, snapB];
+    return [404, { error: "없습니다" }];
+  });
+  try {
+    let activeWs = "w1";
+    const host = mockHost({
+      capabilities,
+      settings,
+      results: {
+        "workspace.readContext": () => ({ workspaceId: activeWs, branch: "main", displayName: activeWs === "w1" ? "alpha" : "beta", terminals: [] }),
+        "workspace.list": {
+          workspaces: [
+            { id: "w1", kind: "folder", name: "alpha", path: "/repo/a", branch: "main", hostId: "local" },
+            { id: "w2", kind: "folder", name: "beta", path: "/repo/b", branch: "main", hostId: "local" },
+          ],
+          truncated: false,
+        },
+        "agents.list": { agents: [] },
+      },
+    });
+    const worker = await mountWorker(main, { host });
+    const first = await worker.request("map.read", null);
+    assert.deepEqual(first.projects.map((p) => [p.id, p.focused]), [["pa", true], ["pb", false]]);
+
+    activeWs = "w2";
+    const second = await worker.request("map.read", null);
+    assert.deepEqual(second.projects.map((p) => [p.id, p.focused]), [["pa", false], ["pb", true]]);
+
+    const focusNull = await worker.request("focus", null);
+    assert.equal(focusNull.focused, false);
+  } finally {
+    net.done();
+  }
+});
+
+test("panel graph helpers strip pasted XML wrappers and keep stable zone ordering regardless of focused project", () => {
+  assert.equal(cleanTitle('" <pasted_content id="9793"> 아래 초안에는 규칙'), "아래 초안에는 규칙");
+  assert.equal(cleanTitle('   <context-piece id="c1">  '), "(제목 없음)");
+
+  const sessions = [
+    { id: "s1", projectId: "pa", activity: "idle", updatedAt: 200, terminal: "t1", chat: false },
+    { id: "s2", projectId: "pb", activity: "waiting", updatedAt: 100, terminal: null, chat: false },
+  ];
+  const order1 = orderProjects([{ id: "pa", name: "alpha", focused: true }, { id: "pb", name: "beta", focused: false }], sessions).map((z) => z.pid);
+  const order2 = orderProjects([{ id: "pa", name: "alpha", focused: false }, { id: "pb", name: "beta", focused: true }], sessions).map((z) => z.pid);
+  assert.deepEqual(order1, ["pb", "pa"]);
+  assert.deepEqual(order2, order1);
+});
+
+test("map.read retains read links with endpoints, active vs stale file overlaps, quietMinutes, and staleConclusion", async () => {
+  const madeAt = 2_000_000;
+  const snap = {
+    madeAt,
+    sessions: [
+      { id: "s1", title: "조용히 도는 세션", client: "codex", activity: "running", needs: null, origin: "user", parentId: null, startedAt: 100, updatedAt: madeAt - 7 * 60_000, cwd: "/repo/api", counts: { prompts: 1, answers: 1, changes: 1 } },
+      { id: "s2", title: "받는 세션", client: "claude", activity: "idle", origin: "user", parentId: null, startedAt: 200, updatedAt: 1_950_000, cwd: "/repo/api", counts: { prompts: 1, answers: 1, changes: 1 } },
+      { id: "s2_sub", title: "하위 작업", client: "claude", activity: "idle", origin: "subagent", parentId: "s2", startedAt: 300, updatedAt: 1_960_000, cwd: "/repo/api", counts: { prompts: 1, answers: 1, changes: 1 } },
+    ],
+    items: [],
+    links: [
+      { id: "read:1", grade: "read", kind: "read", path: "/repo/api/PLAN.md", from: { sessionId: "s1", at: 100, itemId: "s1:1" }, to: { sessionId: "s2_sub", at: 200, itemId: "s2_sub:1" }, excerpt: "계획 초안" },
+    ],
+    overlaps: [
+      { path: "/repo/api/src/graph.js", touches: [{ sessionId: "s1", itemId: "s1:2", at: 1_500_000 }, { sessionId: "s2_sub", itemId: "s2_sub:2", at: 1_800_000 }], close: [{ a: "s1", b: "s2_sub", from: 1_500_000, to: 1_800_000 }] },
+      { path: "/repo/api/src/old.js", touches: [{ sessionId: "s1", itemId: "s1:0", at: 1_000 }, { sessionId: "s2", itemId: "s2:0", at: 2_000 }], close: [{ a: "s1", b: "s2", from: 1_000, to: 2_000 }] },
+    ],
+    conclusions: [{ replacedBy: null, old: ["s1"] }],
+    waiting: [],
+    hooks: { codex: "ready" },
+  };
+  const net = stand((url) => {
+    if (url.includes("/api/folders")) return [200, { of: { id: "p1", name: "api" } }];
+    if (url.includes("project=p1")) return [200, snap];
+    return [404, { error: "없습니다" }];
+  });
+  try {
+    const host = mockHost({
+      capabilities,
+      settings,
+      results: {
+        ...focused,
+        "agents.list": { agents: [{ terminalId: "t1", title: "Codex", agent: "codex", state: "working", stateStartedAt: 0, sessionId: "s1" }] },
+      },
+    });
+    const worker = await mountWorker(main, { host });
+    const res = await worker.request("map.read", { scope: "focused" });
+    const r1 = res.sessions.find((s) => s.id === "s1");
+    const r2 = res.sessions.find((s) => s.id === "s2");
+    assert.equal(r1.quietMinutes, 7);
+    assert.equal(r1.staleConclusion, true);
+    assert.equal(r2.quietMinutes, 0);
+    assert.equal(r2.staleConclusion, false);
+
+    assert.deepEqual(res.links, [
+      {
+        id: "read:1",
+        grade: "read",
+        kind: "read",
+        from: "s1",
+        to: "s2",
+        path: "/repo/api/PLAN.md",
+        excerpt: "계획 초안",
+        fromEnd: { sessionId: "s1", at: 100, itemId: "s1:1" },
+        toEnd: { sessionId: "s2_sub", at: 200, itemId: "s2_sub:1" },
+      },
+    ]);
+
+    assert.deepEqual(res.overlaps, [
+      {
+        id: "ov:s1:s2",
+        a: "s1",
+        b: "s2",
+        files: ["graph.js", "old.js"],
+        nowFiles: ["graph.js"],
+        touchA: { sessionId: "s1", itemId: "s1:2", at: 1_500_000 },
+        touchB: { sessionId: "s2_sub", itemId: "s2_sub:2", at: 1_800_000 },
+      },
+    ]);
   } finally {
     net.done();
   }

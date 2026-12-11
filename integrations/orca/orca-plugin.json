@@ -4,7 +4,7 @@
   "id": "context-flow",
   "name": "Context Flow",
   "version": "0.1.0",
-  "description": "BizRouter 잔액을 상태 표시줄에, 작업 공간 폴더의 Context Flow 지도를 사이드바에 보여 주고, 고른 조각을 에이전트의 다음 프롬프트에 싣습니다.",
+  "description": "BizRouter 잔액을 상태 표시줄에, 열린 프로젝트들의 Context Flow 2D 지도를 사이드바에 보여 주고, 클릭으로 해당 프로젝트 세션으로 이동·재개하며 고른 조각을 다음 프롬프트에 싣습니다.",
   "repository": "https://github.com/jeff8287/context-flow",
   "engines": {
     "orca": ">=1.4.260"
@@ -41,6 +41,12 @@
       },
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
       }
     ],
     "hooks": [
@@ -75,6 +81,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     },
     {
       "kind": "secrets:own"

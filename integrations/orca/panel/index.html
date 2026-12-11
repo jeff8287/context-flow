@@ -10,17 +10,40 @@
         <b id="project">Context Flow</b>
         <span id="folder"></span>
       </div>
-      <button id="full" type="button" title="Context Flow 화면에서 이 프로젝트의 전체 지도를 엽니다" disabled>전체 지도</button>
-      <button id="reload" type="button" title="기록을 다시 읽습니다">다시 읽기</button>
+      <div class="seg" role="group" aria-label="표시 범위">
+        <button id="scope-all" type="button" class="on" title="Orca에 열린 모든 로컬 프로젝트의 세션을 함께 봅니다">전체</button>
+        <button id="scope-focused" type="button" title="지금 고른 작업 공간의 프로젝트만 봅니다">현재</button>
+      </div>
+      <button id="full" type="button" title="Context Flow 웹 화면에서 전체 지도를 엽니다" disabled>웹</button>
+      <button id="reload" type="button" title="기록을 다시 읽습니다">↻</button>
     </header>
     <nav id="views">
-      <button id="view-map" type="button" class="tab on">지도</button>
+      <button id="view-graph" type="button" class="tab on" title="프로젝트별 2D 세션 그래프 지도">그래프</button>
+      <button id="view-map" type="button" class="tab" title="세션을 세로 목록과 연결선으로 봅니다">목록</button>
       <button id="view-time" type="button" class="tab" title="세션마다 한 줄로, 시간을 따라 놓습니다">시간 흐름</button>
+      <span class="spacer"></span>
+      <button id="filter-needs" type="button" class="pill-btn" title="응답·허용을 기다리는 세션만 모아 봅니다" hidden></button>
+      <span id="stat-running" class="pill-stat" hidden></span>
     </nav>
     <p id="note" class="note" hidden></p>
-    <section id="map-view">
-      <section id="map" aria-label="세션 지도"></section>
-      <p class="legend"><span class="solid"></span>기록된 전달 <span class="dashed"></span>붙여넣기 <span class="dotted"></span>걸어 둔 조각</p>
+    <section id="graph-view">
+      <div id="proj-strip" class="proj-strip" hidden></div>
+      <div class="row graph-bar">
+        <button id="g-out" type="button" title="축소 (-)">−</button>
+        <button id="g-in" type="button" title="확대 (+)">+</button>
+        <button id="g-fit" type="button" title="전체 그래프를 화면에 맞춥니다 (F)">맞춤</button>
+        <span class="quiet graph-hint">카드 클릭: 미리보기 · [↗/▶] 버튼: 가운데 열기 · 선 클릭: 원문 보기</span>
+      </div>
+      <div id="graph-box" class="graph-box">
+        <svg id="graph" aria-label="2D 세션 그래프 지도"></svg>
+        <div id="graph-peek" class="graph-peek" hidden></div>
+      </div>
+      <div id="graph-resize" class="graph-resize" title="아래로 끌어 그래프 높이를 조절합니다"></div>
+      <p class="legend"><span class="solid"></span>전달 <span class="longdash"></span>읽음 <span class="dashed"></span>붙여넣기 <span class="dotted"></span>대기 <span class="overlap-leg"></span>파일겹침</p>
+    </section>
+    <section id="map-view" hidden>
+      <section id="map" aria-label="세션 목록"></section>
+      <p class="legend"><span class="solid"></span>전달 <span class="longdash"></span>읽음 <span class="dashed"></span>붙여넣기 <span class="dotted"></span>걸어 둔 조각</p>
     </section>
     <section id="time-view" hidden>
       <div class="row">
@@ -37,9 +60,20 @@
       </details>
     </section>
     <section id="detail" hidden>
+      <div id="edge-bar" class="edge-bar" hidden></div>
       <div class="who">
-        <b id="title"></b>
+        <div class="who-top">
+          <span id="detail-proj" class="proj-badge" hidden></span>
+          <b id="title"></b>
+          <button id="detail-close" type="button" class="icon-close" title="미리보기 닫기 (Esc)" aria-label="미리보기 닫기">✕</button>
+        </div>
         <span id="state"></span>
+      </div>
+      <div id="session-actions" class="row session-actions" hidden>
+        <button id="act-focus" type="button" class="primary" hidden>가운데 터미널로 이동</button>
+        <button id="act-resume" type="button" class="primary" hidden>가운데 터미널로 열기 (재개)</button>
+        <button id="act-open-ws" type="button" hidden>프로젝트 열기</button>
+        <button id="act-quick-queue" type="button" class="quick-queue" hidden></button>
       </div>
       <p id="focused" class="quiet"></p>
       <nav>
