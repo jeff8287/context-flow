@@ -16,8 +16,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 /** Each shared file, and where each plugin keeps its copy. */
 export const COPIES = {
-  "bizrouter.mjs": ["orca/worker/bizrouter.mjs", "herdr/lib/bizrouter.mjs"],
-  "context-flow.mjs": ["orca/worker/context-flow.mjs", "herdr/lib/context-flow.mjs"],
+  "bizrouter.mjs": ["orca/worker/bizrouter.mjs", "herdr/lib/bizrouter.mjs", "vscode/lib/bizrouter.mjs"],
+  "context-flow.mjs": ["orca/worker/context-flow.mjs", "herdr/lib/context-flow.mjs", "vscode/lib/context-flow.mjs"],
 };
 /** The screen's modules the plugins draw with, from the repository's root. */
 export const SCREEN = [
@@ -31,7 +31,7 @@ export const SCREEN = [
   "packages/core/src/session-colours.ts",
 ];
 /** Where each plugin keeps them, and the ending its loader wants: the Orca panel's frame loads .js, Herdr's node .mjs. */
-export const SCREEN_PLACES = { "orca/panel/web": ".js", "herdr/lib/web": ".mjs" };
+export const SCREEN_PLACES = { "orca/panel/web": ".js", "herdr/lib/web": ".mjs", "vscode/panel/web": ".js" };
 
 /** A module of the screen as a plugin keeps it: its types taken out, and its imports pointing at the copies beside it.
  *  Only imports of types reach outside these modules, and they go with the types. */
@@ -42,7 +42,12 @@ export function asScript(source, ending) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  for (const [name, places] of Object.entries(COPIES)) for (const place of places) copyFileSync(join(here, "shared", name), join(here, place));
+  for (const [name, places] of Object.entries(COPIES)) {
+    for (const place of places) {
+      mkdirSync(dirname(join(here, place)), { recursive: true });
+      copyFileSync(join(here, "shared", name), join(here, place));
+    }
+  }
   for (const [place, ending] of Object.entries(SCREEN_PLACES)) {
     mkdirSync(join(here, place), { recursive: true });
     for (const source of SCREEN) writeFileSync(join(here, place, basename(source, ".ts") + ending), asScript(source, ending));

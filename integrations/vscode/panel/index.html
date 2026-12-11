@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Context Flow · 2D 지도</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<div class="workspace">
+  <main class="left-col">
+    <header>
+      <span class="where">
+        <b id="project">Context Flow</b>
+        <span id="folder"></span>
+      </span>
+      <div class="seg" role="group" aria-label="프로젝트 범위">
+        <button id="scope-all" class="on" type="button" title="열린 모든 프로젝트 세션 표시">전체</button>
+        <button id="scope-focused" type="button" title="현재 활성 워크스페이스만 표시">현재</button>
+      </div>
+      <button id="full" type="button" title="웹 커맨드 허브(전체 창) 열기">웹</button>
+      <button id="reload" type="button" title="새로고침">↻</button>
+    </header>
+
+    <div class="row sticky">
+      <div class="seg" role="tablist" aria-label="보기 방식">
+        <button id="view-graph" class="on" type="button">2D 그래프</button>
+        <button id="view-map" type="button">목록</button>
+        <button id="view-time" type="button">시간 흐름</button>
+      </div>
+      <span class="spacer"></span>
+      <button id="filter-needs" class="pill-btn" type="button" hidden>응답 필요 0</button>
+      <span id="stat-running" class="pill-stat" hidden>작업 중 0</span>
+    </div>
+
+    <div id="proj-strip" class="proj-strip" hidden></div>
+
+    <p id="note" class="note" hidden></p>
+
+    <section id="views">
+      <div id="graph-view">
+        <div class="row graph-bar">
+          <button id="g-out" type="button" title="축소">−</button>
+          <button id="g-fit" type="button" title="전체 화면에 맞추기">맞춤</button>
+          <button id="g-in" type="button" title="확대">+</button>
+          <span class="quiet graph-hint">배경 드래그=이동 · 휠=줌 · 카드=미리보기 · [↗ 터미널]/[▶ 열기]=바로 전환</span>
+        </div>
+        <div id="graph-box" class="graph-box">
+          <svg id="graph" aria-label="세션 연결 그래프"></svg>
+          <div id="graph-peek" class="graph-peek" hidden></div>
+        </div>
+        <div id="graph-resize" class="graph-resize" title="위아래 드래그로 그래프 높이 조절"></div>
+      </div>
+
+      <div id="map-view" hidden>
+        <div id="map"></div>
+      </div>
+
+      <div id="time-view" hidden>
+        <div class="row">
+          <button id="zoom-out" type="button">−</button>
+          <button id="zoom-all" type="button">모두</button>
+          <button id="zoom-in" type="button">+</button>
+          <span id="time-at" class="quiet"></span>
+        </div>
+        <div id="lanes"></div>
+        <h3>다른 세션들이 그때 한 일 (<span id="others-count">0</span>)</h3>
+        <ul id="doing"></ul>
+      </div>
+    </section>
+
+    <p class="legend">
+      <span class="dot running"></span>작업 중
+      <span class="dot blocked"></span>허용/입력 기다림
+      <span class="dot waiting"></span>답 기다림
+      <span class="dot idle"></span>쉬는 중
+      · <span class="edge-leg"></span>전달 연결
+      · <span class="overlap-leg"></span>같은 파일 수정
+    </p>
+  </main>
+
+  <aside class="right-col">
+    <section id="edge-bar" class="edge-bar" hidden></section>
+
+    <section id="detail-empty" class="detail-empty">
+      <b>세션을 선택하세요</b>
+      <p class="quiet">왼쪽 2D 그래프에서 세션을 클릭하면 대화와 이어진 연결·파일 겹침을 바로 보고, 조각을 바구니에 담아 다른 세션에 걸 수 있습니다.</p>
+    </section>
+
+    <section id="detail" hidden>
+      <div class="who">
+        <div class="who-top">
+          <span id="detail-proj" class="proj-badge" hidden></span>
+          <b id="title"></b>
+          <button id="detail-close" class="icon-close" type="button" title="상세 닫기">✕</button>
+        </div>
+        <span id="state" class="quiet"></span>
+      </div>
+      <div id="session-actions" class="row session-actions" hidden>
+        <button id="act-focus" class="primary" type="button" hidden>터미널 열기</button>
+        <button id="act-resume" class="primary" type="button" hidden>터미널로 열기 (재개)</button>
+        <button id="act-open-ws" type="button" hidden>웹 허브 열기</button>
+        <button id="act-quick-queue" class="quick-queue" type="button" hidden>📥 방금 담은 조각 걸기</button>
+      </div>
+      <p id="focused" class="quiet"></p>
+      <nav>
+        <button id="tab-talk" class="tab on" type="button">대화</button>
+        <button id="tab-pieces" class="tab" type="button">조각</button>
+        <button id="tab-way" class="tab" type="button" hidden>건넌 길</button>
+      </nav>
+      <div id="talk">
+        <div class="row sticky">
+          <button id="keep" type="button" disabled>고른 글 담기</button>
+          <button id="follow" type="button" disabled>되짚기</button>
+        </div>
+        <ul id="items"></ul>
+      </div>
+      <div id="pieces" hidden>
+        <p class="row">
+          <button id="queue" class="primary" type="button" disabled>고른 조각을 이 세션에 걸기</button>
+        </p>
+        <p id="hook" class="quiet"></p>
+        <h3>바구니</h3>
+        <ul id="basket"></ul>
+        <h3>기다리는 조각</h3>
+        <ul id="waiting"></ul>
+        <h3>받은 조각</h3>
+        <ul id="received"></ul>
+      </div>
+      <div id="way" hidden>
+        <div class="row">
+          <span id="way-sum" class="quiet"></span>
+          <button id="way-end" type="button">끝내기</button>
+        </div>
+        <ul id="way-rows"></ul>
+      </div>
+    </section>
+
+    <details id="bizrouter">
+      <summary>BizRouter <span id="balance" class="quiet"></span></summary>
+      <p id="balance-why" class="quiet"></p>
+      <form id="key-form">
+        <input id="key" type="password" placeholder="br-ro-..." autocomplete="off">
+        <button type="submit">저장</button>
+        <button id="forget" type="button">삭제</button>
+      </form>
+      <p id="key-state" class="quiet"></p>
+    </details>
+  </aside>
+</div>
+
+<script type="module" src="panel.js"></script>
+</body>
+</html>

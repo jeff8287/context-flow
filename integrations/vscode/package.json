@@ -1,0 +1,120 @@
+{
+  "name": "context-flow",
+  "displayName": "Context Flow",
+  "description": "VS Code / Cursor 가운데 탭에서 멀티 프로젝트 2D 세션 그래프를 보고, 터미널 전환·과거 세션 재개·조각 전달·BizRouter 잔액을 관리합니다.",
+  "version": "0.1.0",
+  "publisher": "context-flow",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jeff8287/context-flow"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.cjs",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "context-flow",
+          "title": "Context Flow",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "context-flow": [
+        {
+          "id": "contextFlow.sessions",
+          "name": "프로젝트 · 세션"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "contextFlow.openGraph",
+        "title": "Context Flow: 2D 멀티 프로젝트 그래프 열기",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "contextFlow.openHub",
+        "title": "Context Flow: 웹 관제 허브 열기 (플로팅 채팅·터미널)",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "contextFlow.refresh",
+        "title": "Context Flow: 지도 새로고침",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "contextFlow.focusOrResumeSession",
+        "title": "Context Flow: 터미널 이동 또는 세션 재개",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "contextFlow.refreshBizRouter",
+        "title": "Context Flow: BizRouter 잔액 다시 조회"
+      },
+      {
+        "command": "contextFlow.setBizRouterKey",
+        "title": "Context Flow: BizRouter 사용량 조회 키 설정"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "contextFlow.openGraph",
+          "when": "view == contextFlow.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "contextFlow.openHub",
+          "when": "view == contextFlow.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "contextFlow.refresh",
+          "when": "view == contextFlow.sessions",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "contextFlow.focusOrResumeSession",
+          "when": "view == contextFlow.sessions && viewItem == session",
+          "group": "inline"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "contextFlow.openGraph",
+        "key": "ctrl+shift+g",
+        "mac": "cmd+shift+g"
+      }
+    ],
+    "configuration": {
+      "title": "Context Flow",
+      "properties": {
+        "contextFlow.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8801",
+          "description": "로컬 Context Flow 서버 주소"
+        },
+        "contextFlow.bizrouterMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "description": "BizRouter 잔액 조회 간격(분). 0이면 자동 조회를 끕니다."
+        }
+      }
+    }
+  }
+}

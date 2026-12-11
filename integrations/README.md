@@ -1,14 +1,15 @@
-# Orca와 Herdr에서 쓰기
+# Orca, Herdr, VS Code/Cursor에서 쓰기
 
-Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플러그인 둘입니다. 둘 다 같은 다섯 가지를 합니다.
+Context Flow를 Orca(데스크톱 앱), Herdr(터미널 TUI), VS Code / Cursor에서 쓰는 통합 3가지입니다. 모두 같은 핵심 기능을 제공합니다.
 
-| | Orca (`orca/`) | Herdr (`herdr/`) |
-|---|---|---|
-| BizRouter 잔액 상시 표시 | 상태 표시줄 항목. 누르면 다시 조회하고, 실패한 까닭은 항목의 설명에 나옵니다 | 탭 줄 오른쪽(`[ui] tab_bar_right`의 command 항목) |
-| Context Flow 지도 | 사이드바 패널 | `placement = "split"` pane의 터미널 화면 |
-| 조각을 받을 에이전트의 프롬프트에 싣기 | 패널에서 걸어 두면, Orca가 그 에이전트의 터미널에 보내는 프롬프트(`orca terminal send` 등)에는 워커가 붙이고(`agent.prompt.before`), 사람이 터미널에 친 말에는 에이전트 쪽 Context Flow 훅이 싣습니다. Orca 채팅 화면의 말에는 실리지 않습니다 | pane에서 걸어 두면 에이전트 쪽 Context Flow 훅이 싣고, 바로 보낼 때는 `herdr agent prompt`로 보냅니다 |
-| 조각 되짚기(화면의 '조각의 길') | 대화 탭에서 고른 글, 바구니의 조각, 받은 조각에서 '되짚기'. 길 위의 세션은 지도에서 두드러지고, 자리를 누르면 그 대화가 그 자리에서 열립니다 | 대화 보기(t)에서 문단을 고른 뒤, 또는 바구니(b)에서 r. 길 위의 세션은 지도 줄 앞에 ▸가 붙습니다 |
-| 시간 흐름(화면의 시간 흐름 서랍) | 패널 위의 '시간 흐름'. 하얀 선과 대화창이 같은 시각을 가리키고, 그 시각에 다른 세션이 하던 일이 아래 목록에 나옵니다 | 지도에서 v. 하얀 선은 반전된 열이고, 그 아래에 세션마다 그 시각에 하던 일이 나옵니다 |
+| | Orca (`orca/`) | Herdr (`herdr/`) | VS Code / Cursor (`vscode/`) |
+|---|---|---|---|
+| BizRouter 잔액 상시 표시 | 상태 표시줄 항목. 누르면 다시 조회하고, 실패한 까닭은 항목의 설명에 나옵니다 | 탭 줄 오른쪽(`[ui] tab_bar_right`의 command 항목) | 상태 표시줄 항목(`SecretStorage` 키 보호). 누르면 다시 조회 |
+| Context Flow 지도 | 사이드바 패널 (전체·현재 프로젝트 2D 그래프 + 목록 + 시간 흐름) | `placement = "split"` pane의 터미널 화면 | Activity Bar 트리 + 중앙 편집기 2D 분할 Webview (`Cmd+Shift+G`) |
+| 세션 포커스·재개 | `[↗ 터미널]`로 활성 터미널 포커스, `[▶ 열기]`로 CLI 재개, `[↗ 폴더]`로 작업 공간 전환, `[웹]`으로 웹 허브 열기 | pane 전환 / 프롬프트 전송 | `[↗ 터미널]`로 통합 터미널 포커스, `[▶ 열기]`로 CLI 재개, `[↗ 웹]`으로 웹 허브 열기 |
+| 조각을 받을 에이전트의 프롬프트에 싣기 | 패널에서 걸어 두면, Orca가 그 에이전트의 터미널에 보내는 프롬프트(`orca terminal send` 등)에는 워커가 붙이고(`agent.prompt.before`), 사람이 터미널에 친 말에는 에이전트 쪽 Context Flow 훅이 싣습니다. Orca 채팅 화면의 말에는 실리지 않습니다 | pane에서 걸어 두면 에이전트 쪽 Context Flow 훅이 싣고, 바로 보낼 때는 `herdr agent prompt`로 보냅니다 | 분할 패널에서 바구니에 담아 걸어 두면 에이전트 쪽 Context Flow 훅이 다음 프롬프트에 싣습니다 |
+| 조각 되짚기(화면의 '조각의 길') | 대화 탭에서 고른 글, 바구니의 조각, 받은 조각에서 '되짚기'. 길 위의 세션은 지도에서 두드러지고, 자리를 누르면 그 대화가 그 자리에서 열립니다 | 대화 보기(t)에서 문단을 고른 뒤, 또는 바구니(b)에서 r. 길 위의 세션은 지도 줄 앞에 ▸가 붙습니다 | 오른쪽 분할 패널에서 '되짚기'. 길 위의 세션은 2D 그래프에서 두드러짐 |
+| 시간 흐름(화면의 시간 흐름 서랍) | 패널 위의 '시간 흐름'. 하얀 선과 대화창이 같은 시각을 가리키고, 그 시각에 다른 세션이 하던 일이 아래 목록에 나옵니다 | 지도에서 v. 하얀 선은 반전된 열이고, 그 아래에 세션마다 그 시각에 하던 일이 나옵니다 | '시간 흐름' 탭에서 동일하게 제공 |
 
 모델 계정은 각 공식 CLI(Codex, Claude Code, agy)에 로그인한 그대로 씁니다. 두 플러그인은 구독 로그인 토큰을 읽거나 넘기지 않습니다.
 
@@ -20,9 +21,9 @@ Context Flow를 Orca(데스크톱 앱)와 Herdr(터미널 TUI)에서 쓰는 플�
 - **BizRouter 조회.** [shared/bizrouter.mjs](shared/bizrouter.mjs) 한 곳에 있습니다. 사용량 조회 전용 키(`sk-br-usage-v1-`)로 `GET /billing`을 부르고, 선불 조직은 보유 크레딧을, 후불 조직은 미청구 사용액을 `BizRouter ₩12,345 · 14:32` 꼴로 보입니다. 키는 로그와 화면에 남기지 않습니다.
 - **화면의 계산.** 조각의 길과 시간 흐름은 웹 화면이 쓰는 순수 함수로 계산합니다. 시간 축 접기와 확대(`packages/web/src/axis.ts`), 줄을 어느 단계로 그릴지(`digest.ts`), 턴과 선의 끝(`turns.ts`), 하얀 선과 대화(`playhead.ts`), 작업 구간·표식·오간 자리·넘어간 맥락·그 시각에 하던 일(`lanework.ts`), 조각의 길의 줄(`way.ts`), 이름(`words.ts`), 세션의 색과 주인 세션(`packages/core/src/session-colours.ts`)입니다. 길 자체는 서버의 `/api/trace`가 찾습니다.
 
-`shared/`의 파일과 위의 화면 모듈은 각 플러그인 폴더에 사본으로 들어 있습니다. 두 폴더를 각각 다른 저장소로 옮겨도 그대로 돌게 하려는 것입니다. 화면 모듈은 타입만 얹은 TypeScript(`erasableSyntaxOnly`)여서, `sync.mjs`가 Node의 `stripTypeScriptTypes`로 타입만 걷어 내고 import 경로를 옆의 사본으로 바꿔 `orca/panel/web/*.js`와 `herdr/lib/web/*.mjs`에 씁니다. 빌드 도구는 쓰지 않습니다. 원본을 고친 뒤에는 `node integrations/sync.mjs`로 사본을 맞춥니다. 사본이 원본과 다르거나 사본 폴더에 다른 파일이 있으면 `npm test`가 실패합니다.
+`shared/`의 파일과 위의 화면 모듈은 각 통합 폴더에 사본으로 들어 있습니다. 폴더를 각각 다른 저장소로 옮겨도 그대로 돌게 하려는 것입니다. 화면 모듈은 타입만 얹은 TypeScript(`erasableSyntaxOnly`)여서, `sync.mjs`가 Node의 `stripTypeScriptTypes`로 타입만 걷어 내고 import 경로를 옆의 사본으로 바꿔 `orca/panel/web/*.js`, `herdr/lib/web/*.mjs`, `vscode/panel/web/*.js`에 씁니다. 빌드 도구는 쓰지 않습니다. 원본을 고친 뒤에는 `node integrations/sync.mjs`로 사본을 맞춥니다. 사본이 원본과 다르거나 사본 폴더에 다른 파일이 있으면 `npm test`가 실패합니다.
 
-설치와 쓰는 법은 [orca/README.md](orca/README.md), [herdr/README.md](herdr/README.md)에 있습니다.
+설치와 쓰는 법은 [orca/README.md](orca/README.md), [herdr/README.md](herdr/README.md), [vscode/README.md](vscode/README.md)에 있습니다.
 
 다른 오케스트레이션 도구를 살핀 결과와 다음에 이을 것은 [docs/INTEGRATION.md](../docs/INTEGRATION.md)에 있습니다.
 
