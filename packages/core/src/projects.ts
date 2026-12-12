@@ -16,6 +16,8 @@ import { claudeFolders, claudeHome } from "./claude.ts";
 import { codexHome, readCodexProjects, threadFolders } from "./codex.ts";
 import { agyHome, antigravityFolders, antigravityHome } from "./antigravity.ts";
 import { geminiFolders, geminiHome } from "./gemini.ts";
+import { orcaHome } from "./orca.ts";
+import { orcaChatFolders } from "./orca-chat.ts";
 import type { Project } from "./model.ts";
 import { dropFolders, hideProject, keepFolder, readFolders, readHidden, type KeptFolder } from "./store.ts";
 import { under } from "./util.ts";
@@ -112,13 +114,13 @@ function projectRoot(folder: string): string {
 let found: { at: number; of: string; list: Project[] } | null = null;
 
 /** Where the clients keep their records: what was found is found anew when one of them is another place. */
-const homes = (claude: string, codex: string) => [claude, codex, geminiHome(), antigravityHome(), agyHome()].join("\n");
+const homes = (claude: string, codex: string) => [claude, codex, geminiHome(), antigravityHome(), agyHome(), orcaHome()].join("\n");
 
 /** The folders sessions of the clients worked in, each with when a session there was last added to (a folder more
  *  than one client worked in is said once for each). apart: the Codex threads left out, being of the project the app
  *  put them in wherever they worked. */
 function workedFolders(claude: string, codex: string, apart?: ReadonlyMap<string, string>): [string, number][] {
-  const each = [claudeFolders(claude), threadFolders(codex, apart), geminiFolders(geminiHome()), antigravityFolders(antigravityHome()), antigravityFolders(agyHome())];
+  const each = [claudeFolders(claude), threadFolders(codex, apart), geminiFolders(geminiHome()), antigravityFolders(antigravityHome()), antigravityFolders(agyHome()), orcaChatFolders(orcaHome())];
   return each.flatMap((folders) => [...folders]).filter(([folder]) => isAbsolute(folder));
 }
 

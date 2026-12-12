@@ -44,6 +44,7 @@ const ownHome = join(scratchDir, "own-home");
 process.env.CONTEXT_FLOW_HOME = ownHome;
 // Orca is not asked: what it knows is given to the tests that want it
 process.env.CONTEXT_FLOW_ORCA = "off";
+process.env.CONTEXT_FLOW_ORCA_HOME = join(scratchDir, "orca-home");
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const session = (id: string, more: Partial<Session> = {}): Session => ({
   id, client: "codex", projectId: "p", cwd: "/work/app", title: id, model: null, startedAt: 1000, updatedAt: 1000, origin: "user", parentId: null,
@@ -346,7 +347,7 @@ test("a waiting piece is marked missed when its session was spoken to afterwards
 test("the hook is ready in Codex only once it is installed and approved, and not once Codex holds it changed since", () => {
   const codex = join(scratchDir, "codex-home");
   const claude = join(scratchDir, "claude-home");
-  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" });
   mkdirSync(join(codex, "plugins", "cache", "some-market", "context-flow", "0.1.0"), { recursive: true });
   writeFileSync(join(codex, "config.toml"), '[hooks.state."other@market:hooks/hooks.json:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n');
   assert.equal(hookStates(codex, claude).codex, "untrusted");
@@ -354,7 +355,7 @@ test("the hook is ready in Codex only once it is installed and approved, and not
   mkdirSync(join(claude, "plugins"), { recursive: true });
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-flow@context-flow": [{}] } }));
   writeFileSync(join(claude, "plugins", "known_marketplaces.json"), JSON.stringify({ "context-flow": { source: { source: "directory", path: scratchDir }, installLocation: scratchDir } }));
-  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" });
+  assert.deepEqual(hookStates(codex, claude), { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" });
   // what Codex itself says of the hook (the server asks it) stands over the approval kept in config.toml
   const held = (trust: string | null) => hookStates(codex, claude, undefined, undefined, () => trust).codex;
   assert.deepEqual([held("trusted"), held("managed"), held("modified"), held("untrusted"), held(null)], ["ready", "ready", "untrusted", "untrusted", "absent"]);
@@ -644,7 +645,7 @@ function madeUp(): { snapshot: Snapshot; bodies: Map<string, Item> } {
     items: items.map(({ text, ...rest }) => ({ ...rest, size: text.length, label: text.slice(0, 20) })),
     links: [...recordedLinks(sessions).links, ...pasteLinks(items, sessions)],
     waiting: [{ id: "w", at: 70, from: { sessionId: "a", itemId: "a:1", start: 0, end: 2 }, to: { sessionId: "b" }, chars: 2, excerpt: "합계", missed: false }],
-    hooks: { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent" },
+    hooks: { codex: "ready", claude: "ready", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" },
     overlaps: overlaps(items, project),
     notes: ["점선 화살표(붙여넣기)는 글자를 견줘 찾은 것입니다.", "이 컴퓨터에만 해당하는 알림"],
   };
@@ -661,7 +662,7 @@ test("a bundle holds the chosen sessions with what hangs off them and what ties 
   assert.deepEqual(bundle.items.map((item) => item.id), ["a:0", "a:1", "a:2", "b:0", "b:1", "sub:0", "sub:1"]);
   assert.deepEqual(bundle.snapshot.items.map((item) => item.id), bundle.items.map((item) => item.id));
   assert.deepEqual(bundle.snapshot.overlaps.map((overlap) => [overlap.path, overlap.touches.map((touch) => touch.sessionId)]), [["x.py", ["a", "b"]]]);
-  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" }]); // nothing waits, nothing is sent
+  assert.deepEqual([bundle.snapshot.waiting, bundle.snapshot.hooks], [[], { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" }]); // nothing waits, nothing is sent
   assert.deepEqual(bundle.view, { on: ["a", "b"], theme: "dark" });
   assert.equal(bundle.snapshot.notes.length, 2);
   assert.match(bundle.snapshot.notes[0], /^01-02 03:04에 내보낸 기록입니다\. 세션 2개\(딸린 대화 1개 포함\)가 들어 있고/);
@@ -871,8 +872,8 @@ test("a session begun from here works where its first piece came from and runs l
   assert.deepEqual(freshPlan(project, sessions, { client: "agy", like: "agy" }), { error: "따를 세션을 찾지 못했습니다" });
   // a session is begun with Codex, Claude Code, Gemini CLI or the agy CLI, and carried on; only the first two fork
   // one, and only they have a session run like another; a Gemini CLI session alone does not keep the model of its last turn
-  assert.deepEqual((["codex", "claude", "gemini", "agy", "antigravity"] as const).map((client) => [starts(client), talks(client), forks(client), runsLike(client), keepsModel(client)].map(Number).join("")),
-    ["11111", "11111", "11000", "11001", "00001"]);
+  assert.deepEqual((["codex", "claude", "gemini", "agy", "antigravity", "orca"] as const).map((client) => [starts(client), talks(client), forks(client), runsLike(client), keepsModel(client)].map(Number).join("")),
+    ["11111", "11111", "11000", "11001", "00001", "01001"]);
   // What the two CLIs say when they refuse is said so that the person knows what to do. Gemini CLI hands on what the
   // API said as JSON within JSON, and says why a session was not found beside "Internal error".
   assert.match(acpFailure("gemini", { code: -32000, message: "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google" }, "가 새 대화를 열지 못했습니다: "), /^개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없습니다.*agy CLI로 시작해 주세요$/);

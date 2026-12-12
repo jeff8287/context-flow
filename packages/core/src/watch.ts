@@ -13,6 +13,7 @@ import { codexHome } from "./codex.ts";
 import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome, geminiRecordName } from "./gemini.ts";
 import { HOME } from "./home.ts";
+import { orcaHome } from "./orca.ts";
 
 /** records: a session's record was written to. live: a client's process said what it is at. flow: a piece was set
  *  to wait, taken, or sent, or a conclusion was marked. */
@@ -26,12 +27,13 @@ export interface Watch {
 
 export function watchRecords(heard: (change: Changed) => void): Watch {
   const flow = process.env.CONTEXT_FLOW_HOME ?? join(HOME, ".context-flow");
-  const places: { where: Changed["where"]; dir: string; keep(name: string): boolean }[] = [
+  const places: { where: Changed["where"]; dir: string; recursive?: boolean; keep(name: string): boolean }[] = [
     { where: "records", dir: join(codexHome(), "sessions"), keep: (name) => name.endsWith(".jsonl") },
     { where: "records", dir: join(claudeHome(), "projects"), keep: (name) => name.endsWith(".jsonl") },
     { where: "records", dir: join(geminiHome(), "tmp"), keep: (name) => geminiRecordName(name.split(sep).at(-1) ?? "") && name.split(sep).at(-2) === "chats" },
     { where: "records", dir: join(antigravityHome(), "conversations"), keep: (name) => name.endsWith(".db") || name.endsWith(".db-wal") },
     { where: "records", dir: join(agyHome(), "conversations"), keep: (name) => name.endsWith(".db") || name.endsWith(".db-wal") },
+    { where: "records", dir: orcaHome(), recursive: false, keep: (name) => name === "agent-session-domain.db" || name === "agent-session-domain.db-wal" },
     { where: "live", dir: join(claudeHome(), "sessions"), keep: (name) => name.endsWith(".json") },
     // the Gemini app and the agy CLI say there which conversation is at work, and which one was just begun
     { where: "live", dir: antigravityHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
@@ -44,7 +46,7 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
     for (const place of places) {
       if (open.has(place.dir) || !existsSync(place.dir)) continue;
       try {
-        const watcher = watch(place.dir, { recursive: true }, (_event, name) => {
+        const watcher = watch(place.dir, { recursive: place.recursive !== false }, (_event, name) => {
           if (typeof name === "string" && place.keep(name)) heard({ where: place.where, path: join(place.dir, name) });
         });
         // the folder went away: it is looked for again below

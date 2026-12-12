@@ -1,6 +1,6 @@
 # 내 기록으로 쓰기
 
-데모가 아니라 내 Codex·Claude Code·Gemini CLI·Gemini 앱·agy CLI 세션으로 쓰는 방법입니다. 지도를 보고 대화를 이어 쓰는 데에는 1절과 2절이면 됩니다. 다른 창에서 쓰고 있는 세션에 조각을 걸어 두려면 4절의 플러그인을 설치합니다.
+데모가 아니라 내 Codex·Claude Code·Gemini CLI·Gemini 앱·agy CLI·Orca 채팅 세션으로 쓰는 방법입니다. 지도를 보고 대화를 이어 쓰는 데에는 1절과 2절이면 됩니다. 다른 창에서 쓰고 있는 세션에 조각을 걸어 두려면 4절의 플러그인을 설치합니다.
 
 ## 0. 필요한 것
 
@@ -8,7 +8,7 @@
 |---|---|
 | 운영체제 | macOS에서 확인했습니다. Linux는 컨테이너(Debian 12)에서 설치, 시험, 데모, `demo:shots`까지 확인했고 실제 Codex·Claude Code로는 쓰지 않았습니다. 늘 띄워 두기(5절)는 macOS에서만 됩니다. Windows는 확인하지 않았습니다 |
 | Node.js | 23.6 이상. TypeScript를 빌드 없이 바로 돌리고 내장 SQLite를 씁니다 |
-| Codex, Claude Code, Gemini CLI, Gemini 앱, agy CLI | 하나만 있어도 기록을 볼 수 있습니다. 화면 안에서 대화를 이어 쓰고 새 세션을 시작하는 기능은 Codex, Claude Code, Gemini CLI, agy CLI에서 쓸 수 있습니다. Gemini CLI는 API 키나 조직 계정으로 로그인돼 있어야 합니다. 개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없고 agy CLI를 씁니다(3절). 고쳐 보내기, 포크, 요약 담기는 Codex와 Claude Code에서 됩니다. 조각을 걸어 두는 것은 다섯 모두 됩니다(4절). Codex 데스크톱 앱이 있으면 프로젝트 목록을 앱의 사이드바에서 가져오고 사이드바에 없는 폴더는 세션이 일한 폴더에서 찾아 그 아래에 보입니다. 없으면 모두 세션이 일한 폴더에서 찾습니다. macOS에서는 Claude 데스크톱 앱만 설치해도 됩니다(1절 'macOS에서 Claude 데스크톱 앱만 쓰는 경우') |
+| Codex, Claude Code, Gemini CLI, Gemini 앱, agy CLI, Orca 채팅 | 하나만 있어도 기록을 볼 수 있습니다. 화면 안에서 대화를 이어 쓰는 기능은 Codex, Claude Code, Gemini CLI, agy CLI, Orca 채팅(`orca agent send`)에서 쓸 수 있고 새 세션 시작은 앞의 넷이 지원합니다. Gemini CLI는 API 키나 조직 계정으로 로그인돼 있어야 합니다. 개인 Google 계정으로는 Gemini CLI를 더 쓸 수 없고 agy CLI를 씁니다(3절). 고쳐 보내기, 포크, 요약 담기는 Codex와 Claude Code에서 됩니다. 조각을 걸어 두는 것은 앞의 다섯에서 훅으로, Orca 채팅은 이 화면의 입력창에서 직접 보낼 때 실립니다(4절). Codex 데스크톱 앱이 있으면 프로젝트 목록을 앱의 사이드바에서 가져오고 사이드바에 없는 폴더는 세션이 일한 폴더에서 찾아 그 아래에 보입니다. 없으면 모두 세션이 일한 폴더에서 찾습니다. macOS에서는 Claude 데스크톱 앱만 설치해도 됩니다(1절 'macOS에서 Claude 데스크톱 앱만 쓰는 경우') |
 
 지도는 `~/.codex`, `~/.claude`, `~/.gemini`(Gemini 앱은 `~/.gemini/antigravity`, agy CLI는 `~/.gemini/antigravity-cli`)의 세션 기록을 읽습니다. Context Flow가 직접 쓰는 기록은 `~/.context-flow`에 둡니다(6절). 화면에서 Claude 플러그인 설치를 누르면 Claude Code가 사용자 플러그인 설정을 갱신합니다.
 
@@ -76,6 +76,7 @@ curl -H "X-Context-Flow-Token: $(cat ~/.context-flow/api-token)" \
 - **Gemini CLI 세션**은 `~/.gemini/tmp` 아래에서 프로젝트 폴더가 일치하는 JSON·JSONL 대화를 읽습니다. 프로젝트 이름 폴더는 `.project_root`와 `projects.json`으로, 이전 해시 폴더는 알려진 작업 경로로 연결합니다. 작업 과정에는 성공한 파일 도구가 남긴 생성·수정이 나오고, 셸 명령으로 바뀐 파일은 기록에 파일별 결과가 없어 빠집니다. 되감기 때 CLI가 지운 대화는 화면에서도 빠집니다. 0.72가 세션 맨 앞에 남기는 `<session_context>` 메시지는 요청으로 치지 않습니다. 기록을 보거나 조각을 담을 수 있고, 이 화면에서 이어 쓰고 새로 시작할 수 있습니다(3절). 조각을 걸어 두면 터미널에서 칠 다음 말과도 함께 갑니다(4절의 확장).
 - **Gemini 앱 세션**은 Gemini 데스크톱 앱의 코드 모드(Antigravity)에서 나눈 대화입니다. `~/.gemini/antigravity/conversation_summaries.db`의 대화 목록에서 작업 폴더가 프로젝트 안인 대화를 고르고, `conversations/<대화 id>.db`에서 요청, 답, 성공한 파일 생성·수정을 읽습니다. Gemini.app 1.150.3의 기록 형식에 맞춰 읽으므로, 앱이 갱신돼 형식이 바뀌면 알아보지 못한 단계 수가 '알아둘 것'에 나옵니다. 예전 판이 남긴 암호화된 대화(`.pb`)는 읽지 못하고 수만 나옵니다. 앱에서 되감은(Undo to this point) 단계는 기록에서 지워지므로 화면에서도 빠지고, 셸 명령으로 바뀐 파일은 기록에 파일별 결과가 없어 빠집니다. 대화는 Gemini 앱에서 이어 씁니다. 앱은 밖에서 대화에 사용자의 말을 넣는 길을 사이드카(앱이 띄우는 백그라운드 프로세스)에만 열어 두는데, Gemini 앱 1.150.3은 사이드카를 띄우지 않아서 이 화면에서 보낼 방법이 없습니다([WHY.md 3.6절](WHY.md#36-조각을-건네는-두-길)). 조각을 걸어 두면 앱에서 칠 다음 말과 함께 갑니다(4절의 플러그인).
 - **agy CLI 세션**은 Gemini 앱에 든 CLI(`agy`)로 나눈 대화입니다. 기록은 앱과 같은 형식으로 `~/.gemini/antigravity-cli`에 따로 쌓이고, 앱은 이 대화를 보여 주지 않습니다. 그래서 'Gemini 앱'과 다른 클라이언트로 나옵니다. CLI의 대화 목록에는 앱 대화의 행도 들어 있는데, 그 대화의 기록은 앱 쪽에 있으므로 앱 세션으로 한 번만 나옵니다. 마지막 턴이 쓴 모델을 기록에서 읽습니다. 이 화면에서 이어 쓰고 새로 시작할 수 있습니다(3절).
+- **Orca 채팅 세션**은 Orca 데스크톱 앱의 자체 Chat 탭에서 나눈 대화(`~/Library/Application Support/orca/agent-session-domain.db`)입니다. 원래의 Claude Code·Codex 기록과 이어진 경우(`adopted_native_id`)에는 원본 세션 하나로 합쳐 중복을 없애고, Orca만의 채팅은 육각형(`⬡`) 'Orca 채팅'으로 올립니다. 이 화면에서 입력하면 `orca agent send`·`wait`를 통해 조각까지 함께 붙여 대화를 이어 갈 수 있습니다(단, Orca 앱 채팅창에 직접 타이핑할 때는 훅이 불리지 않아 대기 조각이 자동 첨부되지 않습니다).
 - **읽을 세션이 하나도 없으면**(클라이언트를 막 설치했거나 기록이 다른 폴더에 있을 때) 지도 자리에 클라이언트의 기록을 어디서 찾아봤는지와 할 일이 나옵니다. 그대로 열어 두면 첫 세션이 생길 때 그 프로젝트가 저절로 열립니다.
 - **첫 세션을 이 화면에서 시작할 수도 있습니다.** 안내 카드의 '폴더를 골라 첫 세션 시작'이나 '새 세션'을 누르면 첫 세션 창이 열립니다. 홈 폴더부터 폴더를 따라 내려가거나 경로를 적어(`~`는 홈 폴더) 고르고, 홈 근처에서 찾은 git 저장소는 바로 고를 수 있습니다. 보고 있는 폴더가 시작할 폴더이고, 창 아래에 그 폴더에서 시작하면 어느 폴더가 프로젝트가 되는지 나옵니다(git 저장소 안이면 그 저장소입니다). 모델은 창의 '모델'에서 그 클라이언트가 내주는 것 가운데 고르고, 고르지 않으면 그 클라이언트의 기본 모델입니다. 권한(승인, 샌드박스)은 그 클라이언트의 기본 설정이고, 조각은 붙일 수 없습니다. 보내면 답이 그 창에 오고, 기록이 읽히는 대로 지도가 그 프로젝트로 열리며 그 대화로 넘어갑니다.
 - **프로젝트 밖의 폴더에서도 바로 시작할 수 있습니다.** 방금 만든 저장소나 사이드바에 넣지 않은 저장소에서 시작하려면 새 세션 창의 '폴더' 목록 끝에서 '다른 폴더…'를 고릅니다. 첫 세션 창과 같은 폴더 고르기가 그 창 안에 열리고, 처음에는 지금 프로젝트의 폴더가 든 폴더(나란히 있는 저장소들)를 보여 줍니다. 홈 근처의 git 저장소도 바로 고를 수 있습니다. 창 아래에 그 폴더에서 시작하면 어떻게 되는지 나옵니다.
@@ -504,10 +505,12 @@ npm run service -- uninstall    # 내리고 그 파일을 지웁니다
 | `CONTEXT_FLOW_GEMINI_HOME` | Gemini CLI의 기록 폴더 | `~/.gemini` (`GEMINI_CLI_HOME`을 설정했다면 그 아래 `.gemini`) |
 | `CONTEXT_FLOW_ANTIGRAVITY_HOME` | Gemini 앱(코드 모드)의 기록 폴더 | Gemini CLI 기록 폴더 아래 `antigravity` |
 | `CONTEXT_FLOW_AGY_HOME` | agy CLI의 기록 폴더 | Gemini CLI 기록 폴더 아래 `antigravity-cli` |
+| `CONTEXT_FLOW_ORCA_HOME` | Orca 앱 데이터(agent-session-domain.db 등) 폴더 | `~/Library/Application Support/orca` |
 | `CONTEXT_FLOW_CODEX` | 이어 쓸 때 부르는 Codex 실행 파일 | 데스크톱 앱에 든 것, 없으면 `codex` |
 | `CONTEXT_FLOW_GEMINI` | 이어 쓰거나 새 세션을 시작할 때 부르는 Gemini CLI 실행 파일 | PATH의 `gemini`, 거기 없으면 서버가 도는 node 옆의 `gemini`(`npm install -g`가 두는 자리) |
 | `CONTEXT_FLOW_AGY` | 이어 쓰거나 새 세션을 시작할 때 부르는 agy CLI 실행 파일 | Gemini 앱에 든 `/Applications/Gemini.app/Contents/Helpers/agy` |
 | `CONTEXT_FLOW_CLAUDE` | 서버가 사용할 Claude Code 실행 파일을 직접 지정 | PATH의 `claude`, 또는 macOS에서 Claude 앱의 최신 내장 파일 |
+| `CONTEXT_FLOW_ORCA` | Orca CLI 실행 파일 경로(off로 끄기 가능) | PATH 또는 Homebrew의 `orca` |
 | `CONTEXT_FLOW_NODE` | 훅이 돌 node | 서버가 적어 둔 것 |
 | `CONTEXT_FLOW_PROJECTS` | `folders`로 두면 Codex 앱의 사이드바를 보지 않고 세션이 일한 폴더만 프로젝트로 삼습니다. 사이드바의 이름과 묶음 없이 폴더로만 볼 때 씁니다 | 사이드바에 프로젝트가 있으면 그것과, 그 밖의 폴더에서 찾은 것 |
 
@@ -515,7 +518,7 @@ npm run service -- uninstall    # 내리고 그 파일을 지웁니다
 
 | 증상 | 볼 것 |
 |---|---|
-| '아직 읽을 세션이 없습니다' | 읽을 세션이 하나도 없거나, 기록이 화면에 적힌 곳 밖에 있습니다. 세션을 하나 돌리거나 안내 카드의 '폴더를 골라 첫 세션 시작'으로 여기서 시작하면 저절로 이어집니다. 기록이 다른 곳에 있으면 `CONTEXT_FLOW_CODEX_HOME`, `CONTEXT_FLOW_CLAUDE_HOME`, `CONTEXT_FLOW_GEMINI_HOME`, `CONTEXT_FLOW_ANTIGRAVITY_HOME`, `CONTEXT_FLOW_AGY_HOME`으로 알려 줍니다(7절) |
+| '아직 읽을 세션이 없습니다' | 읽을 세션이 하나도 없거나, 기록이 화면에 적힌 곳 밖에 있습니다. 세션을 하나 돌리거나 안내 카드의 '폴더를 골라 첫 세션 시작'으로 여기서 시작하면 저절로 이어집니다. 기록이 다른 곳에 있으면 `CONTEXT_FLOW_CODEX_HOME`, `CONTEXT_FLOW_CLAUDE_HOME`, `CONTEXT_FLOW_GEMINI_HOME`, `CONTEXT_FLOW_ANTIGRAVITY_HOME`, `CONTEXT_FLOW_AGY_HOME`, `CONTEXT_FLOW_ORCA_HOME`으로 알려 줍니다(7절) |
 | 첫 세션 창에서 '이 폴더를 읽지 못했습니다' | macOS는 데스크톱, 문서, 다운로드 같은 폴더를 앱이 볼 때 허락을 받습니다. 그 폴더에 들어갈 때 묻는 창에서 허락하거나, 시스템 설정의 개인정보 보호 및 보안 → 파일 및 폴더에서 서버를 띄운 앱(터미널, 서비스로 띄웠다면 node)에 허락합니다. 홈 근처의 git 저장소를 찾을 때는 이런 폴더에 들어가지 않습니다 |
 | 보려는 폴더가 프로젝트에 없다 | 세션이 일한 폴더는 사이드바에 없어도 프로젝트 목록의 '사이드바에 없는 폴더' 아래에 나옵니다. 목록 맨 위 칸에 폴더 이름을 쳐서 찾아봅니다. 목록에서 뺀 프로젝트는 목록 아래 '목록에서 뺀 프로젝트'에 있습니다. 아직 세션이 없는 폴더는 목록 맨 위 칸에 경로를 쳐서 더하거나, 새 세션 창의 '다른 폴더…'로 그 폴더에서 세션을 시작합니다 |
 | 'Codex를 찾지 못했습니다', 새 세션 창의 '찾지 못함' | Claude 앱을 쓰면 Code 탭을 한 번 열고 다시 확인합니다. agy CLI는 Gemini 앱에 들어 있고, Gemini CLI는 `npm install -g @google/gemini-cli`로 설치합니다. 실행 파일이 다른 곳에 있으면 `CONTEXT_FLOW_CODEX`, `CONTEXT_FLOW_CLAUDE`, `CONTEXT_FLOW_GEMINI`, `CONTEXT_FLOW_AGY`로 알려 줍니다(7절) |

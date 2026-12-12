@@ -9,7 +9,7 @@ import { CLIENT, KIND, LINK } from "./words.ts";
 
 export { CLIENT, KIND, LINK };
 /** What each client calls what carries this tool's hook. */
-export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인" } as const;
+export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인", orca: "훅" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
 /** A session's state in a word: what it is at or, while it is at work, what it waits on the person for. */
 export const stateWord = (session: Session) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : STATUS[session.activity]);
@@ -200,6 +200,7 @@ export function flowLabel(flow: Flow): string {
 
 /** Why a piece set to wait for a session will not go, or did not go, in a line. Empty when nothing stands in its way. */
 export function hookTrouble(client: Client, hook: HookState, missed: boolean): string {
+  if (client === "orca") return "Orca 앱 채팅 입력창에 직접 친 말에는 훅이 돌지 않아 조각이 자동 실리지 않습니다. Context Flow 웹/앱 입력칸에서 보내면 함께 실립니다.";
   if (hook === "absent") return CLIENT[client] + "에 context-flow " + HOOK_KIND[client] + "이 없어 조각이 실리지 않습니다. 설치해 주세요.";
   if (hook === "untrusted") return "Codex가 context-flow 훅을 승인된 것으로 보지 않아 조각이 실리지 않습니다. 승인한 뒤 플러그인이 바뀌어도 그렇습니다. 터미널에서 codex를 열고 /hooks로 훅을 승인해 주세요.";
   const before = client === "codex" ? "훅을 승인하기" : HOOK_KIND[client] + "을 설치하기";

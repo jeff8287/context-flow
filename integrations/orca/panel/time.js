@@ -222,6 +222,7 @@ function draw() {
     if (session.client === "gemini") make("path", { class: "sw", d: `M10 ${y - 5} L15 ${y} L10 ${y + 5} L5 ${y} Z` }, name);
     else if (session.client === "antigravity") make("path", { class: "sw", d: `M10 ${y - 5} L15 ${y + 4} L5 ${y + 4} Z` }, name);
     else if (session.client === "agy") make("path", { class: "sw", d: `M5 ${y - 4} L15 ${y - 4} L10 ${y + 5} Z` }, name);
+    else if (session.client === "orca") make("path", { class: "sw", d: `M7.5 ${y - 4.5} L12.5 ${y - 4.5} L15 ${y} L12.5 ${y + 4.5} L7.5 ${y + 4.5} L5 ${y} Z` }, name);
     else make("rect", { class: "sw", x: 5, y: y - 4.5, width: 9, height: 9, rx: session.client === "codex" ? 4.5 : 2 }, name);
     make("text", { class: "lane-title", x: 20, y: y + 4 }, name).textContent = cut(session.title || "(제목 없음)", 9);
     titled(name, session.title + " · " + CLIENT[session.client] + " · 누르면 그 대화를 엽니다");

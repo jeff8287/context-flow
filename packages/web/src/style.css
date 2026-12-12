@@ -134,10 +134,11 @@ button { cursor: pointer; }
 .row.on { color: var(--ink); }
 .sw { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border: 1.6px solid var(--edge-strong); border-radius: 5px; }
 .sw.codex { border-radius: 50%; }
-.sw.gemini, .sw.antigravity, .sw.agy { border: 0; border-radius: 0; background: var(--edge-strong); }
+.sw.gemini, .sw.antigravity, .sw.agy, .sw.orca { border: 0; border-radius: 0; background: var(--edge-strong); }
 .sw.gemini, .client-mark.gemini { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .sw.antigravity, .client-mark.antigravity { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .sw.agy, .client-mark.agy { clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.sw.orca, .client-mark.orca { clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%); }
 .row.on .sw, .chat-head .sw { background: var(--c); border-color: var(--c); }
 .row.on .sw::after { content: ""; width: 8px; height: 4.5px; border-left: 2px solid var(--on-session); border-bottom: 2px solid var(--on-session); transform: translateY(-1px) rotate(-45deg); }
 .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }

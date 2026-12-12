@@ -15,7 +15,8 @@ import { readLinks } from "./reads.ts";
 import { readConclusions, readPending, readTransfers, type Pending } from "./store.ts";
 import { oneLine, under } from "./util.ts";
 import { inRepository, placeFor, worktreeOf } from "./worktrees.ts";
-import { orcaOf, readOrca } from "./orca.ts";
+import { orcaHome, orcaOf, readOrca } from "./orca.ts";
+import { readOrcaChatSessions } from "./orca-chat.ts";
 
 export interface Built {
   snapshot: Snapshot;
@@ -150,6 +151,13 @@ async function readProject(project: Project, assigned: Map<string, string>, now:
     reads.push(...transcript.reads);
   }
   for (const transcript of [...antigravity.transcripts, ...agy.transcripts]) settled(transcript, { open: transcript.open, since: 0, listed: transcript.listed, asks: transcript.asks });
+  const existingIds = new Set(sessions.map((session) => session.id));
+  const orcaChat = readOrcaChatSessions(project, orcaHome(), existingIds, now);
+  notes.push(...orcaChat.notes);
+  for (const transcript of orcaChat.transcripts) {
+    settled(transcript, { open: transcript.open, since: 0, asks: transcript.asks, asksInput: transcript.asksInput });
+    reads.push(...transcript.reads);
+  }
   // A copy Codex made of a Claude Code session, never talked to since, is the same conversation twice: keep the original.
   const have = new Set(sessions.map((session) => session.id));
   const copies = new Set(sessions.filter((session) => session.origin === "imported" && session.parentId && have.has(session.parentId) && session.counts.prompts <= (sessions.find((other) => other.id === session.parentId)?.counts.prompts ?? 0)).map((session) => session.id));

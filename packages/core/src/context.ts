@@ -8,6 +8,7 @@ import { agyHome, antigravityHome, conversationFolders } from "./antigravity.ts"
 import { transcriptFolder } from "./claude.ts";
 import { threadFolder } from "./codex.ts";
 import { geminiFolders } from "./gemini.ts";
+import { orcaChatFoldersOf } from "./orca-chat.ts";
 import type { ContextMove, ContextSession, Link, Project, Session, SessionContext } from "./model.ts";
 import { readProjects } from "./projects.ts";
 import { mainSession, sessionOwner } from "./session-colours.ts";
@@ -38,7 +39,7 @@ function foldersOf(wanted: string): string[] {
     isAbsolute(wanted) ? transcriptFolder(wanted) : null,
     id ? transcriptFolder(id) : null,
     id ? threadFolder(id) : null,
-    ...(id ? [...conversationFolders(id, antigravityHome()), ...conversationFolders(id, agyHome())] : []),
+    ...(id ? [...conversationFolders(id, antigravityHome()), ...conversationFolders(id, agyHome()), ...orcaChatFoldersOf(id)] : []),
     ...geminiFolders().keys(),
   ];
   return [...new Set(found.filter((folder): folder is string => Boolean(folder)))];

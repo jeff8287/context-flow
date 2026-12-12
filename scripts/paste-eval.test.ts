@@ -54,7 +54,7 @@ test("sample, score and sweep run on records: the cases hold no text, the verdic
   const claude = join(base, "claude");
   const repo = join(base, "app");
   mkdirSync(join(repo, ".git"), { recursive: true });
-  for (const one of ["codex", "gemini", "antigravity", "agy", "flow"]) mkdirSync(join(base, one), { recursive: true });
+  for (const one of ["codex", "gemini", "antigravity", "agy", "orca", "flow"]) mkdirSync(join(base, one), { recursive: true });
   const said = "중복 예약은 reserve()가 좌석 상태를 읽은 뒤 쓰기까지 잠금 없이 두 단계로 나뉘어 있어서 생깁니다. 두 요청이 거의 동시에 들어오면 둘 다 free를 읽고 둘 다 예약 행을 넣습니다.";
   const line = (value: unknown) => JSON.stringify(value) + "\n";
   const record = (id: string, ask: string, answer: string, at: string) => {
@@ -64,7 +64,7 @@ test("sample, score and sweep run on records: the cases hold no text, the verdic
   };
   record("first", "원인을 찾아줘", said, "2026-01-01T00:00:00Z");
   record("second", "아래 원인대로 고쳐줘\n\n" + said, "고쳤습니다", "2026-01-01T01:00:00Z");
-  const env = { ...process.env, CONTEXT_FLOW_CLAUDE_HOME: claude, CONTEXT_FLOW_CODEX_HOME: join(base, "codex"), CONTEXT_FLOW_GEMINI_HOME: join(base, "gemini"), CONTEXT_FLOW_ANTIGRAVITY_HOME: join(base, "antigravity"), CONTEXT_FLOW_AGY_HOME: join(base, "agy"), CONTEXT_FLOW_HOME: join(base, "flow"), CONTEXT_FLOW_PROJECTS: "folders", CONTEXT_FLOW_ORCA: "off" };
+  const env = { ...process.env, CONTEXT_FLOW_CLAUDE_HOME: claude, CONTEXT_FLOW_CODEX_HOME: join(base, "codex"), CONTEXT_FLOW_GEMINI_HOME: join(base, "gemini"), CONTEXT_FLOW_ANTIGRAVITY_HOME: join(base, "antigravity"), CONTEXT_FLOW_AGY_HOME: join(base, "agy"), CONTEXT_FLOW_ORCA_HOME: join(base, "orca"), CONTEXT_FLOW_HOME: join(base, "flow"), CONTEXT_FLOW_PROJECTS: "folders", CONTEXT_FLOW_ORCA: "off" };
   const run = (...args: string[]) => {
     const done = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(here, "paste-eval.ts"), ...args], { env, encoding: "utf8" });
     assert.equal(done.status, 0, done.stderr);

@@ -21,7 +21,7 @@ const piece = (from: string, to: ItemHead, kind: "transfer" | "paste" = "transfe
 const record = (sessions: Session[]): Snapshot => ({
   version: 1, madeAt: 100, project: { id: "synthetic", roots: [], name: "Synthetic" },
   sessions, items: sessions.map((one) => prompt(one.id, one.startedAt)), links: [], waiting: [], notes: [], overlaps: [],
-  hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" },
+  hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" },
 });
 const colours = (snap: Snapshot) => assignColours(colourHistory(snap));
 const hues = (snap: Snapshot) => [...colours(snap).values()].map((one) => one.hue);

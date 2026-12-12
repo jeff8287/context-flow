@@ -15,6 +15,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, claudePlugins, findClaude } from "./claude-client.ts";
+import { orcaProgram } from "./orca.ts";
+import { readOrcaChatReply } from "./orca-chat.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
 import { forks, keepsModel, talks } from "./util.ts";
 
@@ -85,6 +87,7 @@ function geminiBin(): string {
 /** Whether a client can be started here: its program is where it is said to be, or in a folder on the PATH. */
 export function canStart(client: Client): boolean {
   if (!talks(client)) return false;
+  if (client === "orca") return Boolean(orcaProgram());
   if (client === "claude") return Boolean(findClaude());
   const program = client === "codex" ? codexBin() : ACP[client].bin();
   return program.includes("/") ? existsSync(program) : onPath(program);
@@ -651,12 +654,105 @@ export function summarize(session: Session, wait = 180_000): Promise<string> {
   });
 }
 
+function runOrca(where: Where, prompt: string, emit: Emit): Runner {
+  const bin = orcaProgram();
+  let active: ReturnType<typeof spawn> | null = null;
+  let ended = false;
+  const finish = (ok: boolean, error?: string) => {
+    if (ended) return;
+    ended = true;
+    active = null;
+    emit({ t: "done", ok, ...(error ? { error } : {}) });
+  };
+  if (!bin || !where.id) {
+    queueMicrotask(() => finish(false, !bin ? "Orca CLI(orca)를 찾지 못했습니다" : "Orca 세션 ID가 없습니다"));
+    return { answer: () => false, stop: () => {} };
+  }
+
+  const collect = (args: string[], onDone: (code: number | null, out: string, err: string) => void) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    active = child;
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += String(chunk); });
+    child.stderr.on("data", (chunk) => { err += String(chunk); });
+    child.on("error", (error) => {
+      if (ended) return;
+      finish(false, notThere(error) ? "Orca CLI(orca)를 찾지 못했습니다" : "Orca CLI 실행 오류: " + error.message);
+    });
+    child.on("close", (code) => {
+      if (!ended) onDone(code, out, err);
+    });
+  };
+
+  const emitReplyText = (reply: string | null) => {
+    if (!reply) return;
+    emit({ t: "break" });
+    emit({ t: "text", d: reply });
+  };
+
+  const readCliReplyAndFinish = (sid: string) => {
+    const dbReply = readOrcaChatReply(sid);
+    if (dbReply) {
+      emitReplyText(dbReply);
+      return finish(true);
+    }
+    collect(["agent", "read", sid, "--limit", "4", "--json"], (code, out) => {
+      if (code === 0) {
+        try {
+          const parsed = JSON.parse(out);
+          const entries = parsed?.result?.entries ?? parsed?.entries ?? [];
+          const last = [...entries].reverse().find((entry: any) => entry && (entry.role === "assistant" || entry.kind === "assistant") && typeof entry.text === "string" && entry.text.trim());
+          if (last?.text) emitReplyText(last.text.trim());
+        } catch { /* ignore fallback parse */ }
+      }
+      finish(true);
+    });
+  };
+
+  collect(["agent", "send", where.id, prompt, "--json"], (sendCode, sendOut, sendErr) => {
+    let sendJson: any = null;
+    try { sendJson = JSON.parse(sendOut); } catch { /* plain text error */ }
+    if (sendCode !== 0 || sendJson?.ok === false) {
+      const msg = sendJson?.error?.message ?? (sendErr.trim() || sendOut.trim() || "Orca 채팅에 보내지 못했습니다 (종료 " + String(sendCode ?? "?") + ")");
+      return finish(false, msg);
+    }
+    const reqId = sendJson?.result?.requestId ?? sendJson?.requestId;
+    if (!reqId) return readCliReplyAndFinish(where.id!);
+
+    emit({ t: "step", kind: "tool", label: "Orca 채팅에서 응답 기다리는 중…" });
+    collect(["agent", "wait", String(reqId), "--timeout", "600", "--json"], (waitCode, waitOut, waitErr) => {
+      let waitJson: any = null;
+      try { waitJson = JSON.parse(waitOut); } catch { /* ignore */ }
+      const status = waitJson?.result?.status ?? waitJson?.status;
+      if (waitCode === 0 || status === "done" || status === "shared") {
+        return readCliReplyAndFinish(where.id!);
+      }
+      if (waitCode === 2 || status === "timed_out") {
+        return finish(false, "Orca 채팅 응답 대기 시간이 초과되었습니다. Orca 앱에서 진행 중인지 확인하세요.");
+      }
+      const msg = waitJson?.error?.message ?? (waitErr.trim() || waitOut.trim() || "Orca 채팅 응답을 받지 못했습니다");
+      finish(false, msg);
+    });
+  });
+
+  return {
+    answer: () => false,
+    stop: () => {
+      if (ended) return;
+      try { active?.kill("SIGTERM"); } catch { /* already gone */ }
+      finish(false, "응답 대기를 멈췄습니다");
+    },
+  };
+}
+
 /** Start one turn in a session. The turn runs on whether or not anything listens. */
 export function startTurn(session: Session, prompt: string, along: Along = {}): Turn {
   if (!talks(session.client)) throw new Error("이 세션은 세션을 연 곳에서 이어서 말해 주세요");
   const client = session.client;
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model };
   return begin(session.id, prompt, (emit) => {
+    if (client === "orca") return runOrca(where, prompt, emit);
     if (client === "codex") return runCodex(where, prompt, along, emit, () => {});
     if (client === "claude") return runClaude(where, prompt, along, emit);
     return runAcp(client, where, prompt, along, emit, () => {});
@@ -792,7 +888,7 @@ export function askCodex(method: string, params: unknown, wait: number): Promise
  *  offers nothing. wait: how long the asker is kept waiting. Codex and the two CLIs are let answer for longer than
  *  that (they are slow the first time they are started), and what they say then is kept for the next asking. */
 export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
-  if (!talks(client)) return [];
+  if (!talks(client) || client === "orca") return [];
   if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
   if (client !== "codex") return cliModels(client, wait);
   if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;

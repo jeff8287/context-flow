@@ -65,7 +65,7 @@ test("the demo's records tell its story: two forks from different turns of one s
   assert.equal(snapshot.sessions.filter((session) => session.id === GEMINI_APP_SESSION.id).length, 1);
   const agy = snapshot.sessions.find((session) => session.id === AGY_SESSION.id);
   assert.deepEqual([agy?.client, agy?.projectId, agy?.counts, agy?.model, agy?.activity], ["agy", PROJECTS.web.id, { prompts: 1, answers: 1, changes: 1 }, MODEL.agy, "idle"]);
-  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready", agy: "ready" });
+  assert.deepEqual(snapshot.hooks, { codex: "ready", claude: "ready", gemini: "ready", antigravity: "ready", agy: "ready", orca: "absent" });
 });
 
 test("a conclusion corrected later: the sessions that took in the first have an old one until the new one reaches them", { skip }, async () => {

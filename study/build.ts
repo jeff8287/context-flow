@@ -62,8 +62,8 @@ const branching = await stimulus("branching", "갈라진 세션이 많은 기록
 // the record of sessions run side by side: one repository, found from the folders its sessions worked in
 const base = join(out, "parallel-records");
 const made = writeParallel(base, now);
-for (const one of ["codex", "gemini", "antigravity", "agy", "flow"]) mkdirSync(join(base, one), { recursive: true });
-Object.assign(process.env, { CONTEXT_FLOW_CLAUDE_HOME: made.claude, CLAUDE_CONFIG_DIR: made.claude, CONTEXT_FLOW_CODEX_HOME: join(base, "codex"), CONTEXT_FLOW_GEMINI_HOME: join(base, "gemini"), CONTEXT_FLOW_ANTIGRAVITY_HOME: join(base, "antigravity"), CONTEXT_FLOW_AGY_HOME: join(base, "agy"), CONTEXT_FLOW_HOME: join(base, "flow"), CONTEXT_FLOW_PROJECTS: "folders", CONTEXT_FLOW_ORCA: "off" });
+for (const one of ["codex", "gemini", "antigravity", "agy", "orca", "flow"]) mkdirSync(join(base, one), { recursive: true });
+Object.assign(process.env, { CONTEXT_FLOW_CLAUDE_HOME: made.claude, CLAUDE_CONFIG_DIR: made.claude, CONTEXT_FLOW_CODEX_HOME: join(base, "codex"), CONTEXT_FLOW_GEMINI_HOME: join(base, "gemini"), CONTEXT_FLOW_ANTIGRAVITY_HOME: join(base, "antigravity"), CONTEXT_FLOW_AGY_HOME: join(base, "agy"), CONTEXT_FLOW_ORCA_HOME: join(base, "orca"), CONTEXT_FLOW_HOME: join(base, "flow"), CONTEXT_FLOW_PROJECTS: "folders", CONTEXT_FLOW_ORCA: "off" });
 forgetProjects();
 forgetPastes();
 const side = readProjects(now);

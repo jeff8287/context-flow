@@ -57,7 +57,7 @@ function codexTrust(codex: string): string | null | undefined {
 
 /** trust: how Codex holds the hook (codexTrust). */
 export function hookStates(codex = codexHome(), claude = claudeConfigHome(), gemini = geminiHome(), app = join(dirname(antigravityHome()), "config"), trust = codexTrust): Record<Client, HookState> {
-  const state: Record<Client, HookState> = { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" };
+  const state: Record<Client, HookState> = { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" };
   try {
     const cache = join(codex, "plugins", "cache");
     if (readdirSync(cache).some((market) => existsSync(join(cache, market, PLUGIN)))) {

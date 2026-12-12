@@ -16,8 +16,8 @@ const ZHEAD = 26; // project zone header height
 const ZX = 24; // horizontal gap between zones
 const ZY = 20; // vertical gap between zones
 
-const SHAPE = { codex: "●", claude: "■", gemini: "◆", antigravity: "▲", agy: "▼" };
-const SHORT_CLIENT = { codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity", agy: "agy" };
+const SHAPE = { codex: "●", claude: "■", gemini: "◆", antigravity: "▲", agy: "▼", orca: "⬡" };
+const SHORT_CLIENT = { codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity", agy: "agy", orca: "Orca" };
 const KIND_LABEL = {
   recorded: "기록된 전달",
   read: "파일 읽음",

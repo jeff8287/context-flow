@@ -712,7 +712,7 @@ function say(name: string, prompt: string): void {
       + ", gemini (" + GEMINI_SESSION.title + ", Gemini CLI), gemini-app (" + GEMINI_APP_SESSION.title + ", Gemini 앱), agy (" + AGY_SESSION.title + ", agy CLI)\n데모 중에 새로 만든 세션은 id의 앞머리로 부릅니다.");
     process.exit(1);
   }
-  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: () => geminiPath(who.id, who.cwd), antigravity: appRecord, agy: () => agyRecord(who.id) }[who.client]();
+  const record = { codex: () => recordOf(who.id), claude: () => transcriptPath(who.cwd, who.id), gemini: () => geminiPath(who.id, who.cwd), antigravity: appRecord, agy: () => agyRecord(who.id), orca: () => "" }[who.client]();
   const added = hooked(who.id, prompt, who.cwd, record, who.client);
   const change = wantsEdit(prompt) && (who.client === "codex" || who.client === "claude") ? edit(who.cwd, prompt) : null; // the others' stand-in only answers
   if (change) apply(change); // in its own window the person is there to allow it

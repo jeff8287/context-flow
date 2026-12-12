@@ -6,7 +6,7 @@ import type { Client, ForkingClient, StartingClient, TalkingClient } from "./mod
  *  something to one as the person (agentapi send-message --as-user) is taken only from a sidecar the app started,
  *  which Gemini.app 1.150.3 does not start (docs/WHY.md 3.6). A piece is set to wait for one instead. */
 export function talks(client: Client): client is TalkingClient {
-  return client === "codex" || client === "claude" || client === "gemini" || client === "agy";
+  return client === "codex" || client === "claude" || client === "gemini" || client === "agy" || client === "orca";
 }
 
 /** The clients this tool begins sessions of, in the order they are offered for a new session. */

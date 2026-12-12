@@ -14,6 +14,7 @@ export const CLAUDE = join(HOME, "claude");
 export const GEMINI = join(HOME, "gemini");
 export const ANTIGRAVITY = join(HOME, "antigravity");
 export const AGY = join(HOME, "agy");
+export const ORCA = join(HOME, "orca");
 export const FLOW = join(HOME, "flow");
 /** The folders the made-up sessions work in. */
 export const WORK = join(HOME, "work");
@@ -65,6 +66,7 @@ export function useDemoHomes(): void {
   process.env.CONTEXT_FLOW_GEMINI_HOME = GEMINI;
   process.env.CONTEXT_FLOW_ANTIGRAVITY_HOME = ANTIGRAVITY;
   process.env.CONTEXT_FLOW_AGY_HOME = AGY;
+  process.env.CONTEXT_FLOW_ORCA_HOME = ORCA;
   process.env.CONTEXT_FLOW_HOME = FLOW;
 }
 

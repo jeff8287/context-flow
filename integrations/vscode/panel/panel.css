@@ -430,6 +430,7 @@ h3 { font-size: 12px; margin: 10px 0 4px; }
 .sw.gemini { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .sw.antigravity { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .sw.agy { clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.sw.orca { clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%); }
 
 /* the time flow (time.js) */
 .lanes-box { overflow: hidden; margin: 4px 0; }

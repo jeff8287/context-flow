@@ -4,7 +4,7 @@
                                                               
 
 export const KIND = { prompt: "지시", answer: "답변", change: "변경" }         ;
-export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" }         ;
+export const CLIENT = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI", orca: "Orca 채팅" }         ;
 /** A link's kind in a word, for the label on its line. */
 export const LINK                           = { fork: "갈라짐", spawn: "새로 만듦", subagent: "서브에이전트", side: "곁가지", import: "가져옴", handoff: "넘기기", transfer: "전달", read: "읽음", paste: "붙여넣기" };
 /** What a link that carried a whole conversation took along. */

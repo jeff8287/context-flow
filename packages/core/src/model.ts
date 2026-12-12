@@ -2,10 +2,11 @@
 // plugin see nothing else. Changing a field here is changing the stored form.
 
 /** antigravity: the Code Mode of the Gemini desktop app, shown as "Gemini 앱". agy: the CLI that comes with that app
- *  (agy), which keeps its conversations apart from the app's: shown as "agy CLI". */
-export type Client = "codex" | "claude" | "gemini" | "antigravity" | "agy";
+ *  (agy), which keeps its conversations apart from the app's: shown as "agy CLI".
+ *  orca: Orca desktop app structured chat sessions (agent-session-domain.db), shown as "Orca 채팅". */
+export type Client = "codex" | "claude" | "gemini" | "antigravity" | "agy" | "orca";
 /** The clients whose sessions this tool carries on. The sessions of the other (the Gemini app) are read here and carried on where they were begun. */
-export type TalkingClient = "codex" | "claude" | "gemini" | "agy";
+export type TalkingClient = "codex" | "claude" | "gemini" | "agy" | "orca";
 /** The clients this tool also begins sessions of. */
 export type StartingClient = "codex" | "claude" | "gemini" | "agy";
 /** The clients a session of which this tool forks: to say a request of it again, to go on from one of its answers, or

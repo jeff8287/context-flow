@@ -25,7 +25,7 @@ const LINE = { recorded: "━━▶", paste: "┄┄▶", waiting: "··▶" };
 const [BOLD, DIM, INVERSE, GREEN, YELLOW, BLUE, RESET] = ["\x1b[1m", "\x1b[2m", "\x1b[7m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[0m"];
 /** A client's shape, as on the screen: Codex a circle, Claude Code a square, Gemini CLI a diamond, the Gemini app a
  *  triangle, the agy CLI one upside down. */
-const SHAPE = { codex: "●", claude: "■", gemini: "◆", antigravity: "▲", agy: "▼" };
+const SHAPE = { codex: "●", claude: "■", gemini: "◆", antigravity: "▲", agy: "▼", orca: "⬡" };
 
 /** A session's state in a word, and the colour of its mark. */
 function stateOf(session) {

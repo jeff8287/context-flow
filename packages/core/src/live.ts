@@ -142,7 +142,7 @@ export const noLive: Live = { claude: new Map(), codexHolders: () => [], agyHold
  *  turn.open: the record has a turn that was begun and not ended. turn.since: when that turn began. turn.listed (the
  *  Gemini app and the agy CLI): the client's own list says the conversation is at work. turn.asks: the record has a
  *  call of a tool that waits to be allowed. */
-export function settleActivity(session: Session, turn: { open: boolean; since: number; listed?: boolean; asks?: boolean }, live: Live, now = Date.now()): void {
+export function settleActivity(session: Session, turn: { open: boolean; since: number; listed?: boolean; asks?: boolean; asksInput?: boolean }, live: Live, now = Date.now()): void {
   if (session.activity === "archived") return;
   const recent = now - session.updatedAt < QUIET;
   let running = turn.open && recent;
@@ -159,8 +159,11 @@ export function settleActivity(session: Session, turn: { open: boolean; since: n
     // quiet with its turn open: at work still if its client's list says so and a process of that client has it loaded.
     // A client that died at work left its list saying so, and holds nothing.
     running = Boolean(turn.listed) && live.agyHolds(session.recordPath, session.client);
+  } else if (session.client === "orca" && turn.open) {
+    running = recent || Boolean(turn.asks || turn.asksInput) || now - session.updatedAt < 10 * 60_000;
   }
   if (running && turn.asks) needs = "approval"; // quiet because it waits to be allowed what its record says it asked for
+  else if (running && turn.asksInput) needs = "input";
   session.activity = running ? "running" : now - session.updatedAt < DAY ? "waiting" : "idle";
   if (needs) session.needs = needs;
   else delete session.needs;

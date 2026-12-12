@@ -12,6 +12,7 @@ import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodAfter, stoodBefore } from "./claude.ts";
+import { orcaChatDb } from "./orca-chat.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
 import { askCodexOfHooks } from "./hooks.ts";
@@ -66,7 +67,7 @@ function alongOf(asked: Record<string, unknown>): { along: Along; note: string }
   };
 }
 /** What each client is called on the screen. */
-const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI" };
+const CLIENT_NAME: Record<Client, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Gemini 앱", agy: "agy CLI", orca: "Orca 채팅" };
 const brings = (asked: Record<string, unknown>) => Array.isArray(asked.files) && asked.files.length > 0;
 
 /** The pieces asked for, cut from the records by where they are, so that what goes is what was said there. Null when
@@ -756,7 +757,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         // nothing was found there (a person who has not run a session yet, or whose records are kept elsewhere).
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
-        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome())];
+        const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome()), place("orca", orcaChatDb())];
         return send(200, { projects: listed(projects), activity: projectActivity(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));

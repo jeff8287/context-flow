@@ -83,7 +83,7 @@ export function makeBundle(snapshot: Snapshot, bodies: Map<string, Item>, option
       items: snapshot.items.filter((item) => chosen.has(item.sessionId)),
       links: snapshot.links.filter((link: Link) => chosen.has(link.from.sessionId) && chosen.has(link.to.sessionId)),
       waiting: [], // nothing waits in a record that is only read
-      hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" },
+      hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" },
       overlaps: snapshot.overlaps
         .map((overlap) => {
           const close = (overlap.close ?? []).filter((stretch) => chosen.has(stretch.a) && chosen.has(stretch.b));
@@ -147,7 +147,7 @@ export function readBundle(value: unknown): Bundle {
   }
   return {
     ...bundle,
-    snapshot: { ...snapshot, waiting: [], hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent" }, overlaps: snapshot.overlaps ?? [], notes: snapshot.notes ?? [] },
+    snapshot: { ...snapshot, waiting: [], hooks: { codex: "absent", claude: "absent", gemini: "absent", antigravity: "absent", agy: "absent", orca: "absent" }, overlaps: snapshot.overlaps ?? [], notes: snapshot.notes ?? [] },
     view: {
       on: Array.isArray(bundle.view?.on) ? bundle.view.on : [], theme: bundle.view?.theme === "dark" ? "dark" : "light",
       ...(Array.isArray(bundle.view?.spots) ? { spots: bundle.view.spots.filter((spot) => Array.isArray(spot) && typeof spot[0] === "string" && Number.isFinite(spot[1]) && Number.isFinite(spot[2])) } : {}),

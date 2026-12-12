@@ -63,9 +63,14 @@ export function orcaOf(folder: string, known: OrcaWorktree[]): OrcaWorktree | un
   return known.filter((one) => under(folder, one.path)).sort((one, other) => other.path.length - one.path.length)[0];
 }
 
+/** Where Orca keeps its local runtime data (agent-session-domain.db, worktree history, etc.). */
+export function orcaHome(): string {
+  return process.env.CONTEXT_FLOW_ORCA_HOME ?? join(HOME, "Library", "Application Support", "orca");
+}
+
 /** Orca's CLI: CONTEXT_FLOW_ORCA names it (or is "off"); else the one on the PATH, or where Homebrew puts it (a server
  *  run as a service may have a short PATH). */
-function orcaProgram(): string | null {
+export function orcaProgram(): string | null {
   const named = process.env.CONTEXT_FLOW_ORCA;
   if (named) return named === "off" ? null : named;
   const places = [...(process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "orca")), "/opt/homebrew/bin/orca", "/usr/local/bin/orca"];
@@ -79,7 +84,7 @@ function orcaProgram(): string | null {
   }) ?? null;
 }
 
-const historyFile = () => process.env.CONTEXT_FLOW_ORCA_HISTORY ?? join(HOME, "Library", "Application Support", "orca", "orca-usage-worktree-history.json");
+const historyFile = () => process.env.CONTEXT_FLOW_ORCA_HISTORY ?? join(orcaHome(), "orca-usage-worktree-history.json");
 
 /** When Orca's list of its worktrees was last written (0: there is none): when it changes, Orca is asked again. */
 function historyMark(): number {
