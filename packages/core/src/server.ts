@@ -7,6 +7,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
+import type { Duplex } from "node:stream";
 import { basename, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
@@ -25,6 +26,8 @@ import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectActivity, projectFor, readProjects, shown } from "./projects.ts";
 import { allowedCwd, createShellManager, openExternalTerminal, resumeCommandOf } from "./terminal.ts";
+import { createPtyManager } from "./pty.ts";
+import { acceptWebSocket, type WebSocketConn } from "./ws.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { contextOf, findSession } from "./context.ts";
 import { standalonePage } from "./standalone.ts";
@@ -142,6 +145,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const turns = new Map<string, Turn>();
   const takes = new Map<string, Taken>();
   const shells = createShellManager();
+  const ptys = createPtyManager();
+  const sockets = new Set<WebSocketConn>();
+  const upgradedSockets = new Set<Duplex>();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let updating = false;
   let bound = port;
@@ -722,6 +728,44 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const app = asked.app === "iterm" ? "iterm" : "terminal";
           return send(200, await openExternalTerminal({ cwd, command, app }));
         }
+        if (url.pathname === "/api/pty") {
+          const { projects } = readProjects();
+          let session: Session | undefined;
+          const wantedSession = typeof asked.session === "string" ? asked.session : "";
+          if (wantedSession) {
+            const projId = typeof asked.project === "string" ? asked.project : "";
+            const made = projId ? await read(projId) : null;
+            session = made?.snapshot.sessions.find((one) => one.id === wantedSession)
+              ?? newestFirst().flatMap((m) => m.snapshot.sessions).find((one) => one.id === wantedSession)
+              ?? (await findSession(wantedSession, read, newestFirst()))?.session;
+          }
+          const cwd = allowedCwd(String(asked.cwd ?? session?.cwd ?? ""), projects);
+          if (!cwd) return send(400, { error: "등록된 프로젝트 폴더 안에서만 열 수 있습니다" });
+          const initialCommand = session && asked.resume === true
+            ? resumeCommandOf({ id: session.id, client: session.client, cwd }).command
+            : typeof asked.command === "string" && asked.command.trim()
+              ? asked.command.trim()
+              : null;
+          try {
+            const started = ptys.start({
+              cwd,
+              sessionId: wantedSession || session?.id || null,
+              cols: Number(asked.cols),
+              rows: Number(asked.rows),
+              initialCommand,
+              reuse: asked.reuse !== false,
+            });
+            return send(200, { ...started.pty.summary(), reused: started.reused });
+          } catch (error) {
+            return send(429, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        if (url.pathname === "/api/pty/resize") {
+          return send(200, { ok: ptys.resize(String(asked.id ?? ""), Number(asked.cols), Number(asked.rows)) });
+        }
+        if (url.pathname === "/api/pty/close") {
+          return send(200, { ok: ptys.close(String(asked.id ?? "")) });
+        }
         const turn = turns.get(String(asked.turn ?? ""));
         if (!turn) return send(404, { error: "그런 턴이 없습니다" });
         if (url.pathname === "/api/turn/answer") return send(200, { ok: turn.answer(String(asked.id ?? ""), asked.allow === true) });
@@ -964,6 +1008,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         request.on("close", quit);
         return;
       }
+      if (url.pathname === "/api/pty") {
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면에서만 씁니다" });
+        return send(200, { ptys: ptys.list() });
+      }
       const wanted = normalize(url.pathname === "/" ? "/index.html" : url.pathname);
       const file = join(webDir, wanted);
       if (!file.startsWith(webDir) || !existsSync(file)) return send(404, { error: "없습니다" });
@@ -972,6 +1020,61 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     } catch (error) {
       send(500, { error: String(error instanceof Error ? error.message : error) });
     }
+  });
+  server.on("upgrade", (request, socket, head) => {
+    const host = request.headers.host ?? "";
+    const mine = host === "127.0.0.1:" + bound || host === "localhost:" + bound;
+    const sameOrigin = request.headers.origin === "http://" + host;
+    if (!mine || (!sameOrigin && !keyed(request))) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const pty = url.pathname === "/api/pty/ws" ? ptys.get(url.searchParams.get("id") ?? "") : undefined;
+    if (!pty) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(request, socket, head);
+    if (!ws) {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    sockets.add(ws);
+    upgradedSockets.add(socket);
+    socket.once("close", () => upgradedSockets.delete(socket));
+    ws.sendText(JSON.stringify({ t: "ready", pty: pty.summary() }));
+    const snap = pty.snapshot();
+    if (snap.length) ws.sendBinary(snap);
+    let unsubscribe = () => {};
+    if (!pty.alive) {
+      ws.sendText(JSON.stringify({ t: "exit", code: pty.exitCode, signal: pty.exitSignal }));
+    } else {
+      unsubscribe = pty.subscribe({
+        onData(chunk) { if (!ws.closed) ws.sendBinary(chunk); },
+        onExit(code, signal) { if (!ws.closed) ws.sendText(JSON.stringify({ t: "exit", code, signal })); },
+      });
+    }
+    ws.onMessage((data, isBinary) => {
+      if (isBinary) {
+        if (Buffer.isBuffer(data)) pty.write(data);
+        return;
+      }
+      try {
+        const msg = JSON.parse(String(data));
+        if (!msg || typeof msg !== "object") return;
+        if (msg.t === "in" && typeof msg.d === "string") pty.write(msg.d);
+        else if (msg.t === "resize") pty.resize(Number(msg.c), Number(msg.r));
+        else if (msg.t === "ping") ws.sendText(JSON.stringify({ t: "pong" }));
+      } catch { /* ignore malformed control json */ }
+    });
+    ws.onClose(() => {
+      unsubscribe();
+      sockets.delete(ws);
+    });
   });
   const ready = new Promise<number>((resolve) => {
     server.listen(port, "127.0.0.1", () => {
@@ -998,9 +1101,19 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
     takes.clear();
   };
+  const closeSockets = () => {
+    for (const ws of [...sockets]) ws.close(1001, "server closing");
+    sockets.clear();
+    for (const s of [...upgradedSockets]) {
+      try { if (!s.destroyed) s.destroy(); } catch { /* ignore */ }
+    }
+    upgradedSockets.clear();
+  };
   const end = (code: number) => {
     for (const turn of turns.values()) if (!turn.done) turn.stop();
     shells.closeAll();
+    closeSockets();
+    ptys.closeAll();
     letGo();
     setTimeout(() => process.exit(code), 300);
   };
@@ -1018,6 +1131,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       tour?.stop();
       for (const turn of turns.values()) if (!turn.done) turn.stop();
       shells.closeAll();
+      closeSockets();
+      ptys.closeAll();
       letGo();
       server.close(() => resolve());
       server.closeAllConnections();

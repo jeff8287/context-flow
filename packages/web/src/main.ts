@@ -4,6 +4,7 @@ import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
+import { focusTerminal } from "./terminal-pane.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
@@ -1220,7 +1221,10 @@ function wireUpdate() {
     state.minimized = false;
     state.tab = state.tab === "terminal" ? "talk" : "terminal";
     syncWindowMode();
-    void drawChat(state.open);
+    const opened = state.open;
+    void drawChat(opened).then(() => {
+      if (state.tab === "terminal" && state.open === opened) focusTerminal(opened);
+    });
   };
   act.closeChat = closeChat;
   initWindow();
@@ -1458,6 +1462,7 @@ function wireUpdate() {
   window.addEventListener("resize", () => { clearTimeout(timer); timer = window.setTimeout(render, 120); });
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if ((event.target as Element | null)?.closest?.(".xterm")) return;
     if (!menu.hidden || !picker.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; }
     else if (state.open || state.edge || state.trace || state.fresh) {
       if (effectiveMode() === "float" && !state.minimized && state.open && !state.edge && !state.trace && !state.fresh) minimizeChat();

@@ -2,6 +2,7 @@
 // Keeps the 2D multi-project map full-width behind floating windows, while automatically yielding to
 // right-docked mode during the guided tour, exported bundles, or narrow viewports.
 import { act, CLIENT, el, h, ICON, many, owner, projName, state } from "./state.ts";
+import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
 
 const MODE_KEY = "cf-chat-mode";
@@ -255,7 +256,7 @@ export function restoreChat() {
   state.minimized = false;
   syncWindowMode();
   const pane = el<HTMLElement>("chat");
-  if (state.tab === "terminal") pane.querySelector<HTMLInputElement>(".term-form input")?.focus();
+  if (state.tab === "terminal") focusTerminal(state.open);
   else pane.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
 }
 
@@ -292,7 +293,7 @@ export function drawWinDock() {
     const isCurrent = state.open === id && !el<HTMLElement>("chat").hidden;
     const isVisible = isCurrent && !state.minimized;
     const item = h("div", "dock-item" + (isVisible ? " on" : isCurrent ? " min" : ""));
-    item.title = `${session.title} (${CLIENT[session.client]}) · Alt+${idx + 1}`;
+    item.title = `${session.title} (${CLIENT[session.client]})` + (hasLiveTerminal(id) ? " · 터미널 실행 중" : "") + ` · Alt+${idx + 1}`;
     const btn = h("button", "dock-go");
     btn.type = "button";
     btn.append(h("span", "sw " + session.client));
@@ -322,6 +323,7 @@ export function drawWinDock() {
     drop.setAttribute("aria-label", session.title + " 독에서 닫기");
     drop.onclick = (event) => {
       event.stopPropagation();
+      disposeTerminalSession(id);
       state.docked = state.docked.filter((one) => one !== id);
       if (state.open === id) act.closeChat();
       else drawWinDock();

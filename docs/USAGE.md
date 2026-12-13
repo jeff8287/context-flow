@@ -261,6 +261,8 @@ curl -H "X-Context-Flow-Token: $(cat ~/.context-flow/api-token)" \
 
 맥락 탭에는 담아 둔 조각, 이 세션이 받은 것, 준 것, 다음 말을 기다리는 조각, 다른 프로젝트와 주고받은 것이 나옵니다. 지도의 선과 같은 것을 목록으로 보는 자리입니다. 조각마다 '나온 자리', '받은 자리', '역추적'이 있습니다.
 
+**실시간 터미널(`터미널` 탭 · `Alt+T`).** 세션 창의 `터미널` 탭이나 오른쪽 위 `>_` 단추를 누르면 그 세션의 작업 폴더에서 `xterm.js` 기반 대화형 PTY 셸이 열립니다(`Ctrl+C`, 화살표·`Tab`, TUI 화면, 창 크기 리사이즈 동기화). `여기서 CLI 재개` 단추로 `claude --resume`·`codex resume`·`gemini --resume`·`agy`를 내장 셸에서 바로 실행하거나 `외부 터미널`로 띄울 수 있고, `입력칸에 붙이기`로 선택한 영역(없으면 최근 출력)을 대화 입력칸에 바로 옮깁니다. 대화 탭이나 다른 세션·최소화 독(`#win-dock`)으로 옮겨도 실행 중인 PTY는 살아 있고, 독에서 `×`로 닫거나 `종료`를 누를 때 정리됩니다.
+
 ## 3. 조각을 넘기기
 
 **담기.** 대화에서 글을 끌어 고르면 '담기'가 따라옵니다. 답변 하나를 통째로 담는 단추도 답변마다 있습니다. 담은 조각은 입력칸 위에 칩으로 남습니다. 바구니는 도구 전체에 하나라서 어느 프로젝트를 열든 같은 조각이 보입니다.
@@ -511,6 +513,7 @@ npm run service -- uninstall    # 내리고 그 파일을 지웁니다
 | `CONTEXT_FLOW_AGY` | 이어 쓰거나 새 세션을 시작할 때 부르는 agy CLI 실행 파일 | Gemini 앱에 든 `/Applications/Gemini.app/Contents/Helpers/agy` |
 | `CONTEXT_FLOW_CLAUDE` | 서버가 사용할 Claude Code 실행 파일을 직접 지정 | PATH의 `claude`, 또는 macOS에서 Claude 앱의 최신 내장 파일 |
 | `CONTEXT_FLOW_ORCA` | Orca CLI 실행 파일 경로(off로 끄기 가능) | PATH 또는 Homebrew의 `orca` |
+| `CONTEXT_FLOW_PYTHON` | 내장 터미널 PTY 브리지에 쓸 Python 3 실행 파일 경로(`off`면 기본 파이프 셸) | PATH(Homebrew 우선) 또는 `/usr/bin/python3` |
 | `CONTEXT_FLOW_NODE` | 훅이 돌 node | 서버가 적어 둔 것 |
 | `CONTEXT_FLOW_PROJECTS` | `folders`로 두면 Codex 앱의 사이드바를 보지 않고 세션이 일한 폴더만 프로젝트로 삼습니다. 사이드바의 이름과 묶음 없이 폴더로만 볼 때 씁니다 | 사이드바에 프로젝트가 있으면 그것과, 그 밖의 폴더에서 찾은 것 |
 

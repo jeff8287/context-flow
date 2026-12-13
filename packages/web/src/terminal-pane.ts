@@ -1,26 +1,75 @@
-// Built-in workspace shell & native CLI terminal bridge inside the floating session window.
-// Lets users run commands directly in the active session's folder, stream output over SSE,
-// paste outputs into the chat composer, or launch the session in macOS Terminal / iTerm.
+// Real-time interactive PTY terminal tab inside the floating session window using xterm.js + FitAddon.
+// Preserves per-session terminal instances and WebSocket PTY connections across tab switches, session switches,
+// and floating window minimize/restore, while keeping one-click CLI resume and output capture into the chat composer.
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import type { Session } from "../../core/src/model.ts";
-import { h, ICON, post, projectOf, state } from "./state.ts";
+import { CLIENT, h, ICON, post, projectOf, state } from "./state.ts";
 
-interface ShellRun {
-  key: string;
-  id: string | null;
-  command: string;
-  output: string;
-  done: boolean;
-  code: number | null;
-  ms: number | null;
-  source?: EventSource;
+interface PtySummaryResponse {
+  id: string;
+  sessionId: string | null;
+  cwd: string;
+  cols: number;
+  rows: number;
+  mode: "pty" | "pipe";
+  alive: boolean;
+  exitCode: number | null;
+  exitSignal: string | null;
+  reused?: boolean;
 }
 
-const runsBySession = new Map<string, ShellRun[]>();
-const historyBySession = new Map<string, string[]>();
+interface PtyView {
+  sessionId: string;
+  cwd: string;
+  term: Terminal;
+  fit: FitAddon;
+  hostEl: HTMLElement;
+  stageEl: HTMLElement | null;
+  statusEl: HTMLElement | null;
+  toggleBtn: HTMLButtonElement | null;
+  opened: boolean;
+  ptyId: string | null;
+  hydratedPtyId: string | null;
+  alive: boolean;
+  mode: "pty" | "pipe";
+  exitCode: number | null;
+  ws: WebSocket | null;
+  connecting: Promise<void> | null;
+  observer: ResizeObserver | null;
+  fitFrame: number;
+}
+
+const viewsBySession = new Map<string, PtyView>();
 const QUICK_COMMANDS = ["git status -sb", "git diff --stat", "git log -n 5 --oneline"];
 
 const shellQuote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 const shortCwd = (cwd: string) => cwd.replace(/^\/(?:Users|home)\/[^/]+/, "~");
+
+const XTERM_THEME = {
+  background: "#12151C",
+  foreground: "#E6EAF2",
+  cursor: "#7CC4FF",
+  cursorAccent: "#12151C",
+  selectionBackground: "rgba(124, 196, 255, 0.28)",
+  black: "#1D222D",
+  red: "#FF7B72",
+  green: "#56D364",
+  yellow: "#E3B341",
+  blue: "#79C0FF",
+  magenta: "#D2A8FF",
+  cyan: "#56D4DD",
+  white: "#D0D7DE",
+  brightBlack: "#6E7681",
+  brightRed: "#FFA198",
+  brightGreen: "#7EE787",
+  brightYellow: "#F2CC60",
+  brightBlue: "#A5D6FF",
+  brightMagenta: "#E2C5FF",
+  brightCyan: "#76E3EA",
+  brightWhite: "#F0F6FC",
+};
 
 function resumePreview(session: Session): { cli: string | null; full: string } {
   const qCwd = shellQuote(session.cwd);
@@ -42,141 +91,332 @@ function resumePreview(session: Session): { cli: string | null; full: string } {
   return { cli: null, full: "cd " + qCwd };
 }
 
-function activePaneIfVisible(sessionId: string): HTMLElement | null {
-  if (state.open !== sessionId || state.tab !== "terminal") return null;
-  const chat = document.getElementById("chat");
-  if (!chat || chat.hidden) return null;
-  return chat.querySelector<HTMLElement>(":scope > .term-pane");
+function recentBufferText(term: Terminal, maxLines = 60, maxChars = 6000): string {
+  const buf = term.buffer.active;
+  const end = buf.length;
+  const start = Math.max(0, end - maxLines);
+  const lines: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  }
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  while (lines.length && !lines[0].trim()) lines.shift();
+  const joined = lines.join("\n");
+  return joined.length > maxChars ? "… (앞부분 생략)\n" + joined.slice(-maxChars) : joined;
 }
 
-function renderRuns(logBox: HTMLElement, session: Session, onAttach: (snippet: string) => void) {
-  const runs = runsBySession.get(session.id) ?? [];
-  logBox.textContent = "";
-  if (!runs.length) {
-    const tip = h("div", "term-empty", "이 세션의 작업 폴더에서 셸 명령을 바로 실행하거나 위 버튼으로 터미널 앱에서 이어 씁니다.");
-    logBox.append(tip);
+function capturedText(term: Terminal): string {
+  if (term.hasSelection()) {
+    const sel = term.getSelection();
+    if (sel.trim()) return sel;
+  }
+  return recentBufferText(term, 60, 6000);
+}
+
+function syncTabIndicator(sessionId: string) {
+  if (state.open !== sessionId) return;
+  const chat = document.getElementById("chat");
+  const termTab = chat?.querySelector<HTMLElement>(":scope > .tabs > .tab.t-terminal");
+  if (!termTab) return;
+  const alive = hasLiveTerminal(sessionId);
+  const existing = termTab.querySelector(".tab-live");
+  if (alive && !existing) {
+    const dot = h("i", "tab-live");
+    dot.setAttribute("aria-label", "실행 중");
+    termTab.append(dot);
+  } else if (!alive && existing) {
+    existing.remove();
+  }
+}
+
+function updateViewChrome(view: PtyView) {
+  if (view.statusEl) {
+    view.statusEl.className = "term-status";
+    if (view.alive) {
+      if (!view.ws && !view.connecting) {
+        view.statusEl.classList.add("pipe");
+        view.statusEl.textContent = "연결 끊김";
+      } else {
+        view.statusEl.classList.add(view.mode === "pty" ? "live" : "pipe");
+        view.statusEl.textContent = view.mode === "pty" ? "PTY 실행 중" : "기본 셸";
+      }
+    } else if (view.exitCode !== null) {
+      view.statusEl.classList.add("exited");
+      view.statusEl.textContent = "종료 " + String(view.exitCode);
+    } else if (view.connecting) {
+      view.statusEl.textContent = "연결 중…";
+    } else {
+      view.statusEl.classList.add("exited");
+      view.statusEl.textContent = "대기";
+    }
+  }
+  if (view.toggleBtn) {
+    view.toggleBtn.textContent = view.alive ? "종료" : "새 셸 시작";
+    view.toggleBtn.title = view.alive ? "실행 중인 터미널 셸을 종료합니다" : "이 폴더에서 새 대화형 셸을 시작합니다";
+  }
+  syncTabIndicator(view.sessionId);
+}
+
+function syncPtySize(view: PtyView) {
+  if (!view.alive || !view.ptyId) return;
+  const cols = view.term.cols;
+  const rows = view.term.rows;
+  if (view.ws && view.ws.readyState === WebSocket.OPEN) {
+    view.ws.send(JSON.stringify({ t: "resize", c: cols, r: rows }));
+  } else {
+    void post("/api/pty/resize", { id: view.ptyId, cols, rows }).catch(() => {});
+  }
+}
+
+function fitView(view: PtyView) {
+  if (!view.opened || !view.stageEl || !view.stageEl.isConnected) return;
+  const rect = view.stageEl.getBoundingClientRect();
+  if (rect.width <= 40 || rect.height <= 40) return;
+  const prevCols = view.term.cols;
+  const prevRows = view.term.rows;
+  try {
+    view.fit.fit();
+  } catch {
     return;
   }
-  for (const run of runs) {
-    const block = h("div", "term-run " + (run.done ? (run.code === 0 ? "ok" : "fail") : "running"));
-    const top = h("div", "term-run-head");
-    top.append(h("code", "term-cmd", "$ " + run.command));
-    const right = h("div", "term-run-acts");
-    const metaText = run.done
-      ? (run.code === 0 ? "완료" : "종료 " + String(run.code ?? "")) + (run.ms !== null ? " · " + run.ms + "ms" : "")
-      : "실행 중…";
-    right.append(h("span", "term-stat", metaText));
-    if (!run.done && run.id) {
-      const stopBtn = h("button", "term-mini stop", "중지");
-      stopBtn.type = "button";
-      stopBtn.onclick = () => void post("/api/shell/stop", { id: run.id }).catch(() => {});
-      right.append(stopBtn);
-    } else if (run.output.trim()) {
-      const attachBtn = h("button", "term-mini", "입력칸에 붙이기");
-      attachBtn.type = "button";
-      attachBtn.title = "이 명령과 출력을 대화 입력칸에 바로 붙입니다";
-      attachBtn.onclick = () => {
-        const clipped = run.output.length > 6000 ? run.output.slice(0, 6000) + "\n… (줄임)" : run.output;
-        onAttach("```\n$ " + run.command + "\n" + clipped.trimEnd() + "\n```");
-      };
-      const copyBtn = h("button", "term-mini", "복사");
-      copyBtn.type = "button";
-      copyBtn.onclick = () => {
-        void navigator.clipboard?.writeText(run.output).then(() => {
-          copyBtn.textContent = "복사됨";
-          window.setTimeout(() => { copyBtn.textContent = "복사"; }, 1200);
-        }).catch(() => {});
-      };
-      right.append(attachBtn, copyBtn);
+  if (view.term.cols !== prevCols || view.term.rows !== prevRows) {
+    syncPtySize(view);
+  }
+}
+
+function scheduleFit(view: PtyView) {
+  if (view.fitFrame) cancelAnimationFrame(view.fitFrame);
+  view.fitFrame = requestAnimationFrame(() => {
+    view.fitFrame = 0;
+    fitView(view);
+  });
+}
+
+function openSocket(view: PtyView, ptyId: string) {
+  try { view.ws?.close(); } catch { /* ignore */ }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/api/pty/ws?id=${encodeURIComponent(ptyId)}`);
+  ws.binaryType = "arraybuffer";
+  view.ws = ws;
+  const decoder = new TextDecoder();
+
+  ws.onopen = () => {
+    syncPtySize(view);
+    updateViewChrome(view);
+  };
+
+  ws.onmessage = (event) => {
+    if (view.ws !== ws) return;
+    if (event.data instanceof ArrayBuffer) {
+      const text = decoder.decode(new Uint8Array(event.data), { stream: true });
+      if (text) view.term.write(text);
+      return;
     }
-    top.append(right);
-    const out = h("pre", "term-out", run.output || (run.done ? "(출력 없음)" : ""));
-    block.append(top, out);
-    logBox.append(block);
-  }
-  logBox.scrollTop = logBox.scrollHeight;
-}
-
-async function runCommand(session: Session, command: string, onAttach: (snippet: string) => void) {
-  const clean = command.trim();
-  if (!clean) return;
-  const hist = historyBySession.get(session.id) ?? [];
-  if (hist.at(-1) !== clean) hist.push(clean);
-  if (hist.length > 30) hist.shift();
-  historyBySession.set(session.id, hist);
-
-  const runs = runsBySession.get(session.id) ?? [];
-  const run: ShellRun = {
-    key: Math.random().toString(36).slice(2, 10),
-    id: null,
-    command: clean,
-    output: "",
-    done: false,
-    code: null,
-    ms: null,
-  };
-  runs.push(run);
-  if (runs.length > 15) {
-    const dropped = runs.shift();
-    dropped?.source?.close();
-  }
-  runsBySession.set(session.id, runs);
-
-  const refresh = () => {
-    const pane = activePaneIfVisible(session.id);
-    const log = pane?.querySelector<HTMLElement>(".term-log");
-    if (log) renderRuns(log, session, onAttach);
-  };
-  refresh();
-
-  try {
-    const started = await post<{ id: string; cwd: string; command: string }>("/api/shell", {
-      cwd: session.cwd,
-      command: clean,
-    });
-    run.id = started.id;
-    refresh();
-    const source = new EventSource("/api/shell/stream?id=" + encodeURIComponent(started.id));
-    run.source = source;
-    source.onmessage = (message) => {
-      let ev: { t?: string; text?: string; code?: number | null; ms?: number };
+    if (typeof event.data === "string") {
       try {
-        ev = JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      if (ev.t === "out" && typeof ev.text === "string") {
-        run.output += ev.text;
-        refresh();
-      } else if (ev.t === "done") {
-        run.done = true;
-        run.code = ev.code ?? null;
-        run.ms = ev.ms ?? null;
-        source.close();
-        run.source = undefined;
-        refresh();
-      }
-    };
-    source.onerror = () => {
-      if (!run.done) {
-        run.done = true;
-        if (!run.output) run.output = "실행 스트림 연결이 끊겼습니다.";
-        run.code = run.code ?? 1;
-      }
-      source.close();
-      run.source = undefined;
-      refresh();
-    };
-  } catch (error) {
-    run.done = true;
-    run.code = 1;
-    run.output = "실행하지 못했습니다: " + (error instanceof Error ? error.message : String(error));
-    refresh();
-  }
+        const msg = JSON.parse(event.data);
+        if (msg?.t === "ready" && msg.pty) {
+          if (view.hydratedPtyId === ptyId) view.term.reset();
+          view.hydratedPtyId = ptyId;
+          view.alive = Boolean(msg.pty.alive);
+          view.mode = msg.pty.mode === "pipe" ? "pipe" : "pty";
+          view.exitCode = msg.pty.exitCode ?? null;
+          updateViewChrome(view);
+          syncPtySize(view);
+        } else if (msg?.t === "exit") {
+          const tail = decoder.decode();
+          if (tail) view.term.write(tail);
+          view.alive = false;
+          view.exitCode = typeof msg.code === "number" ? msg.code : 0;
+          view.term.write("\r\n\x1b[90m[프로세스 종료: " + String(view.exitCode) + "]\x1b[0m\r\n");
+          updateViewChrome(view);
+        }
+      } catch { /* ignore */ }
+    }
+  };
+
+  ws.onerror = () => {
+    if (view.ws !== ws) return;
+    updateViewChrome(view);
+  };
+
+  ws.onclose = () => {
+    if (view.ws !== ws) return;
+    view.ws = null;
+    updateViewChrome(view);
+  };
 }
 
-/** Render the workspace shell & CLI launcher inside #chat > .term-pane. */
+async function ensureConnected(view: PtyView, opts?: { reuse?: boolean; initialCommand?: string | null }): Promise<void> {
+  if (view.connecting) return view.connecting;
+  if (opts?.reuse !== false && view.alive && view.ptyId && view.ws && view.ws.readyState <= WebSocket.OPEN) {
+    return;
+  }
+  view.connecting = (async () => {
+    updateViewChrome(view);
+    const cols = view.opened && view.term.cols >= 20 ? view.term.cols : 90;
+    const rows = view.opened && view.term.rows >= 5 ? view.term.rows : 24;
+    try {
+      const res = await post<PtySummaryResponse>("/api/pty", {
+        session: view.sessionId,
+        cwd: view.cwd,
+        cols,
+        rows,
+        reuse: opts?.reuse !== false,
+        ...(opts?.initialCommand ? { command: opts.initialCommand } : {}),
+      });
+      if (view.ptyId && view.ptyId !== res.id && !res.reused) {
+        view.term.write("\r\n\x1b[90m── 새 셸 ──\x1b[0m\r\n");
+      }
+      view.ptyId = res.id;
+      view.mode = res.mode;
+      view.alive = res.alive;
+      view.exitCode = res.exitCode;
+      updateViewChrome(view);
+      openSocket(view, res.id);
+    } catch (error) {
+      view.alive = false;
+      view.term.write("\r\n\x1b[31m[터미널을 열지 못했습니다: " + (error instanceof Error ? error.message : String(error)) + "]\x1b[0m\r\n");
+      updateViewChrome(view);
+    } finally {
+      view.connecting = null;
+      updateViewChrome(view);
+    }
+  })();
+  return view.connecting;
+}
+
+async function sendToPty(view: PtyView, text: string) {
+  if (!view.alive || !view.ptyId || !view.ws || view.ws.readyState !== WebSocket.OPEN) {
+    if (view.alive && view.ptyId && (!view.ws || view.ws.readyState > WebSocket.OPEN)) {
+      openSocket(view, view.ptyId);
+    } else {
+      await ensureConnected(view, { reuse: false, initialCommand: text.replace(/[\r\n]+$/, "") });
+      view.term.focus();
+      return;
+    }
+  }
+  if (view.ws?.readyState === WebSocket.OPEN) {
+    view.ws.send(JSON.stringify({ t: "in", d: text }));
+  } else {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && view.ws && view.ws.readyState === WebSocket.CONNECTING) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    if (view.ws?.readyState === WebSocket.OPEN) view.ws.send(JSON.stringify({ t: "in", d: text }));
+  }
+  view.term.focus();
+}
+
+function getOrCreateView(session: Session): PtyView {
+  const existing = viewsBySession.get(session.id);
+  if (existing && existing.cwd === session.cwd) return existing;
+  if (existing) disposeTerminalSession(session.id);
+
+  const term = new Terminal({
+    cursorBlink: true,
+    cursorStyle: "bar",
+    fontSize: 12.5,
+    lineHeight: 1.38,
+    fontFamily: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
+    scrollback: 5000,
+    macOptionIsMeta: false,
+    theme: XTERM_THEME,
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+
+  const hostEl = h("div", "term-host");
+  const view: PtyView = {
+    sessionId: session.id,
+    cwd: session.cwd,
+    term,
+    fit,
+    hostEl,
+    stageEl: null,
+    statusEl: null,
+    toggleBtn: null,
+    opened: false,
+    ptyId: null,
+    hydratedPtyId: null,
+    alive: false,
+    mode: "pty",
+    exitCode: null,
+    ws: null,
+    connecting: null,
+    observer: null,
+    fitFrame: 0,
+  };
+
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== "keydown") return true;
+    if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (/^[1-6]$/.test(event.key) || event.code === "KeyT" || event.code === "KeyN" || /^[tn]$/i.test(event.key)) {
+        return false;
+      }
+    }
+    if (event.metaKey && !event.ctrlKey && !event.altKey) {
+      const k = event.key.toLowerCase();
+      if (k === "c" && term.hasSelection()) return false;
+      if (k === "v") return false;
+    }
+    return true;
+  });
+
+  term.onData((data) => {
+    if (view.ws?.readyState === WebSocket.OPEN) {
+      view.ws.send(JSON.stringify({ t: "in", d: data }));
+    }
+  });
+
+  viewsBySession.set(session.id, view);
+  return view;
+}
+
+/** Whether `sessionId` currently owns a live PTY process in this tab. */
+export function hasLiveTerminal(sessionId: string): boolean {
+  return Boolean(viewsBySession.get(sessionId)?.alive);
+}
+
+/** Fit and focus the active session's xterm instance if mounted cleanly. */
+export function focusTerminal(sessionId: string | null) {
+  if (!sessionId) return;
+  const view = viewsBySession.get(sessionId);
+  if (!view) return;
+  requestAnimationFrame(() => {
+    fitView(view);
+    view.term.focus();
+  });
+}
+
+/** Terminate the PTY and release all DOM/WebSocket resources for `sessionId`. */
+export function disposeTerminalSession(sessionId: string) {
+  const view = viewsBySession.get(sessionId);
+  if (!view) return;
+  if (view.fitFrame) cancelAnimationFrame(view.fitFrame);
+  view.observer?.disconnect();
+  view.observer = null;
+  try { view.ws?.close(); } catch { /* ignore */ }
+  view.ws = null;
+  if (view.ptyId && view.alive) {
+    void post("/api/pty/close", { id: view.ptyId }).catch(() => {});
+  }
+  view.alive = false;
+  try { view.term.dispose(); } catch { /* ignore */ }
+  viewsBySession.delete(sessionId);
+  syncTabIndicator(sessionId);
+}
+
+/** Render the interactive xterm.js + PTY terminal tab inside `#chat > .term-pane`. */
 export function drawTerminalPane(container: HTMLElement, session: Session, onAttach: (snippet: string) => void) {
+  const view = getOrCreateView(session);
+  if (container.dataset.session === session.id && view.stageEl && container.contains(view.stageEl) && view.hostEl.isConnected) {
+    updateViewChrome(view);
+    scheduleFit(view);
+    return;
+  }
+
+  container.dataset.session = session.id;
   container.textContent = "";
 
   const header = h("div", "term-native");
@@ -184,17 +424,30 @@ export function drawTerminalPane(container: HTMLElement, session: Session, onAtt
   const cwdRow = h("div", "term-cwd");
   cwdRow.innerHTML = ICON.branch;
   cwdRow.append(h("code", "", shortCwd(session.cwd)));
+  const statusEl = h("span", "term-status");
+  view.statusEl = statusEl;
+  cwdRow.append(statusEl);
   cwdRow.title = session.cwd;
+
   const resume = resumePreview(session);
-  const cliLine = h("div", "term-cli", resume.cli ? resume.cli : "Gemini 앱 세션 (터미널은 폴더로 엽니다)");
+  const cliLine = h("div", "term-cli", resume.cli ? resume.cli : CLIENT[session.client] + " 세션 (작업 폴더 셸)");
   info.append(cwdRow, cliLine);
 
   const actions = h("div", "term-native-acts");
-  const openBtn = h("button", "term-btn primary", "터미널 앱으로 열기");
+  if (resume.cli) {
+    const resumeBtn = h("button", "term-btn primary", "여기서 CLI 재개");
+    resumeBtn.type = "button";
+    resumeBtn.title = "내장 PTY 터미널에서 " + resume.cli + " 를 바로 실행합니다";
+    resumeBtn.onclick = () => void sendToPty(view, resume.cli + "\r");
+    actions.append(resumeBtn);
+  }
+
+  const openBtn = h("button", "term-btn" + (resume.cli ? "" : " primary"), "외부 터미널");
   openBtn.type = "button";
   openBtn.title = "macOS Terminal.app에서 이 세션 폴더를 열고 CLI를 재개합니다";
   openBtn.onclick = async () => {
     openBtn.disabled = true;
+    const prevLabel = "외부 터미널";
     try {
       const res = await post<{ opened: boolean; app: string; command: string }>("/api/terminal/open", {
         session: session.id,
@@ -203,18 +456,18 @@ export function drawTerminalPane(container: HTMLElement, session: Session, onAtt
         resume: true,
       });
       if (res.opened) {
-        openBtn.textContent = res.app + "에서 열었습니다";
+        openBtn.textContent = res.app + "에서 열림";
       } else {
         await navigator.clipboard?.writeText(res.command).catch(() => {});
-        openBtn.textContent = "명령을 복사했습니다";
+        openBtn.textContent = "명령 복사됨";
       }
     } catch {
       await navigator.clipboard?.writeText(resume.full).catch(() => {});
-      openBtn.textContent = "명령을 복사했습니다";
+      openBtn.textContent = "명령 복사됨";
     }
     window.setTimeout(() => {
       openBtn.disabled = false;
-      openBtn.textContent = "터미널 앱으로 열기";
+      openBtn.textContent = prevLabel;
     }, 1800);
   };
 
@@ -234,56 +487,75 @@ export function drawTerminalPane(container: HTMLElement, session: Session, onAtt
   for (const cmd of QUICK_COMMANDS) {
     const chip = h("button", "term-quick", cmd);
     chip.type = "button";
-    chip.onclick = () => void runCommand(session, cmd, onAttach);
+    chip.onclick = () => void sendToPty(view, cmd + "\r");
     quicks.append(chip);
   }
+
+  const attachBtn = h("button", "term-quick accent push-right", "입력칸에 붙이기");
+  attachBtn.type = "button";
+  attachBtn.title = "선택한 영역(없으면 최근 출력)을 대화 입력칸에 바로 붙입니다";
+  attachBtn.onclick = () => {
+    const text = capturedText(view.term);
+    if (!text.trim()) return;
+    onAttach("```\n" + text.trimEnd() + "\n```");
+  };
+
+  const copyOutBtn = h("button", "term-quick", "복사");
+  copyOutBtn.type = "button";
+  copyOutBtn.title = "선택한 영역 또는 최근 터미널 출력을 복사합니다";
+  copyOutBtn.onclick = () => {
+    const text = capturedText(view.term);
+    if (!text.trim()) return;
+    void navigator.clipboard?.writeText(text).then(() => {
+      copyOutBtn.textContent = "복사됨";
+      window.setTimeout(() => { copyOutBtn.textContent = "복사"; }, 1200);
+    }).catch(() => {});
+  };
+
   const clearBtn = h("button", "term-quick muted", "지우기");
   clearBtn.type = "button";
   clearBtn.onclick = () => {
-    const runs = runsBySession.get(session.id) ?? [];
-    for (const run of runs) run.source?.close();
-    runsBySession.set(session.id, []);
-    renderRuns(logBox, session, onAttach);
+    view.term.clear();
+    view.term.focus();
   };
-  quicks.append(clearBtn);
 
-  const logBox = h("div", "term-log");
-  renderRuns(logBox, session, onAttach);
-
-  const form = h("form", "term-form");
-  const promptMark = h("span", "term-dollar", "$");
-  const input = h("input", "");
-  input.type = "text";
-  input.placeholder = "이 폴더에서 실행할 셸 명령 (예: npm test, git status)";
-  input.setAttribute("aria-label", "셸 명령");
-  input.autocomplete = "off";
-  input.spellcheck = false;
-  let histPos = -1;
-  input.onkeydown = (event) => {
-    const hist = historyBySession.get(session.id) ?? [];
-    if (!hist.length) return;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      histPos = histPos < 0 ? hist.length - 1 : Math.max(0, histPos - 1);
-      input.value = hist[histPos] ?? "";
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (histPos < 0) return;
-      histPos += 1;
-      input.value = histPos >= hist.length ? (histPos = -1, "") : hist[histPos] ?? "";
+  const toggleBtn = h("button", "term-quick muted", "종료");
+  toggleBtn.type = "button";
+  view.toggleBtn = toggleBtn;
+  toggleBtn.onclick = () => {
+    if (view.alive && view.ptyId) {
+      void post("/api/pty/close", { id: view.ptyId }).catch(() => {});
+    } else {
+      void ensureConnected(view, { reuse: false }).then(() => focusTerminal(session.id));
     }
   };
-  const submitBtn = h("button", "term-send", "실행");
-  submitBtn.type = "submit";
-  form.append(promptMark, input, submitBtn);
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    const cmd = input.value;
-    if (!cmd.trim()) return;
-    input.value = "";
-    histPos = -1;
-    void runCommand(session, cmd, onAttach);
-  };
 
-  container.append(header, quicks, logBox, form);
+  quicks.append(attachBtn, copyOutBtn, clearBtn, toggleBtn);
+
+  const stage = h("div", "term-stage");
+  view.stageEl = stage;
+  stage.append(view.hostEl);
+
+  container.append(header, quicks, stage);
+
+  if (!view.opened) {
+    view.term.open(view.hostEl);
+    view.opened = true;
+  } else {
+    view.term.refresh(0, Math.max(0, view.term.rows - 1));
+  }
+
+  view.observer?.disconnect();
+  const observer = new ResizeObserver(() => scheduleFit(view));
+  observer.observe(stage);
+  view.observer = observer;
+
+  updateViewChrome(view);
+
+  requestAnimationFrame(() => {
+    fitView(view);
+    void ensureConnected(view, { reuse: true }).then(() => {
+      fitView(view);
+    });
+  });
 }

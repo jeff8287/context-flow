@@ -24,7 +24,7 @@ import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
 import { ofText, STANDS } from "./words.ts";
-import { drawTerminalPane } from "./terminal-pane.ts";
+import { drawTerminalPane, hasLiveTerminal } from "./terminal-pane.ts";
 import { drawWinDock, syncWindowChrome } from "./window.ts";
 
 type Said = Item & { more?: number };
@@ -2310,6 +2310,11 @@ function drawTabs(session: Session) {
   for (const [key, label] of list) {
     const tab = h("button", "tab t-" + key + (state.tab === key ? " on" : ""));
     tab.append(label);
+    if (key === "terminal" && hasLiveTerminal(session.id)) {
+      const dot = h("i", "tab-live");
+      dot.setAttribute("aria-label", "실행 중");
+      tab.append(dot);
+    }
     if (key === "context" && count + state.basket.length) tab.append(h("b", "", String(count + state.basket.length)));
     tab.onclick = () => { state.tab = key; void drawChat(session.id); };
     row.append(tab);
@@ -3037,7 +3042,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   if (state.tab === "context") drawContext(session);
   if (state.tab === "terminal") {
     const termBox = part("term-pane");
-    if (termBox && (!quiet || !termBox.childElementCount || !same)) {
+    if (termBox && (!quiet || !termBox.childElementCount || !same || termBox.dataset.session !== session.id)) {
       drawTerminalPane(termBox, session, (snippet) => attachTerminalOutput(session.id, snippet));
     }
   }
