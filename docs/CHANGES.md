@@ -21,6 +21,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 | 무엇 | 어디서 | 자세히 | PR |
 |---|---|---|---|
+| **대화창 코드 하이라이팅·Diff 뷰·Mermaid 시각화.** 오프셋 보존형 다국어 문법 하이라이팅과 원클릭 복사 헤더, 파일 변경(`change`) unified diff 컬러링·접기/펼치기, 오프라인 인라인 Mermaid SVG 렌더링(`flowchart`·`sequence`·`state`·`pie`, `소스 보기`·`크게 보기`) 지원 | 대화창 코드블록, 작업 과정 | [USAGE.md](USAGE.md#대화) | [#160](https://github.com/jeff8287/context-flow/issues/160) |
 | **세션 내장 실시간 TTY(PTY) 터미널.** 웹/앱 `터미널` 탭을 `xterm.js` + WebSocket(`/api/pty/ws`) + Python `pty` 브리지(파이프 폴백 포함)로 전환해 `Ctrl+C`·창 크기 연동·`여기서 CLI 재개`·`입력칸에 붙이기`·최소화/세션 전환 중 상태 유지 지원 | 플로팅 창 터미널 탭, 서버 `/api/pty` | [README.md](../README.md#무엇을-보여-주나), [USAGE.md](USAGE.md#대화) | [#159](https://github.com/jeff8287/context-flow/issues/159) |
 | **Orca 자체 채팅(`client: "orca"`) 연동.** Orca 앱 Chat 탭 기록(`agent-session-domain.db`)을 지도·시간 흐름·목록에 올리고(`adopted_native_id` 중복 제거), `orca agent send`·`wait`로 웹/앱 입력창에서 직접 답장과 조각 이어 보내기 지원 | 지도, 대화창, Orca DB | [USAGE.md](USAGE.md#프로젝트와-세션이-정해지는-법) | [#163](https://github.com/jeff8287/context-flow/issues/163) |
 | `/?projects=active` 다중 프로젝트 커맨드 허브와 상단 허브 바, 플로팅 세션 창·최소화 독(`#win-dock`, `Esc`/`Alt+1..6`/`Alt+T`/`Alt+N`), 세션 내장 `터미널` 탭(`>_`, `/api/shell/stream`), `npx` CLI 실행(`--open`) | 웹 허브, 플로팅 창, 터미널 | [README.md](../README.md#내-기록으로-쓰기), [USAGE.md](USAGE.md#1-띄우기) | |

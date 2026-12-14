@@ -19,7 +19,9 @@ import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
+import { langFromPath, normalizeLang, parseDiff, tokenizeCode } from "./highlight.ts";
 import { doingWords } from "./lanework.ts";
+import { renderMermaidSvg } from "./mermaid.ts";
 import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
@@ -292,16 +294,143 @@ function cells(line: string): { text: string; at: number }[] {
 /** The line under a table's head: nothing but bars, dashes and colons. */
 const ruled = (line: string | undefined) => line !== undefined && /^[\s|:-]+$/.test(line) && line.includes("|") && line.includes("--");
 
+/** Highlight source tokens while retaining exact character `[data-o]` offsets on every node. */
+function appendHighlighted(target: HTMLElement, source: string, baseOffset: number, rawLang: string) {
+  for (const token of tokenizeCode(source, rawLang)) {
+    const node = run(token.text, baseOffset + token.offset);
+    if (token.kind !== "plain") node.className = "tok-" + token.kind;
+    target.append(node);
+  }
+}
+
+function copyButton(getText: () => string, label = "복사"): HTMLButtonElement {
+  const btn = h("button", "code-act", label);
+  btn.type = "button";
+  btn.onclick = (event) => {
+    event.stopPropagation();
+    void navigator.clipboard?.writeText(getText()).then(() => {
+      btn.textContent = "복사됨";
+      window.setTimeout(() => { btn.textContent = label; }, 1200);
+    }).catch(() => {});
+  };
+  return btn;
+}
+
+function appendDiffLines(parent: HTMLElement, source: string, baseOffset: number) {
+  const { lines } = parseDiff(source);
+  for (const line of lines) {
+    const row = h("div", "diff-line " + line.kind);
+    row.append(run(line.text + (line.hasNewline ? "\n" : ""), baseOffset + line.offset));
+    parent.append(row);
+  }
+}
+
+function importSvgNode(svgMarkup: string): Element | null {
+  const parsed = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+  const root = parsed.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg") return null;
+  return document.importNode(root, true);
+}
+
+function renderCodeBlock(parent: HTMLElement, rawBody: string, bodyOffset: number, rawLang: string) {
+  const lang = normalizeLang(rawLang);
+
+  if (lang === "mermaid") {
+    const rendered = renderMermaidSvg(rawBody);
+    if (rendered.ok) {
+      const box = h("div", "code-block mermaid-block");
+      const head = h("div", "code-head");
+      const acts = h("div", "code-acts");
+      const toggleBtn = h("button", "code-act", "소스 보기");
+      toggleBtn.type = "button";
+      const zoomBtn = h("button", "code-act", "크게 보기");
+      zoomBtn.type = "button";
+      zoomBtn.onclick = (event) => { event.stopPropagation(); showSvgModal(rendered.svg); };
+      acts.append(toggleBtn, zoomBtn, copyButton(() => rawBody));
+      head.append(h("span", "code-lang", "mermaid"), acts);
+
+      const body = h("div", "mermaid-body");
+      let mode: "diagram" | "source" = "diagram";
+      const showDiagram = () => {
+        mode = "diagram";
+        body.textContent = "";
+        const wrap = h("div", "mermaid-view");
+        wrap.dataset.o = String(bodyOffset);
+        wrap.dataset.n = String(rawBody.length);
+        const svgEl = importSvgNode(rendered.svg);
+        if (svgEl) wrap.append(svgEl);
+        body.append(wrap);
+        toggleBtn.textContent = "소스 보기";
+        zoomBtn.hidden = false;
+      };
+      const showSource = () => {
+        mode = "source";
+        body.textContent = "";
+        const pre = h("pre");
+        const code = h("code");
+        appendHighlighted(code, rawBody, bodyOffset, "mermaid");
+        pre.append(code);
+        body.append(pre);
+        toggleBtn.textContent = "다이어그램";
+        zoomBtn.hidden = true;
+      };
+      toggleBtn.onclick = (event) => {
+        event.stopPropagation();
+        if (mode === "diagram") showSource();
+        else showDiagram();
+      };
+      showDiagram();
+      box.append(head, body);
+      parent.append(box);
+      return;
+    }
+  }
+
+  if (lang === "diff") {
+    const diff = parseDiff(rawBody);
+    const box = h("div", "code-block diff-code-block");
+    const head = h("div", "code-head");
+    const labelWrap = h("div", "code-lang-group");
+    labelWrap.append(h("span", "code-lang", rawLang.trim() || "diff"));
+    if (diff.adds) labelWrap.append(h("span", "diff-stat add", "+" + diff.adds));
+    if (diff.dels) labelWrap.append(h("span", "diff-stat del", "-" + diff.dels));
+    const acts = h("div", "code-acts");
+    acts.append(copyButton(() => rawBody));
+    head.append(labelWrap, acts);
+    const pre = h("pre", "diff-pre");
+    const code = h("code");
+    appendDiffLines(code, rawBody, bodyOffset);
+    pre.append(code);
+    box.append(head, pre);
+    parent.append(box);
+    return;
+  }
+
+  const box = h("div", "code-block");
+  const head = h("div", "code-head");
+  const label = lang === "mermaid" ? "mermaid · 소스" : (rawLang.trim() || "code");
+  const acts = h("div", "code-acts");
+  acts.append(copyButton(() => rawBody));
+  head.append(h("span", "code-lang", label), acts);
+  const pre = h("pre");
+  const code = h("code");
+  appendHighlighted(code, rawBody, bodyOffset, lang || rawLang);
+  pre.append(code);
+  box.append(head, pre);
+  parent.append(box);
+}
+
 /** Enough of Markdown for an answer to read the way it does in its own client: code, bold, headings, list marks, tables. */
 function rich(parent: HTMLElement, text: string) {
   parent.textContent = "";
   let at = 0;
   text.split(FENCE).forEach((piece, index) => {
     if (index % 2) {
-      const skip = /^[a-zA-Z0-9_+-]*\n/.exec(piece)?.[0].length ?? 0;
-      const pre = h("pre");
-      pre.append(run(piece.slice(skip).replace(/\n$/, ""), at + skip));
-      parent.append(pre);
+      const langMatch = /^([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n/.exec(piece);
+      const rawLang = langMatch?.[1] ?? "";
+      const skip = langMatch?.[0].length ?? 0;
+      const rawBody = piece.slice(skip).replace(/\n$/, "");
+      renderCodeBlock(parent, rawBody, at + skip, rawLang);
     } else {
       let lineAt = at;
       const lines = piece.split("\n");
@@ -438,6 +567,12 @@ function markSpan(holder: HTMLElement, span: Span) {
   if (!ranges.length) return;
   marks.set("piece", new Mark(...ranges));
   const first = ranges.reduce((a, b) => (a.compareBoundaryPoints(Range.START_TO_START, b) <= 0 ? a : b));
+  const foldedDiff = first.startContainer.parentElement?.closest<HTMLElement>(".diff-body.folded");
+  if (foldedDiff) {
+    foldedDiff.classList.remove("folded");
+    const toggle = foldedDiff.closest(".work-item")?.querySelector<HTMLButtonElement>(".diff-toggle");
+    if (toggle) toggle.textContent = "접기";
+  }
   first.startContainer.parentElement?.scrollIntoView({ block: "center" });
 }
 
@@ -448,6 +583,14 @@ function rawOffset(container: Node, offset: number, end: boolean): number | null
   if (container.nodeType !== Node.TEXT_NODE) {
     // the place is between elements: take the run of letters next to it
     node = (end ? container.childNodes[offset - 1] : container.childNodes[offset]) ?? null;
+    if (node instanceof Element && node.closest(".code-head, .diff-head")) {
+      const siblingBox = node.closest(".code-block, .work-item");
+      const runs = siblingBox?.querySelectorAll<HTMLElement>("[data-o]");
+      node = runs?.length ? (end ? runs[runs.length - 1] : runs[0]) : null;
+    } else if (node instanceof Element && !node.matches("[data-o]") && !node.closest("[data-o]")) {
+      const runs = node.querySelectorAll<HTMLElement>("[data-o]");
+      if (runs.length) node = end ? runs[runs.length - 1] : runs[0];
+    }
     const image = node instanceof Element ? node.closest<HTMLElement>(".record-image") : null;
     if (image) return Number(image.dataset.o) + (end ? Number(image.dataset.n) : 0);
     while (node && node.nodeType !== Node.TEXT_NODE) node = end ? node.lastChild : node.firstChild;
@@ -879,13 +1022,51 @@ function work(items: Said[]): HTMLDetailsElement {
       const row = h("div", "work-item " + item.kind);
       row.dataset.item = item.id;
       if (item.kind === "change") {
-        const operation = item.operation === "create" ? "생성 · " : item.operation === "edit" ? "수정 · " : "";
-        row.append(h("div", "work-path", operation + (item.path ?? "")));
+        const parsed = parseDiff(item.text);
+        const head = h("div", "diff-head");
+        const meta = h("div", "diff-meta");
+        if (item.operation === "create") meta.append(h("span", "diff-op create", "생성"));
+        else if (item.operation === "edit") meta.append(h("span", "diff-op edit", "수정"));
+        const pathEl = h("code", "diff-path", item.path ?? "");
+        pathEl.title = item.path ?? "";
+        meta.append(pathEl);
+        if (parsed.adds) meta.append(h("span", "diff-stat add", "+" + parsed.adds));
+        if (parsed.dels) meta.append(h("span", "diff-stat del", "-" + parsed.dels));
+
+        const acts = h("div", "code-acts");
+        acts.append(copyButton(() => item.text));
+
+        const body = h("div", "diff-body" + (parsed.lines.length > 14 ? " folded" : ""));
+        if (parsed.lines.length > 14) {
+          const toggle = h("button", "code-act diff-toggle", "펼치기");
+          toggle.type = "button";
+          toggle.onclick = (event) => {
+            event.stopPropagation();
+            const isFolded = body.classList.toggle("folded");
+            toggle.textContent = isFolded ? "펼치기" : "접기";
+          };
+          acts.append(toggle);
+        }
+        head.append(meta, acts);
+
+        if (parsed.isDiff) {
+          appendDiffLines(body, item.text, 0);
+        } else {
+          const pre = h("pre", "diff-code");
+          const code = h("code");
+          appendHighlighted(code, item.text, 0, langFromPath(item.path ?? ""));
+          pre.append(code);
+          body.append(pre);
+        }
+
+        row.append(head, body);
+        if (item.more) row.append(h("div", "diff-more", "… (" + item.more.toLocaleString() + "자 더 있음)"));
+      } else {
+        const body = h("div", "");
+        body.append(run(item.text, 0));
+        if (item.more) body.append("\n… (" + item.more.toLocaleString() + "자 더 있음)");
+        row.append(body);
       }
-      const body = h("div", "");
-      body.append(run(item.text, 0));
-      if (item.more) body.append("\n… (" + item.more.toLocaleString() + "자 더 있음)");
-      row.append(body);
       box.append(row);
     }
   });
@@ -1215,21 +1396,32 @@ function thumb(src: string, n: number): HTMLElement {
   img.onerror = () => img.replaceWith(h("span", "file", "그림 (기록에서 꺼내지 못했습니다)"));
   return img;
 }
-function showPicture(src: string) {
+function showModal(content: Node) {
   const veil = h("div", "lightbox");
-  const img = h("img");
-  img.src = src;
-  img.alt = "";
-  veil.append(img);
+  veil.append(content);
   const key = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
-    event.stopPropagation(); // Escape puts the picture away, and leaves the talk open
+    event.stopPropagation(); // Escape puts the preview away, and leaves the talk open
     close();
   };
   const close = () => { veil.remove(); window.removeEventListener("keydown", key, true); };
   veil.onclick = close;
   window.addEventListener("keydown", key, true);
   document.body.append(veil);
+}
+function showPicture(src: string) {
+  const img = h("img");
+  img.src = src;
+  img.alt = "";
+  showModal(img);
+}
+function showSvgModal(svgMarkup: string) {
+  const svgEl = importSvgNode(svgMarkup);
+  if (!svgEl) return;
+  const wrap = h("div", "lightbox-svg");
+  wrap.onclick = (event) => event.stopPropagation();
+  wrap.append(svgEl);
+  showModal(wrap);
 }
 
 /** The button that opens the file chooser, the row the chosen files show in, and pasting files into the box. */
