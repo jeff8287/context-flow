@@ -4,6 +4,8 @@ import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
+import { comparisonView, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
+import { startComparisonPane } from "./comparison-pane.ts";
 import { focusTerminal } from "./terminal-pane.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
@@ -78,7 +80,8 @@ function toggle(id: string) {
 
 function row(session: Session, now: number): HTMLElement {
   const on = state.on.has(session.id);
-  const made = h("div", "row " + session.activity + (on ? " on" : "") + (state.open === session.id ? " open" : ""));
+  const shown = state.open === session.id || state.comparison?.beside === session.id;
+  const made = h("div", "row " + session.activity + (on ? " on" : "") + (shown ? " open" : ""));
   made.dataset.id = session.id;
   made.tabIndex = 0;
   made.setAttribute("role", "checkbox");
@@ -313,6 +316,7 @@ function drawHubBar() {
 
 function render() {
   if (!state.snap) return; // nothing read yet (no session anywhere): there is no list or map to draw, and the pane draws itself
+  syncComparison();
   drawSide();
   drawIo();
   drawLegend();
@@ -333,23 +337,52 @@ function hover(id: string | null) {
 
 function openChat(id: string, item?: string, span?: Span, atTop = false) {
   if (!state.sessions.has(id)) return;
-  if (state.trace) state.trace.shown = false; // the way stays on the map; the pane goes to the talk
   if (state.focus !== (owner(id)?.id ?? id)) state.focus = null; // the session looked at alone is looked at no more
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
-  if (item || span || state.open !== id) state.tab = "talk";
+  // While two sessions are side by side, the left one stays pinned and every other session opens on the right.
+  if (state.comparison && id !== state.comparison.pinned) {
+    touchDock(id);
+    showBeside({ id, item, span, atTop });
+    render();
+    return;
+  }
+  if (state.trace) state.trace.shown = false; // the way stays on the map; the pane goes to the talk
+  // A session moved over from the right pane keeps its tab, place in the talk and attached pieces.
+  const restored = !item && !span && state.open !== id ? comparisonView(id) : undefined;
+  if (item || span || state.open !== id) state.tab = restored?.tab ?? "talk";
+  if (restored) state.attached = new Set(restored.attached.filter((piece) => state.basket.some((kept) => kept.id === piece)));
   state.open = id;
   state.edge = null;
   state.fresh = null;
   state.minimized = false;
+  focusComparison("pinned");
   touchDock(id);
   el<HTMLElement>("chat").hidden = false; // before the map is drawn, so that the map fits the room the talk leaves it
   render();
-  void drawChat(id, item, false, span, atTop);
+  void drawChat(id, item, false, span, atTop).then(() => {
+    if (!restored || state.open !== id || state.tab !== "talk") return;
+    const talk = el<HTMLElement>("chat").querySelector<HTMLElement>(":scope > .talk");
+    if (talk) talk.scrollTop = restored.atBottom ? talk.scrollHeight : restored.scrollTop;
+  });
 }
 
 /** A line of the map was pressed: show what went along it. With no other end, the session's own context. */
 function openEdge(from: string, to: string | null) {
   if (!state.sessions.has(from)) return;
+  if (state.comparison && to === null) {
+    // a session's own context opens in whichever pane shows that session
+    state.on.add(from);
+    if (from === state.comparison.pinned) {
+      state.tab = "context";
+      openChat(from);
+    } else {
+      touchDock(from);
+      showBeside({ id: from, tab: "context" });
+      render();
+    }
+    return;
+  }
+  endComparison();
   state.trace = null;
   state.fresh = null;
   state.minimized = false;
@@ -848,6 +881,7 @@ function openNew() {
   // a client that cannot be started here is not the one offered
   if (!state.clients[client]) client = STARTING.find((one) => state.clients[one]) ?? client;
   if (state.trace) state.trace.shown = false;
+  endComparison();
   state.open = null;
   state.edge = null;
   state.minimized = false;
@@ -884,6 +918,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
   state.graph = buildGraph(snap);
   if (how === "widen") widen(added);
   if (how === "fresh") {
+    endComparison();
     state.on = new Set();
     state.open = null;
     state.edge = null;
@@ -1078,6 +1113,7 @@ function theme(next?: "light" | "dark") {
   } catch { /* storage may be shut off; the choice then lasts for this page only */ }
   document.documentElement.dataset.theme = wanted ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   frame();
+  syncComparison();
 }
 /** The bar over the app's own window takes the colour of what lies under it. */
 function frame() {
@@ -1196,6 +1232,7 @@ function wireUpdate() {
 }
 
 (async function start() {
+  if (startComparisonPane()) return; // the right pane of two sessions side by side: the page around it draws the rest
   settleTour(); // before the screen's settings are read: the person's own are put back once a tour is over
   theme();
   // in a very narrow window the list of sessions would leave the map no room: it starts folded away, behind its button
@@ -1217,6 +1254,10 @@ function wireUpdate() {
   act.restoreChat = restoreChat;
   act.toggleWindowMode = toggleWindowMode;
   act.toggleTerminalTab = () => {
+    if (state.comparison?.focus === "beside" && !state.comparison.besideMinimized) {
+      toggleComparisonTerminal();
+      return;
+    }
     if (!state.open || state.bundle || state.alone) return;
     state.minimized = false;
     state.tab = state.tab === "terminal" ? "talk" : "terminal";
@@ -1226,7 +1267,14 @@ function wireUpdate() {
       if (state.tab === "terminal" && state.open === opened) focusTerminal(opened);
     });
   };
-  act.closeChat = closeChat;
+  act.closeChat = () => {
+    // closing the left of two sessions leaves the right one open by itself
+    const pair = state.comparison;
+    endComparison();
+    closeChat();
+    syncWindowMode();
+    if (pair?.beside && !pair.besideMinimized) openChat(pair.beside);
+  };
   initWindow();
   act.refresh = () => (project ? load(project, "again").catch(() => {}) : Promise.resolve()); // with no project yet there is nothing to read again
   act.began = (session, cwd) => {
@@ -1464,6 +1512,10 @@ function wireUpdate() {
     if (event.key !== "Escape") return;
     if ((event.target as Element | null)?.closest?.(".xterm")) return;
     if (!menu.hidden || !picker.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; }
+    else if (state.comparison && !state.trace?.shown) {
+      if (state.comparison.focus === "beside" && !state.comparison.besideMinimized) minimizeBeside();
+      else if (!state.minimized) minimizeChat();
+    }
     else if (state.open || state.edge || state.trace || state.fresh) {
       if (effectiveMode() === "float" && !state.minimized && state.open && !state.edge && !state.trace && !state.fresh) minimizeChat();
       else closeChat();

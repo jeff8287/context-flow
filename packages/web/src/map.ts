@@ -909,7 +909,8 @@ export function drawMap() {
   for (const item of state.snap!.items) if (item.kind === "prompt") asked.set(item.sessionId, item.label);
   for (const session of sessions) {
     const spot = spots.get(session.id)!;
-    const tile = h("button", "tile " + session.activity + (state.open === session.id ? " open" : ""));
+    const shown = state.open === session.id || state.comparison?.beside === session.id;
+    const tile = h("button", "tile " + session.activity + (shown ? " open" : ""));
     tile.dataset.id = session.id;
     tile.style.left = spot.x + "px";
     tile.style.top = spot.y + "px";

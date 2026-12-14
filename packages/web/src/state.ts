@@ -2,6 +2,8 @@
 import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
 import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Place, Project, SameRequest, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { SharedBasket } from "./comparison-bridge.ts";
+import type { Spec } from "./drag.ts";
 
 import { receivedBands, type ReceivedBand } from "./received.ts";
 import { atOnceOf, type AtOnce } from "./notice.ts";
@@ -56,6 +58,13 @@ export interface Trace { piece: Piece; text: string; steps: TraceStep[]; shown: 
 /** A place in a session's talk where the words being looked for were said. */
 export interface Hit { id: string; sessionId: string; kind: "prompt" | "answer"; at: number; before: string; match: string; after: string }
 
+let localBasket: Held[] = [];
+let sharedBasket: SharedBasket | undefined;
+let basketEdited = () => {};
+
+export function shareBasket(basket: SharedBasket) { sharedBasket = basket; }
+export function onBasketEdited(edited: () => void) { basketEdited = edited; }
+
 export const state = {
   snap: null as Snapshot | null,
   /** Every project there is to choose from, whether or not it is on the map. */
@@ -77,11 +86,18 @@ export const state = {
   archived: false,
   lanes: false,
   /** The pieces picked from talks and not yet thrown away, and the ones among them that go with the next message. */
-  basket: [] as Held[],
+  get basket(): Held[] { return sharedBasket?.get() ?? localBasket; },
+  set basket(pieces: Held[]) {
+    if (sharedBasket) sharedBasket.set(pieces);
+    else localBasket = pieces;
+  },
   attached: new Set<string>(),
   /** Which side of a session the pane shows, and the line of the map it shows instead of a session. */
   tab: "talk" as "talk" | "terminal" | "context",
   windowMode: "float" as "float" | "dock",
+  /** The same-origin view mounted in the right comparison pane. */
+  embedded: false,
+  comparison: null as { pinned: string; beside: string | null; besideMinimized: boolean; focus: "pinned" | "beside" } | null,
   minimized: false,
   docked: [] as string[],
   drafts: new Map<string, string>(),
@@ -145,6 +161,10 @@ export const act = {
   toggleTerminalTab: () => {},
   /** Close the open session/edge/trace pane. */
   closeChat: () => {},
+  /** The other visible session that can receive a piece from this pane. */
+  comparisonTarget: (): string | null => null,
+  /** Hand a map drop to the comparison pane when that pane shows the destination. */
+  routeComparisonDrop: (_session: string, _pieces: Spec[]): boolean => false,
 };
 
 /** The projects on the map: one, as a rule. */
@@ -215,9 +235,15 @@ export function hookTrouble(client: Client, hook: HookState, missed: boolean): s
 const basketKey = () => "cf-basket:" + (state.snap?.project.id ?? "");
 let saving = 0;
 export function keepBasket() {
+  if (sharedBasket) return sharedBasket.keep();
   if (!state.bundle) {
     clearTimeout(saving);
-    saving = window.setTimeout(() => { saving = 0; void post("/api/basket", { pieces: state.basket }).catch(() => {}); }, 120);
+    // the basket is not read back from the server until what was written has arrived there
+    const timer = window.setTimeout(() => {
+      void post("/api/basket", { pieces: state.basket }).catch(() => {}).finally(() => { if (saving === timer) saving = 0; });
+    }, 120);
+    saving = timer;
+    basketEdited();
     return;
   }
   try {

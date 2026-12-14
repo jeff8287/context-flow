@@ -349,7 +349,7 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 #lanes-range .grip.b { right: -6px; }
 
 /* ---------- talk ---------- */
-#chat { display: flex; flex-direction: column; width: 420px; min-height: 0; background: var(--surface); border-left: 1px solid var(--edge); }
+#chat { container: chat / inline-size; display: flex; flex-direction: column; width: 420px; min-height: 0; background: var(--surface); border-left: 1px solid var(--edge); }
 .chat-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 10px 11px 16px; border-bottom: 1px solid var(--edge); }
 .chat-head .sw { margin-top: 3px; }
 .chat-head .sum-act { flex: none; }
@@ -1018,3 +1018,50 @@ body.carrying #app.chat-float #chat { opacity: .14; pointer-events: none; }
 .term-stage .xterm { height: 100%; }
 .term-stage .xterm-viewport { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .2) transparent; }
 .tabs .tab .tab-live { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--live); vertical-align: middle; }
+
+/* ---------- two sessions side by side ---------- */
+/* The left pane keeps the session it was opened with; the right pane is another copy of the screen in a frame. */
+#app.chat-compare { grid-template-columns: var(--sidew) minmax(0, 1fr) auto auto; }
+#app.chat-compare #chat { grid-column: 3; width: clamp(340px, 30vw, 620px); }
+#app.chat-compare #comparison-pane { grid-column: 4; grid-row: 1; position: relative; display: flex; flex-direction: column; width: clamp(340px, 30vw, 620px); min-height: 0; background: var(--surface); border-left: 1px solid var(--edge); }
+#app.chat-compare #chat.compare-focused, #app.chat-compare #comparison-pane.compare-focused { z-index: 7; outline: 2px solid var(--ink); outline-offset: -2px; }
+.comparison-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--surface); }
+.comparison-picker { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; }
+.comparison-picker .comparison-close { align-self: flex-end; margin: -6px -8px 0 0; }
+.comparison-picker label { display: flex; flex-direction: column; gap: 6px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.comparison-picker select { width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--edge-strong); border-radius: 8px; background: var(--surface); font-weight: 400; }
+.comparison-picker p { margin: 0; color: var(--muted); font-size: 12px; }
+.win-compare-btn[aria-pressed="true"] { background: var(--press); color: var(--ink); }
+#chat > .comparison-status { flex: none; margin: 0 12px; color: var(--muted); font-size: 12px; }
+#chat > .comparison-status:empty { display: none; }
+body.carrying #comparison-pane .comparison-frame { pointer-events: none; }
+#comparison-pane.drop { outline: 2px dashed var(--ink); outline-offset: -4px; }
+/* the map is narrow beside two panes: the bar of projects goes under the buttons at its top */
+#app.chat-compare #hub-bar { top: 50px; max-width: calc(100% - 24px); }
+/* (and the legend, wider than the map, would lie over the left pane) */
+#app.chat-compare #legend { display: none; }
+/* a narrow pane puts the session's name on a line of its own, and its buttons under it */
+@container chat (max-width: 540px) {
+  .chat-head { flex-wrap: wrap; row-gap: 6px; }
+  .chat-head .chat-title { flex-basis: calc(100% - 40px); }
+}
+@media (max-width: 1100px) {
+  /* laid over the map, each pane half of the room right of the sidebar */
+  /* (placed against the whole window: an absolute grid item with a column of its own would be sized by that column) */
+  #app.chat-compare #chat, #app.chat-compare #comparison-pane { position: absolute; grid-column: auto; grid-row: auto; z-index: 6; top: 0; bottom: 52px; width: calc((100% - var(--sidew)) / 2); box-shadow: none; }
+  #app.chat-compare #chat { right: calc((100% - var(--sidew)) / 2); }
+  #app.chat-compare #comparison-pane { right: 0; }
+  /* the panes cover the map: the dock keeps one row along the bottom, under them */
+  #app.chat-compare #win-dock { left: 8px; right: 8px; bottom: 8px; max-width: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+}
+@media (max-width: 760px) {
+  /* too narrow for two columns: one above the other */
+  #app.chat-compare #chat, #app.chat-compare #comparison-pane { right: 0; width: calc(100% - var(--sidew)); }
+  #app.chat-compare #chat { top: 0; bottom: calc(50% + 26px); }
+  #app.chat-compare #comparison-pane { top: calc(50% - 26px); bottom: 52px; border-top: 1px solid var(--edge); }
+}
+
+/* the screen inside the right pane shows only its talk */
+html.comparison-embedded #app { grid-template-columns: minmax(0, 1fr); }
+html.comparison-embedded #side, html.comparison-embedded #main { display: none; }
+html.comparison-embedded #chat { position: static; grid-column: 1; width: auto; border-left: 0; box-shadow: none; }

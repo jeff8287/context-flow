@@ -73,16 +73,18 @@ const name = (id: string) => state.sessions.get(id)?.title ?? "";
 
 const draftKey = (id: string) => "context-flow.draft." + id;
 function readDraft(id: string): string {
+  const saved = state.drafts.get(id);
+  if (saved !== undefined) return saved;
   try {
-    return state.drafts.get(id) ?? sessionStorage.getItem(draftKey(id)) ?? "";
+    return sessionStorage.getItem(draftKey(id)) ?? "";
   } catch {
-    return state.drafts.get(id) ?? "";
+    return "";
   }
 }
 
 function saveDraft(id: string, text: string) {
-  if (text) state.drafts.set(id, text);
-  else state.drafts.delete(id);
+  // The comparison panes share this map. A cleared draft takes precedence over browser storage too.
+  state.drafts.set(id, text);
   try {
     if (text) sessionStorage.setItem(draftKey(id), text);
     else sessionStorage.removeItem(draftKey(id));
@@ -686,7 +688,7 @@ function unhold(id: string) {
 }
 
 /** A kept piece as the server is told of it: where it is, and in which project when that is not the one on the screen. */
-const wire = (piece: Held) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(piece.summary ? { summary: piece.summary } : {}), ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
+const wire = (piece: Spec) => ({ sessionId: piece.sessionId, itemId: piece.itemId, start: piece.start, end: piece.end, ...(piece.summary ? { summary: piece.summary } : {}), ...(afar(piece) && piece.where?.project ? { project: piece.where.project } : {}) });
 
 /** What is carried when a kept piece is dragged: a piece that is attached takes the other attached pieces along. */
 const together = (piece: Spec & { id: string }): Spec[] => (state.attached.has(piece.id) && state.attached.size > 1 ? state.basket.filter((one) => state.attached.has(one.id)) : [piece]);
@@ -696,6 +698,101 @@ function specOf(itemId: string, start: number, end: number): Spec | null {
   const item = texts.get(itemId);
   const text = item?.text.slice(start, end) ?? "";
   return item && text.trim() ? { sessionId: item.sessionId, itemId, start, end, text, kind: item.kind, where: placeOf(item.sessionId), ...(leftIds.has(itemId) ? { left: true } : {}) } : null;
+}
+
+function wholeLength(item: Said): number {
+  const text = texts.get(item.id)?.text ?? item.text;
+  return (item.kind === "prompt" ? typedPart(text) : text).length;
+}
+
+const selectedSpec = () => chosen ? specOf(chosen.itemId, chosen.start, chosen.end) : null;
+
+function comparisonDestination(): Session | undefined {
+  const source = state.open ? state.sessions.get(state.open) : undefined;
+  if (state.bundle || !state.snap || !source || !top(source)) return;
+  const id = act.comparisonTarget();
+  const target = id ? state.sessions.get(id) : undefined;
+  if (target && top(target)) return target;
+}
+
+function comparisonPiece(button: HTMLButtonElement, target: Session): Spec | null {
+  const itemId = button.closest<HTMLElement>(".msg")?.dataset.item;
+  const item = itemId ? texts.get(itemId) : undefined;
+  const piece = button.id === "pick-compare" ? selectedSpec() : item && specOf(item.id, 0, wholeLength(item));
+  if (!piece || piece.sessionId !== state.open || (piece.sessionId === target.id && !piece.left)) return null;
+  return piece;
+}
+
+function showComparisonButton(button: HTMLButtonElement, target?: Session) {
+  button.hidden = !target || !comparisonPiece(button, target);
+  button.title = target && !button.hidden ? "‘" + flat(target.title, 48) + "’의 다음 말에 이 조각을 겁니다" : "";
+}
+
+async function queueComparison(button: HTMLButtonElement) {
+  const target = comparisonDestination();
+  const piece = target && comparisonPiece(button, target);
+  const status = part("comparison-status");
+  if (!target || !piece) {
+    if (status) status.textContent = "조각을 걸 수 없습니다. 옆 창과 보낼 조각을 확인해 주세요.";
+    return;
+  }
+  const selection = button.id === "pick-compare" ? chosen : null;
+  button.disabled = true;
+  if (status) status.textContent = "옆 창에 조각을 거는 중…";
+  try {
+    await post("/api/queue", { project: state.snap!.project.id, session: target.id, pieces: [wire(piece)] });
+  } catch (error) {
+    if (status) status.textContent = "조각을 걸지 못했습니다. " + (error as Error).message;
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  if (selection && chosen === selection) {
+    chosen = null;
+    document.getSelection()?.removeAllRanges();
+    el<HTMLElement>("pick").hidden = true;
+  }
+  const said = "‘" + flat(target.title, 48) + "’의 다음 말에 조각을 걸었습니다.";
+  if (status) status.textContent = said;
+  await act.refresh().catch(() => {
+    if (status?.textContent === said) status.textContent += " 대기 목록을 다시 읽지 못했습니다.";
+  });
+}
+
+function appendComparisonButton(parent: HTMLElement, id = "") {
+  const button = h("button", "comparison-queue", "옆 창에 걸기");
+  if (id) button.id = id;
+  button.type = "button";
+  button.onclick = () => void queueComparison(button);
+  parent.append(button);
+  showComparisonButton(button, comparisonDestination());
+}
+
+function placePick(pick: HTMLElement, range: Range) {
+  const box = range.getBoundingClientRect();
+  pick.style.left = Math.max(8, Math.min(window.innerWidth - pick.offsetWidth - 8, box.right - pick.offsetWidth)) + "px";
+  pick.style.top = Math.min(window.innerHeight - pick.offsetHeight - 8, box.bottom + 6) + "px";
+}
+
+function redrawComparisonButtons() {
+  const target = comparisonDestination();
+  for (const button of pane().querySelectorAll<HTMLButtonElement>(".acts > .comparison-queue")) showComparisonButton(button, target);
+  const button = el<HTMLButtonElement>("pick-compare");
+  if (!button) return;
+  const hidden = button.hidden;
+  showComparisonButton(button, target);
+  const pick = el<HTMLElement>("pick");
+  const selection = document.getSelection();
+  if (hidden !== button.hidden && !pick.hidden && selection?.rangeCount) placePick(pick, selection.getRangeAt(0));
+}
+
+/** Shared basket and sibling changes leave the current chat stream in place. */
+export function refreshComparisonControls() {
+  if (pane()?.hidden !== false) return;
+  drawBasket();
+  tune();
+  redrawContext();
+  redrawComparisonButtons();
 }
 
 /** Put a piece in the basket, once; the id it is kept under. */
@@ -711,6 +808,11 @@ function keep(spec: Spec): string {
 // A carried piece landed: it is kept, attached to what is said next, and the pane goes to where that is written:
 // the talk of the session it landed on, or the beginning of a new session.
 onLanding((drop, specs) => {
+  if ("session" in drop && act.routeComparisonDrop(drop.session, specs)) {
+    document.getSelection()?.removeAllRanges();
+    el<HTMLElement>("pick").hidden = true;
+    return;
+  }
   // a session is not sent its own words back: of several pieces, the ones that came out of it stay behind (what it
   // said and then left behind it has no more, and is sent like another session's)
   const going = "fresh" in drop ? specs : specs.filter((spec) => spec.left || home(spec.sessionId) !== drop.session);
@@ -729,6 +831,18 @@ onLanding((drop, specs) => {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   if (box && !box.disabled) box.focus();
 });
+
+/** Attach pieces carried to the session this view shows, keeping what was already attached. */
+export function attachComparisonPieces(specs: Spec[]) {
+  const id = state.open;
+  if (!id) return;
+  for (const spec of specs) if (spec.left || home(spec.sessionId) !== id) state.attached.add(keep(spec));
+  keepBasket();
+  drawBasket();
+  tune();
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (box && !box.disabled) box.focus();
+}
 
 /** Keep a stretch of an item's text in the basket. */
 function hold(itemId: string, start: number, end: number) {
@@ -785,8 +899,11 @@ function summaryButton(session: Session): HTMLElement {
 /** The button that follows the selection: shown only over text a piece can be cut from. */
 function watchSelection() {
   const pick = el<HTMLElement>("pick");
+  appendComparisonButton(pick, "pick-compare");
+  const compare = el<HTMLButtonElement>("pick-compare");
   pick.onmousedown = (event) => event.preventDefault(); // pressing it must not drop the selection
   pick.onclick = (event) => {
+    if ((event.target as HTMLElement).closest("#pick-compare")) return;
     const went = chosen; // dropping the selection forgets what was chosen
     const trace = Boolean((event.target as HTMLElement).closest("#pick-trace"));
     const conclude = Boolean((event.target as HTMLElement).closest("#pick-conclude"));
@@ -799,7 +916,7 @@ function watchSelection() {
     else hold(went.itemId, went.start, went.end);
   };
   // the selection can be carried by its button, or by the selected text itself
-  const picked = () => { const spec = chosen ? specOf(chosen.itemId, chosen.start, chosen.end) : null; return spec ? [spec] : []; };
+  const picked = () => { const spec = selectedSpec(); return spec ? [spec] : []; };
   carries(el<HTMLElement>("pick-hold"), picked);
   pane().addEventListener("mousedown", (event) => {
     const selection = document.getSelection();
@@ -823,15 +940,15 @@ function watchSelection() {
       const end = rawOffset(range.endContainer, range.endOffset, true);
       if (item && start !== null && end !== null && end > start && item.text.slice(start, end).trim()) {
         chosen = { itemId: item.id, start, end: Math.min(end, item.text.length) };
-        const box = range.getBoundingClientRect();
         pick.style.setProperty("--c", colorOf(item.sessionId));
+        showComparisonButton(compare, comparisonDestination());
         pick.hidden = false;
-        pick.style.left = Math.max(8, Math.min(window.innerWidth - pick.offsetWidth - 8, box.right - pick.offsetWidth)) + "px";
-        pick.style.top = Math.min(window.innerHeight - pick.offsetHeight - 8, box.bottom + 6) + "px";
+        placePick(pick, range);
         return;
       }
     }
     pick.hidden = true;
+    compare.hidden = true;
   });
 }
 
@@ -995,11 +1112,12 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   // the whole of what was said, kept as one piece
   const grab = h("button", "grab", "담기");
   grab.title = "누르면 이 말 전체를 조각으로 담습니다. 끌어서 지도의 세션에 놓을 수도 있습니다. 일부만 담으려면 글을 끌어서 고르세요";
-  const whole = () => (who === "user" ? typedPart(texts.get(item.id)?.text ?? item.text).length : (texts.get(item.id)?.text ?? item.text).length);
+  const whole = () => wholeLength(item);
   grab.onclick = () => hold(item.id, 0, whole());
   carries(grab, () => { const spec = specOf(item.id, 0, whole()); return spec ? [spec] : []; });
   acts.append(grab);
   made.append(acts);
+  appendComparisonButton(acts);
   if (who === "user") made.append(...[waysBar(item), sameBar(item)].filter((bar): bar is HTMLElement => bar !== null));
   made.append(...(state.snap?.conclusions ?? []).filter((one) => one.itemId === item.id).map(conclusionCard));
   const long = who === "user" && typedPart(item.text).length > 600;
@@ -1114,11 +1232,12 @@ function was(item: Said): HTMLElement {
   const acts = h("div", "acts");
   const grab = h("button", "grab", "담기");
   grab.title = "누르면 이 말 전체를 조각으로 담습니다. 지금 대화에는 없는 말이라, 다른 세션은 물론 이 세션에도 다시 보낼 수 있습니다. 일부만 담으려면 글을 끌어서 고르세요";
-  const whole = () => (who === "user" ? typedPart(texts.get(item.id)?.text ?? item.text).length : (texts.get(item.id)?.text ?? item.text).length);
+  const whole = () => wholeLength(item);
   grab.onclick = () => hold(item.id, 0, whole());
   carries(grab, () => { const spec = specOf(item.id, 0, whole()); return spec ? [spec] : []; });
   acts.append(grab);
   made.append(acts);
+  appendComparisonButton(acts);
   if (item.more) {
     const more = h("button", "more", "전체 보기 (" + (item.text.length + item.more).toLocaleString() + "자)");
     more.onclick = async () => {
@@ -2152,7 +2271,7 @@ function follow(id: string, turn: string) {
         if (sent.turn === turn && !sent.taken && state.open === id && redo?.session !== id) {
           // the session never took the message: back into the box it goes, with its pieces
           const input = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-          if (input && !input.value && !state.attached.size && !picked.length) {
+          if (input && !input.value && !readDraft(id) && !state.attached.size && !picked.length) {
             input.value = sent.text;
             input.dispatchEvent(new Event("input"));
             for (const piece of sent.pieces) if (state.basket.some((one) => one.id === piece)) state.attached.add(piece);
@@ -2227,11 +2346,12 @@ async function submit(id: string) {
       ({ turn } = await post<{ turn: string }>("/api/send", payload));
       sent = { turn, text, pieces: along.map((piece) => piece.id), files: going, taken: false };
     }
-    if (readDraft(id) === draft) saveDraft(id, "");
+    const saved = readDraft(id);
+    if (saved === draft) saveDraft(id, "");
     if (state.open === id) {
       const current = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
       if (current?.value === draft) {
-        current.value = "";
+        current.value = saved === draft ? "" : saved;
         current.dispatchEvent(new Event("input"));
       }
       if (box.isConnected) {
@@ -3346,7 +3466,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     wantModel = "";
     dropRedo();
     endAnswer = undefined;
-    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "term-pane"), h("div", "ctx"));
+    const status = h("div", "comparison-status");
+    status.setAttribute("role", "status");
+    box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "term-pane"), h("div", "ctx"), status);
     watchReading(part("talk")!);
     if (!talks(session.client)) {
       const form = h("form", "composer waits");
@@ -3372,7 +3494,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   const close = h("button", "icon");
   close.innerHTML = ICON.close;
   close.title = "닫기";
-  close.onclick = closeChat;
+  close.onclick = () => act.closeChat();
   head.append(title, ...(forks(session.client) && top(session) && !state.bundle ? [summaryButton(session)] : []));
   if (forks(session.client) && !state.bundle && state.tab === "talk") head.append(forkButton(session));
   head.append(close);
@@ -3381,6 +3503,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   drawOthers();
   drawTabs(session);
   drawBasket();
+  redrawComparisonButtons();
   drawWaitbar(session);
   drawModels(session);
   tune();

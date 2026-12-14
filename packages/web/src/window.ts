@@ -4,6 +4,8 @@
 import { act, CLIENT, el, h, ICON, many, owner, projName, state } from "./state.ts";
 import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
+import { dockSlot } from "./comparison-bridge.ts";
+import { closeBeside, disposeComparisonTerminal, focusBeside, focusComparison, hasComparisonTerminal, initComparison, syncComparison, toggleComparison } from "./comparison.ts";
 
 const MODE_KEY = "cf-chat-mode";
 const MAX_DOCK = 6;
@@ -15,6 +17,7 @@ const MIN_H = 320;
 const WIN_ICON = {
   float: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2.5"/><rect x="7" y="7" width="8" height="7" rx="1.5" fill="var(--surface)"/></svg>',
   dock: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M12.5 3.5v13"/></svg>',
+  compare: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4" width="6" height="12" rx="1.5"/><rect x="11.5" y="4" width="6" height="12" rx="1.5"/></svg>',
   wide: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4h3.5v3.5M7.5 16H4v-3.5M16 4l-4.5 4.5M4 16l4.5-4.5"/></svg>',
   min: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 14h10"/></svg>',
   terminal: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8.5 10l-4 3.5M10.5 13.5h5"/></svg>',
@@ -26,7 +29,7 @@ let wired = false;
 
 /** Effective presentation mode for #chat ("float" over the map vs classic "dock" column). */
 export function effectiveMode(): "float" | "dock" {
-  if (touring() || state.alone || window.innerWidth <= 900) return "dock";
+  if (state.comparison || state.embedded || touring() || state.alone || window.innerWidth <= 900) return "dock";
   return state.windowMode;
 }
 
@@ -162,6 +165,7 @@ function wireDrag(head: HTMLElement) {
 
 /** Sync #app / #chat classes, dimensions, resize handles, and bottom dock. */
 export function syncWindowMode() {
+  if (state.embedded) return;
   const mode = effectiveMode();
   const app = el<HTMLElement>("app");
   const pane = el<HTMLElement>("chat");
@@ -169,6 +173,7 @@ export function syncWindowMode() {
   pane.classList.toggle("minimized", Boolean(state.minimized && !pane.hidden));
   applyBox();
   ensureResizeHandles();
+  syncComparison();
   drawWinDock();
 }
 
@@ -178,15 +183,39 @@ export function syncWindowChrome(head: HTMLElement) {
   if (touring() || state.alone) return;
   head.querySelector(":scope > .win-controls")?.remove();
   const wrap = h("div", "win-controls");
+  const closeBtn = head.querySelector(':scope > [title="닫기"], :scope > [title="따라가기 끝내기"]');
+  const canCompare = Boolean(state.open && !state.edge && !state.trace?.shown && !state.fresh && !state.bundle);
+  const minimizing = () => {
+    const button = h("button", "icon win-btn");
+    button.type = "button";
+    button.innerHTML = WIN_ICON.min;
+    button.title = "아래 독으로 최소화 (Esc)";
+    button.setAttribute("aria-label", button.title);
+    button.onclick = () => act.minimizeChat();
+    return button;
+  };
   const floating = effectiveMode() === "float";
 
-  const modeBtn = h("button", "icon win-btn");
-  modeBtn.type = "button";
-  modeBtn.innerHTML = floating ? WIN_ICON.dock : WIN_ICON.float;
-  modeBtn.title = floating ? "오른쪽 고정 패널로 전환" : "지도 위 플로팅 창으로 전환";
-  modeBtn.setAttribute("aria-label", modeBtn.title);
-  modeBtn.onclick = () => act.toggleWindowMode();
-  wrap.append(modeBtn);
+  // the right pane of two sessions side by side is laid out by the page around it
+  if (!state.comparison && !state.embedded) {
+    const modeBtn = h("button", "icon win-btn");
+    modeBtn.type = "button";
+    modeBtn.innerHTML = floating ? WIN_ICON.dock : WIN_ICON.float;
+    modeBtn.title = floating ? "오른쪽 고정 패널로 전환" : "지도 위 플로팅 창으로 전환";
+    modeBtn.setAttribute("aria-label", modeBtn.title);
+    modeBtn.onclick = () => act.toggleWindowMode();
+    wrap.append(modeBtn);
+  }
+  if (canCompare && !state.embedded) {
+    const compare = h("button", "icon win-btn win-compare-btn");
+    compare.type = "button";
+    compare.innerHTML = WIN_ICON.compare;
+    compare.title = state.comparison ? "나란히 보기 종료" : "나란히 보기";
+    compare.setAttribute("aria-label", compare.title);
+    compare.setAttribute("aria-pressed", String(Boolean(state.comparison)));
+    compare.onclick = toggleComparison;
+    wrap.append(compare);
+  }
 
   if (floating) {
     const wideBtn = h("button", "icon win-btn");
@@ -196,18 +225,10 @@ export function syncWindowChrome(head: HTMLElement) {
     wideBtn.setAttribute("aria-label", wideBtn.title);
     wideBtn.onclick = () => toggleWide();
     wrap.append(wideBtn);
-
-    const minBtn = h("button", "icon win-btn");
-    minBtn.type = "button";
-    minBtn.innerHTML = WIN_ICON.min;
-    minBtn.title = "아래 독으로 최소화 (Esc)";
-    minBtn.setAttribute("aria-label", minBtn.title);
-    minBtn.onclick = () => act.minimizeChat();
-    wrap.append(minBtn);
   }
+  if (floating || state.comparison || (state.embedded && canCompare)) wrap.append(minimizing());
 
-  const closeBtn = head.querySelector(':scope > [title="닫기"], :scope > [title="따라가기 끝내기"]');
-  if (state.open && !state.edge && !state.trace && !state.fresh) {
+  if (state.open && !state.edge && !state.trace?.shown && !state.fresh) {
     const termBtn = h("button", "icon win-btn win-term-btn" + (state.tab === "terminal" ? " on" : ""));
     termBtn.type = "button";
     termBtn.innerHTML = WIN_ICON.terminal;
@@ -226,12 +247,12 @@ export function touchDock(sessionId: string) {
   if (touring() || state.alone || !state.sessions.has(sessionId)) return;
   if (!state.docked.includes(sessionId)) {
     if (state.docked.length >= MAX_DOCK) {
-      const dropAt = state.docked.findIndex((id) => id !== state.open);
+      const dropAt = state.docked.findIndex((id) => id !== state.open && id !== state.comparison?.beside);
       state.docked.splice(dropAt >= 0 ? dropAt : 0, 1);
     }
     state.docked.push(sessionId);
   }
-  state.minimized = false;
+  if (!state.comparison || sessionId === state.comparison.pinned) state.minimized = false;
   syncWindowMode();
 }
 
@@ -250,10 +271,16 @@ export function minimizeChat() {
   if (pane.hidden) return;
   state.minimized = true;
   syncWindowMode();
+  if (state.comparison?.beside && !state.comparison.besideMinimized) focusBeside();
 }
 
-export function restoreChat() {
+export function restoreChat(id = state.open) {
+  if (id && id === state.comparison?.beside) {
+    focusBeside();
+    return;
+  }
   state.minimized = false;
+  focusComparison("pinned");
   syncWindowMode();
   const pane = el<HTMLElement>("chat");
   if (state.tab === "terminal") focusTerminal(state.open);
@@ -269,6 +296,14 @@ export function toggleWindowMode() {
   } catch { /* storage disabled */ }
   syncWindowMode();
   act.render();
+}
+
+function focusDock(slot: number) {
+  const target = state.docked[slot];
+  if (!target || !state.sessions.has(target)) return;
+  act.openChat(target);
+  restoreChat(target);
+  requestAnimationFrame(() => act.panToSession(owner(target)?.id ?? target));
 }
 
 /** Draw the bottom floating session dock for fast switching, minimizing, and restoring sessions. */
@@ -290,10 +325,11 @@ export function drawWinDock() {
   state.docked.forEach((id, idx) => {
     const session = state.sessions.get(id);
     if (!session) return;
-    const isCurrent = state.open === id && !el<HTMLElement>("chat").hidden;
-    const isVisible = isCurrent && !state.minimized;
+    const onRight = state.comparison?.beside === id;
+    const isCurrent = onRight || (state.open === id && !el<HTMLElement>("chat").hidden);
+    const isVisible = isCurrent && (onRight ? !state.comparison?.besideMinimized : !state.minimized);
     const item = h("div", "dock-item" + (isVisible ? " on" : isCurrent ? " min" : ""));
-    item.title = `${session.title} (${CLIENT[session.client]})` + (hasLiveTerminal(id) ? " · 터미널 실행 중" : "") + ` · Alt+${idx + 1}`;
+    item.title = `${session.title} (${CLIENT[session.client]})` + (hasLiveTerminal(id) || hasComparisonTerminal(id) ? " · 터미널 실행 중" : "") + ` · Alt+${idx + 1}`;
     const btn = h("button", "dock-go");
     btn.type = "button";
     btn.append(h("span", "sw " + session.client));
@@ -309,12 +345,7 @@ export function drawWinDock() {
     btn.append(nameWrap);
     btn.onclick = () => {
       if (isVisible && effectiveMode() === "float") minimizeChat();
-      else {
-        state.minimized = false;
-        act.openChat(id);
-        restoreChat();
-        requestAnimationFrame(() => act.panToSession(owner(id)?.id ?? id));
-      }
+      else focusDock(idx);
     };
     const drop = h("button", "dock-x");
     drop.type = "button";
@@ -324,8 +355,10 @@ export function drawWinDock() {
     drop.onclick = (event) => {
       event.stopPropagation();
       disposeTerminalSession(id);
+      disposeComparisonTerminal(id);
       state.docked = state.docked.filter((one) => one !== id);
-      if (state.open === id) act.closeChat();
+      if (onRight) closeBeside();
+      else if (state.open === id) act.closeChat();
       else drawWinDock();
     };
     item.append(btn, drop);
@@ -341,18 +374,15 @@ export function initWindow() {
 
   if (!wired) {
     wired = true;
+    initComparison(focusDock);
     window.addEventListener("resize", () => syncWindowMode());
     window.addEventListener("keydown", (event) => {
       if (touring() || state.alone) return;
-      if (event.altKey && !event.ctrlKey && !event.metaKey && /^[1-6]$/.test(event.key)) {
-        const idx = Number(event.key) - 1;
-        const target = state.docked[idx];
-        if (target && state.sessions.has(target)) {
+      const slot = dockSlot(event);
+      if (slot !== undefined) {
+        if (state.docked[slot]) {
           event.preventDefault();
-          state.minimized = false;
-          act.openChat(target);
-          restoreChat();
-          requestAnimationFrame(() => act.panToSession(owner(target)?.id ?? target));
+          focusDock(slot);
         }
         return;
       }

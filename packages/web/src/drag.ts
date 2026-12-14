@@ -33,6 +33,8 @@ function landing(x: number, y: number, specs: Spec[], floating: boolean): { drop
     if (floating && node.closest("#chat")) continue; // laid over the map, and seen through while a piece is carried
     const place = node.closest<HTMLElement>(".tile, #list .row, #list .hit");
     if (place) return session(place.dataset.id, place);
+    const beside = node.closest<HTMLElement>("#comparison-pane");
+    if (beside) return session(state.comparison?.beside ?? undefined, beside);
     const pane = node.closest<HTMLElement>("#chat");
     if (pane) return state.open ? session(state.open, pane) : state.fresh ? { drop: { fresh: true }, node: pane } : null;
     if (node.closest(".float, #peek, #drawer, #side, .pill")) return null;
