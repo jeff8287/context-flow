@@ -286,7 +286,17 @@ export interface ConclusionView extends Conclusion {
   none: string[];
 }
 
-/** What happens in a turn carried on from this tool, as the screen is told of it. Both clients are turned into these. */
+/** A message waiting to go after the session's current turn. The screen sees counts for its attachments. */
+export interface FollowUp {
+  id: string;
+  text: string;
+  pieces: number;
+  files: number;
+  status: "waiting" | "sending" | "failed";
+  error?: string;
+}
+
+/** What happens in a turn carried on from this tool, as the screen is told of it. */
 export type TurnEvent =
   | { t: "prompt"; text: string }
   /** A piece of what the agent is saying. */

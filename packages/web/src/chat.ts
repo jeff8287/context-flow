@@ -10,13 +10,14 @@
 // sent goes to a fork of that session as it stood before the request.
 // While the time drawer is open, the other sessions on it are listed folded over the talk, each with what it was
 // doing at the moment of the drawer's white line; one pressed is opened at that moment, and the one open folds away.
-import type { ClaudeClientStatus, Client, ConclusionView, FarLink, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
+import type { ClaudeClientStatus, Client, ConclusionView, FarLink, FollowUp, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
+import { composerMenu, type ComposerCommand } from "./composer-menu.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { langFromPath, normalizeLang, parseDiff, tokenizeCode } from "./highlight.ts";
@@ -42,7 +43,11 @@ let live: { session: string; turn: string; source: EventSource } | null = null;
 /** Why the last turn sent from here did not finish, kept on show until the next one is sent. */
 let trouble = { id: "", text: "" };
 /** What was last sent from here, so that it can be put back in the box if the session did not take it. */
-let sent = { session: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
+let sent = { turn: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
+const followUps = new Map<string, FollowUp>();
+const submitting = new Set<string>();
+const cancelling = new Set<string>();
+const checkingTurn = new Map<string, AbortController>();
 /** The fork being composed in the open talk. draft, attached, picked: what was in the box, and the
  *  pieces and files that were with it before, put back if it is given up. lost: what went with the request and
  *  could not be had again (a file that is gone). */
@@ -65,6 +70,24 @@ const pane = () => el<HTMLElement>("chat");
 const part = <T extends HTMLElement = HTMLElement>(cls: string) => pane().querySelector<T>(":scope > ." + cls);
 const flat = (text: string, room: number) => { const one = text.replace(/\s+/g, " ").trim(); return one.length > room ? one.slice(0, room - 1) + "…" : one; };
 const name = (id: string) => state.sessions.get(id)?.title ?? "";
+
+const draftKey = (id: string) => "context-flow.draft." + id;
+function readDraft(id: string): string {
+  try {
+    return state.drafts.get(id) ?? sessionStorage.getItem(draftKey(id)) ?? "";
+  } catch {
+    return state.drafts.get(id) ?? "";
+  }
+}
+
+function saveDraft(id: string, text: string) {
+  if (text) state.drafts.set(id, text);
+  else state.drafts.delete(id);
+  try {
+    if (text) sessionStorage.setItem(draftKey(id), text);
+    else sessionStorage.removeItem(draftKey(id));
+  } catch { /* keep the draft in the page when the browser disallows storage */ }
+}
 
 // ---------- the talk and the white line of the time drawer, kept at one moment (playhead.ts) ----------
 
@@ -1298,7 +1321,8 @@ function dropPicked() {
 /** Take files to go with the next message: chosen, pasted, or dropped on the pane. A session spoken to only where it
  *  was opened has no box to write in, and takes none: files do not go with what waits. */
 function takeFiles(files: Iterable<File>) {
-  if (!pane().querySelector(".composer textarea") || pane().classList.contains("no-send")) return;
+  const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (!box || box.disabled || pane().classList.contains("no-send")) return;
   let said = "";
   for (const file of files) {
     if (picked.length >= MOST) { said = "한 번에 " + MOST + "개까지 붙일 수 있습니다"; break; }
@@ -1522,32 +1546,41 @@ function tune() {
   // A request said again goes to a fork, so it can be sent whatever the session itself is at.
   const again = redo?.session === session.id;
   const later = pane().querySelector<HTMLButtonElement>(".composer .later");
-  if (later) later.hidden = !state.attached.size || again; // setting pieces to wait starts no turn: it can be done whatever the session is at
+  if (later) {
+    later.hidden = !state.attached.size || again;
+    later.disabled = submitting.has(session.id);
+  }
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const go = pane().querySelector<HTMLButtonElement>(".composer .go");
   if (!box || !go) return; // a session spoken to only where it was opened has no box: what is attached can only wait for it
   const after = again && redo?.after;
-  const held = forking === session.id;
-  const busy = !again && live?.session === session.id;
-  const elsewhere = !again && !busy && session.activity === "running";
+  const held = forking === session.id || submitting.has(session.id);
+  const busy = !again && (live?.session === session.id || session.activity === "running");
+  const queued = followUps.get(session.id);
   const chosen = after && redo ? texts.get(redo.item) : undefined;
   const blocked = after && !held
     ? chosen ? forkBlocked(session, chosen) : "고른 답을 현재 대화에서 찾지 못했습니다"
     : "";
-  box.disabled = elsewhere || held;
+  box.disabled = held;
   const title = pane().querySelector<HTMLInputElement>(".composer .fork-title input");
   if (title) title.disabled = held;
   const cancel = pane().querySelector<HTMLButtonElement>(".composer .redo-bar button");
   if (cancel) cancel.disabled = held;
-  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : elsewhere ? (state.attached.size ? "붙인 조각을 다음 말에 실을 수 있습니다" : "다른 곳에서 작업 중인 세션입니다. 끝나면 여기서 이어 쓸 수 있습니다") : busy ? "답하는 중입니다" : CLIENT[session.client] + " 세션에 이어서 쓰기";
-  go.innerHTML = busy ? ICON.stop : ICON.send;
-  go.title = after ? "새 세션으로 포크해서 보내기" : again ? "갈라서 새 세션으로 보내기" : busy ? "멈추기" : "보내기";
-  go.classList.toggle("stop", busy);
+  const sendLabel = after ? "새 세션으로 포크해서 보내기" : again ? "갈라서 새 세션으로 보내기" : busy ? "예약 전송" : "보내기";
+  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : busy ? "턴이 끝나면 보낼 말" : CLIENT[session.client] + " 세션에 이어서 쓰기";
+  if (busy) go.textContent = sendLabel;
+  else go.innerHTML = ICON.send;
+  go.title = queued && !again ? "이 세션에 이미 예약한 메시지가 있습니다" : sendLabel;
+  go.setAttribute("aria-label", sendLabel);
+  go.classList.toggle("reserve", busy);
+  const stopTurn = pane().querySelector<HTMLButtonElement>(".composer .stop-turn");
+  if (stopTurn) stopTurn.hidden = live?.session !== session.id;
   // pieces can go by themselves; pictures and files go with words that say what is wanted of them
-  go.disabled = held || Boolean(blocked) || (again ? !box.value.trim() : !busy && (elsewhere || !(box.value.trim() || (state.attached.size && !picked.length))));
-  if (!elsewhere && !busy && !again && picked.length && !box.value.trim()) box.placeholder = "붙인 것과 함께 보낼 말을 적어 주세요";
+  go.disabled = held || Boolean(blocked) || (again ? !box.value.trim() : Boolean(queued) || !(box.value.trim() || (state.attached.size && !picked.length)));
+  if (!again && picked.length && !box.value.trim()) box.placeholder = "붙인 것과 함께 보낼 말을 적어 주세요";
   const clip = pane().querySelector<HTMLButtonElement>(".composer .clip");
-  if (clip) clip.disabled = elsewhere || busy || held;
+  if (clip) clip.disabled = held;
+  drawFollowUp(session.id, queued);
   for (const button of pane().querySelectorAll<HTMLButtonElement>(".fork-after, .fork-end")) {
     const item = button.dataset.answer ? texts.get(button.dataset.answer) : endAnswer;
     const why = forkBlocked(session, item);
@@ -1565,7 +1598,7 @@ function tune() {
 function forkBlocked(session: Session, item: Said | undefined): string {
   if (!top(session)) return "다른 세션에 딸린 대화는 포크할 수 없습니다";
   if (session.activity === "running" || live?.session === session.id) return "작업 중인 세션입니다. 끝난 뒤에 포크하세요";
-  if (forking) return "세션 포크 중입니다";
+  if (forking || submitting.has(session.id)) return "앞서 보낸 말을 준비하는 중입니다";
   if (!item) return "세션 끝에 턴을 끝낸 답이 있어야 포크할 수 있습니다";
   if (leftIds.has(item.id)) return "현재 대화에 남아 있는 답에서만 포크할 수 있습니다";
   if (!item.turnId) return "이 기록에는 포크할 턴이 표시되어 있지 않습니다";
@@ -1710,7 +1743,7 @@ function dropRedo() {
  *  to be changed there. same: it is sent as it is, at once (unless something that went with it could not be had). */
 async function beginRedo(item: Said, same = false) {
   const session = state.sessions.get(item.sessionId);
-  if (!session || state.open !== session.id || forking) return;
+  if (!session || state.open !== session.id || forking || submitting.has(session.id)) return;
   let whole = texts.get(item.id) ?? item;
   if (whole.more) {
     const all = await call<Item>("/api/item?id=" + encodeURIComponent(item.id)).catch(() => null);
@@ -1721,7 +1754,7 @@ async function beginRedo(item: Said, same = false) {
   const pieces = await cameWith(whole);
   const { files, lost } = await wentWith(whole);
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  if (!box || state.open !== session.id || forking) return; // the pane has gone elsewhere meanwhile
+  if (!box || state.open !== session.id || forking || submitting.has(session.id)) return; // the pane has gone elsewhere meanwhile
   if (redo?.after) endRedo();
   // what was in the box and with it is kept to be put back; another request taken up meanwhile changes only what is said again
   const before = redo?.session === session.id ? redo : null;
@@ -1806,7 +1839,7 @@ async function submitRedo(id: string) {
     const files = await wireFiles(taken);
     const boundary = going.after ? { after: going.item, title: going.after.title } : { item: going.item };
     const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
-    sent = { session: made.session, text, pieces: [], files: taken, taken: false };
+    sent = { turn: made.turn, text, pieces: [], files: taken, taken: false };
     for (const piece of along) state.on.add(home(piece.sessionId)); // so that the line to the fork is on the map
     if (redo === going) {
       dropRedo();
@@ -2060,14 +2093,14 @@ function follow(id: string, turn: string) {
   source.onmessage = (message) => {
     const event = JSON.parse(message.data) as TurnEvent;
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 160;
-    if (event.t !== "prompt" && event.t !== "done" && sent.session === id) sent.taken = true;
+    if (event.t !== "prompt" && event.t !== "done" && sent.turn === turn) sent.taken = true;
     if (event.t === "prompt") {
       // The record may already hold this request (the talk was opened in the middle of the turn): show it once.
       const said = [...body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item]")].reverse().find((one) => texts.get(one.dataset.item ?? "")?.text === event.text);
       if (said) while (said.nextSibling && said.nextSibling !== box) said.nextSibling.remove();
       said?.remove();
       const mine = sentBubble(event.text);
-      const shown = sent.session === id ? sentPictures(sent.files) : null; // the pictures just sent from here, while the record does not show them
+      const shown = sent.turn === turn ? sentPictures(sent.files) : null; // the pictures just sent from here, while the record does not show them
       if (shown) mine.prepend(shown);
       put(mine);
     } else if (event.t === "break") {
@@ -2116,18 +2149,22 @@ function follow(id: string, turn: string) {
       if (!event.ok) {
         trouble = { id, text: event.error ?? "끝내지 못했습니다" };
         box.append(h("div", "turn-error", trouble.text));
-        if (sent.session === id && !sent.taken && state.open === id) {
+        if (sent.turn === turn && !sent.taken && state.open === id && redo?.session !== id) {
           // the session never took the message: back into the box it goes, with its pieces
           const input = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-          if (input && !input.value) input.value = sent.text;
-          for (const piece of sent.pieces) if (state.basket.some((one) => one.id === piece)) state.attached.add(piece);
+          if (input && !input.value && !state.attached.size && !picked.length) {
+            input.value = sent.text;
+            input.dispatchEvent(new Event("input"));
+            for (const piece of sent.pieces) if (state.basket.some((one) => one.id === piece)) state.attached.add(piece);
+            drawBasket();
+          }
           box.querySelector(".msg.user")?.remove();
-          drawBasket();
         }
       }
       if (live?.turn === turn) live = null;
       have = { id: have.id, count: -1 }; // the record has grown: read it again
       tune();
+      void rejoin(id);
       void act.refresh();
       window.setTimeout(() => void act.refresh(), 3000); // once more, in case the client was still writing its record
     }
@@ -2145,65 +2182,147 @@ function follow(id: string, turn: string) {
 
 async function submit(id: string) {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-  if (!box) return;
+  const session = state.sessions.get(id);
+  if (!box || box.disabled || !session || state.open !== id || state.bundle || !top(session)) return;
   if (redo?.session === id) return submitRedo(id);
-  if (live?.session === id) {
-    // while an answer is under way the button stops it
-    await post("/api/turn/stop", { turn: live.turn }).catch(() => {});
-    return;
-  }
-  const text = box.value.trim();
+  if (followUps.has(id)) return;
+  const reserve = live?.session === id || session.activity === "running";
+  const draft = box.value;
+  const text = draft.trim();
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
-  const going = picked;
+  const going = [...picked];
+  const model = wantModel;
+  const project = state.snap!.project.id;
   if (!text && (going.length || !along.length)) return;
-  box.value = "";
-  box.style.height = "auto";
-  state.drafts.delete(id);
-  trouble = { id: "", text: "" };
   const body = part("talk");
   body?.querySelectorAll(":scope > .turn-error").forEach((node) => node.remove());
-  // What was typed shows at once; the server reads the records before it starts the turn, which takes a moment.
-  const sending = h("div", "turn-live");
-  const mine = h("div", "msg user");
-  const shown = sentPictures(going);
-  if (shown) mine.append(shown);
-  if (text) {
-    const words = h("div", "text");
-    plainMath(words, text);
-    mine.append(words);
+  let sending: HTMLElement | undefined;
+  if (!reserve) {
+    trouble = { id: "", text: "" };
+    // Show the prompt before the server has finished reading the records and starting the turn.
+    sending = h("div", "turn-live");
+    const mine = sentBubble(text);
+    const shown = sentPictures(going);
+    if (shown) mine.prepend(shown);
+    const others = going.filter((one) => !one.url).length;
+    if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
+    const wait = h("div", "live");
+    wait.append(h("i", "pulse"), "보내는 중");
+    sending.append(mine, wait);
+    body?.append(sending);
+    if (body) body.scrollTop = body.scrollHeight;
   }
-  const others = going.filter((one) => !one.url).length;
-  if (along.length || others) mine.append(h("div", "sent-note", [along.length ? "조각 " + along.length + "개" : "", others ? "파일 " + others + "개" : ""].filter(Boolean).join(", ") + "와 함께"));
-  const wait = h("div", "live");
-  wait.append(h("i", "pulse"), "보내는 중");
-  sending.append(mine, wait);
-  body?.append(sending);
-  if (body) body.scrollTop = body.scrollHeight;
-  box.disabled = true;
+  submitting.add(id);
+  checkingTurn.get(id)?.abort();
+  tune();
   try {
     const pieces = along.map(wire);
     const files = await wireFiles(going);
-    const { turn } = await post<{ turn: string }>("/api/send", { project: state.snap!.project.id, session: id, text, pieces, ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
-    sent = { session: id, text, pieces: along.map((piece) => piece.id), files: going, taken: false };
-    picked = []; // they went: the pictures stay in sight in the message, so their addresses are kept
-    // the session answers with that model from now on: it is its own. (A Gemini CLI session goes back to what the CLI
-    // is set to, so the choice stays as it was made, for the next message too.)
-    if (keepsModel(state.sessions.get(id)?.client ?? "codex")) wantModel = "";
-    drawPicked();
-    for (const piece of along) state.on.add(owner(piece.sessionId)?.id ?? piece.sessionId); // so that the line of what was sent is on the map
-    state.attached.clear();
-    drawBasket();
-    if (state.open === id) follow(id, turn);
-    window.setTimeout(() => void act.refresh(), 2500); // by then the map shows the session as at work, and the line of what was sent
+    const payload = { project, session: id, text, pieces, ...(files.length ? { files } : {}), ...(model ? { model } : {}) };
+    let turn: string | undefined;
+    if (reserve) {
+      const { followUp } = await post<{ followUp: FollowUp }>("/api/follow-up", payload);
+      followUps.set(id, followUp);
+    } else {
+      ({ turn } = await post<{ turn: string }>("/api/send", payload));
+      sent = { turn, text, pieces: along.map((piece) => piece.id), files: going, taken: false };
+    }
+    if (readDraft(id) === draft) saveDraft(id, "");
+    if (state.open === id) {
+      const current = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+      if (current?.value === draft) {
+        current.value = "";
+        current.dispatchEvent(new Event("input"));
+      }
+      if (box.isConnected) {
+        picked = picked.filter((one) => !going.includes(one));
+        if (reserve) for (const one of going) if (one.url) URL.revokeObjectURL(one.url);
+        if (wantModel === model && keepsModel(session.client)) wantModel = "";
+        for (const piece of along) state.attached.delete(piece.id);
+        drawPicked();
+        drawBasket();
+      }
+      if (turn) follow(id, turn);
+    }
+    for (const piece of along) state.on.add(owner(piece.sessionId)?.id ?? piece.sessionId);
+    window.setTimeout(() => void act.refresh(), 2500);
   } catch (error) {
-    sending.remove();
-    box.value = text;
-    state.drafts.set(id, text);
-    body?.append(h("div", "turn-error", "보내지 못했습니다: " + (error as Error).message));
-    if (body) body.scrollTop = body.scrollHeight;
+    sending?.remove();
+    if (state.open === id) {
+      const talk = part("talk");
+      talk?.append(h("div", "turn-error", (reserve ? "예약하지 못했습니다. " : "보내지 못했습니다. ") + (error as Error).message));
+      if (talk) talk.scrollTop = talk.scrollHeight;
+    }
+  } finally {
+    submitting.delete(id);
+    if (state.open === id) {
+      tune();
+      if (box.isConnected && document.activeElement === document.body) box.focus({ preventScroll: true });
+      void rejoin(id);
+    }
   }
-  box.disabled = false;
-  tune();
+}
+
+function composerCommands(id: string): ComposerCommand[] {
+  const session = state.sessions.get(id);
+  if (!session) return [];
+  const canFork = forks(session.client) && top(session);
+  const lastRequest = [...texts.values()].reverse().find((item) => item.sessionId === id && item.kind === "prompt" && !leftIds.has(item.id));
+  const unsupported = "이 세션에서 사용할 수 없습니다";
+  return [
+    { name: "/fork", label: "마지막 답에서 세션 포크", disabled: canFork ? forkBlocked(session, endAnswer) || undefined : unsupported,
+      run: () => pane().querySelector<HTMLButtonElement>(".chat-head .fork-end")?.click() },
+    { name: "/summary", label: "대화 요약을 바구니에 담기", disabled: !canFork ? unsupported : summarizing.has(id) ? "요약하는 중입니다" : undefined,
+      run: () => pane().querySelector<HTMLButtonElement>(".chat-head .sum-act")?.click() },
+    { name: "/terminal", label: "터미널 탭 열기", disabled: state.alone ? unsupported : undefined,
+      run: () => pane().querySelector<HTMLButtonElement>(".tabs .t-terminal")?.click() },
+    { name: "/redo", label: "마지막 요청 고쳐 보내기", disabled: !canFork ? unsupported : lastRequest ? undefined : "고칠 요청이 없습니다",
+      run: () => { if (lastRequest) void beginRedo(lastRequest); } },
+  ];
+}
+
+function drawFollowUp(id: string, queued: FollowUp | undefined) {
+  const row = pane().querySelector<HTMLElement>(".composer .follow-up");
+  if (!row) return;
+  row.hidden = !queued;
+  if (!queued) {
+    delete row.dataset.view;
+    row.replaceChildren();
+    return;
+  }
+  const view = queued.id + ":" + queued.status;
+  if (row.dataset.view === view) return;
+  row.dataset.view = view;
+  const label = queued.status === "failed" ? "예약 전송 실패" : queued.status === "sending" ? "예약 메시지 보내는 중" : "턴 종료 후 전송";
+  const attachments = [queued.pieces ? "조각 " + queued.pieces + "개" : "", queued.files ? "파일 " + queued.files + "개" : ""].filter(Boolean);
+  const details = h("details", "");
+  details.append(h("summary", "", [label, ...attachments].join(" · ")));
+  if (queued.text) details.append(h("div", "follow-up-text", queued.text));
+  if (queued.error) details.append(h("p", "turn-error", queued.error));
+  if (queued.status === "failed") details.open = true;
+  const cancel = h("button", "", "예약 취소");
+  cancel.type = "button";
+  cancel.hidden = queued.status === "sending";
+  cancel.onclick = async () => {
+    if (cancelling.has(id)) return;
+    cancelling.add(id);
+    checkingTurn.get(id)?.abort();
+    cancel.disabled = true;
+    try {
+      const { ok } = await post<{ ok: boolean }>("/api/follow-up/cancel", { session: id, id: queued.id });
+      if (ok && followUps.get(id)?.id === queued.id) followUps.delete(id);
+    } catch (error) {
+      if (state.open === id) part("talk")?.append(h("div", "turn-error", "예약을 취소하지 못했습니다. " + (error as Error).message));
+    } finally {
+      cancelling.delete(id);
+      cancel.disabled = false;
+      if (state.open === id) {
+        tune();
+        void rejoin(id);
+      }
+    }
+  };
+  row.replaceChildren(details, cancel);
 }
 
 function composer(form: HTMLFormElement, id: string) {
@@ -2213,10 +2332,17 @@ function composer(form: HTMLFormElement, id: string) {
   waitbar.type = "button";
   waitbar.hidden = true;
   const basket = h("div", "basket");
+  const reserved = h("div", "follow-up");
+  reserved.hidden = true;
+  reserved.setAttribute("aria-live", "polite");
+  const menu = h("div", "composer-menu");
+  menu.hidden = true;
   const row = h("div", "composer-row");
   const box = h("textarea", "");
   box.rows = 1;
-  const savedDraft = state.drafts.get(id) ?? "";
+  box.setAttribute("aria-label", "세션에 보낼 메시지");
+  box.setAttribute("aria-description", "@로 파일 경로를 찾고 /로 명령을 엽니다");
+  const savedDraft = readDraft(id);
   if (savedDraft) {
     box.value = savedDraft;
     requestAnimationFrame(() => {
@@ -2231,6 +2357,15 @@ function composer(form: HTMLFormElement, id: string) {
   later.onclick = () => void setToWait(id);
   const go = h("button", "go");
   go.type = "submit";
+  const stop = h("button", "stop-turn");
+  stop.type = "button";
+  stop.hidden = true;
+  stop.innerHTML = ICON.stop;
+  stop.title = "현재 턴 멈추기";
+  stop.setAttribute("aria-label", stop.title);
+  stop.onclick = () => {
+    if (live?.session === id) void post("/api/turn/stop", { turn: live.turn }).catch(() => {});
+  };
   const { clip, files, input } = attachParts(box);
   const foot = h("div", "composer-foot");
   const label = h("label", "model");
@@ -2243,11 +2378,18 @@ function composer(form: HTMLFormElement, id: string) {
   label.append(h("span", "", "모델"), select);
   foot.append(label);
   foot.hidden = true;
-  row.append(clip, box, later, go);
-  form.append(redoBar, waitbar, basket, files, row, foot, input);
+  row.append(clip, box, later, stop, go);
+  form.append(redoBar, waitbar, reserved, basket, files, row, foot, input, menu);
+  composerMenu(box, menu, {
+    async files(query, signal) {
+      const params = new URLSearchParams({ project: state.snap!.project.id, session: id, q: query });
+      const { paths } = await call<{ paths: string[] }>("/api/session/files?" + params, signal);
+      return paths;
+    },
+    commands: () => composerCommands(id),
+  });
   box.oninput = () => {
-    if (box.value) state.drafts.set(id, box.value);
-    else state.drafts.delete(id);
+    if (redo?.session !== id) saveDraft(id, box.value);
     box.style.height = "auto";
     box.style.height = Math.min(140, box.scrollHeight) + "px";
     tune();
@@ -2260,9 +2402,9 @@ function composer(form: HTMLFormElement, id: string) {
   };
   box.onkeydown = (event) => {
     // Enter sends, Shift+Enter breaks the line; an Enter that only settles a Hangul syllable does neither
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    form.requestSubmit();
+    if (!go.disabled) form.requestSubmit(go);
   };
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -2290,12 +2432,23 @@ function waitsBox(form: HTMLFormElement, session: Session) {
   form.onsubmit = (event) => event.preventDefault();
 }
 
-/** A turn this tool started in the session may still be under way (the page was reloaded, or the talk was closed): join it. */
+/** Learn what this server queued or started for this session, including from another window. */
 async function rejoin(id: string) {
+  const session = state.sessions.get(id);
+  if (state.bundle || !session || !talks(session.client) || !top(session) || checkingTurn.has(id) || submitting.has(id) || cancelling.has(id)) return;
+  const check = new AbortController();
+  checkingTurn.set(id, check);
   try {
-    const { turn } = await call<{ turn: string | null }>("/api/turn/active?session=" + encodeURIComponent(id));
-    if (turn && state.open === id && live?.turn !== turn) follow(id, turn);
-  } catch { /* nothing to join */ }
+    const { turn, followUp } = await call<{ turn: string | null; followUp?: FollowUp | null }>("/api/turn/active?session=" + encodeURIComponent(id), check.signal);
+    if (check.signal.aborted || state.open !== id) return;
+    if (followUp) followUps.set(id, followUp);
+    else followUps.delete(id);
+    if (turn && live?.session !== id) follow(id, turn);
+    else tune();
+  } catch { /* the next refresh can try again */ }
+  finally {
+    checkingTurn.delete(id);
+  }
 }
 
 // ---------- context: what a session took and gave, and what went along a line ----------
@@ -2474,9 +2627,9 @@ function redrawContext() {
 }
 
 function attachTerminalOutput(id: string, snippet: string) {
-  const prev = state.drafts.get(id) ?? pane().querySelector<HTMLTextAreaElement>(".composer textarea")?.value ?? "";
+  const prev = readDraft(id) || pane().querySelector<HTMLTextAreaElement>(".composer textarea")?.value || "";
   const next = prev ? prev.trimEnd() + "\n\n" + snippet : snippet;
-  state.drafts.set(id, next);
+  saveDraft(id, next);
   const area = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   if (area) {
     area.value = next;
@@ -2872,7 +3025,7 @@ async function startNew() {
     const made = await post<{ turn: string; session: string; cwd: string; project?: Project }>("/api/new", asked);
     box.value = "";
     picked = [];
-    sent = { session: made.session, text, pieces: [], files: going, taken: false };
+    sent = { turn: made.turn, text, pieces: [], files: going, taken: false };
     if (first) {
       // there is no map to put it on yet: its answer is shown here as it comes, and the map opens once its record is read
       starting = false;
@@ -3239,9 +3392,11 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     }
   }
   if (same) redrawConclusions(id);
-  if (same && live?.session === id) return; // the turn under way is being shown as it happens; the record is read when it ends
-  if (same && have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus) return;
-  if (quiet && same && body.scrollHeight - body.scrollTop - body.clientHeight > 80) return; // the user is reading further up: do not move the page under them
+  if (same && (live?.session === id || (have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus)
+    || (quiet && body.scrollHeight - body.scrollTop - body.clientHeight > 80))) {
+    void rejoin(id);
+    return;
+  }
   have = { id, count, updatedAt: session.updatedAt };
   concluded = conclusionsOf(id);
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
@@ -3257,7 +3412,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     }
     fill(body, session, items, false, focus, span, atTop);
     tune();
-    if (!same) void rejoin(id);
+    void rejoin(id);
   } catch (error) {
     body.replaceChildren(h("div", "stamp", "대화를 읽지 못했습니다: " + (error as Error).message));
   }

@@ -181,7 +181,8 @@ async function reach(path: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(path, init);
-  } catch {
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
     if (!net.down) { net.down = true; net.changed(); }
     throw new Error("서버에 닿지 않습니다");
   }
@@ -318,9 +319,9 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?
   if (text !== undefined) made.textContent = text;
   return made;
 }
-export async function call<T>(path: string): Promise<T> {
+export async function call<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (state.bundle) return answer(state.bundle, path) as T; // a bundle answers for itself, the way the server would
-  const response = await reach(path);
+  const response = await reach(path, signal ? { signal } : undefined);
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? String(response.status));
   return body as T;

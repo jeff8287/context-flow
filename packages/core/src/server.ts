@@ -19,9 +19,10 @@ import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
 import { askCodexOfHooks } from "./hooks.ts";
 import { makeBundle, maskBundle, type Spot } from "./bundle.ts";
 import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
+import { searchSessionFiles } from "./file-search.ts";
 import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
-import type { Client, Conclusion, Place, Project, Session, Transfer } from "./model.ts";
+import type { Client, Conclusion, FollowUp, Place, Project, Session, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectActivity, projectFor, readProjects, shown } from "./projects.ts";
@@ -138,11 +139,34 @@ function keyed(request: IncomingMessage): boolean {
 /** Pieces a plugin took to put in a prompt it is about to send (/api/take), held until it says whether that went. */
 interface Taken { waited: ReturnType<typeof takePending>; transfers: Transfer[]; timer: ReturnType<typeof setTimeout> }
 
+interface Outbound {
+  text: string;
+  pieces: Cut[];
+  files: unknown[];
+  model: unknown;
+}
+
+interface Reserved {
+  id: string;
+  project: string;
+  message: Outbound;
+  turn?: string;
+  error?: string;
+}
+
+const reservation = ({ id, message, turn, error }: Reserved): FollowUp => ({
+  id, text: message.text, pieces: message.pieces.length, files: message.files.length,
+  status: error ? "failed" : turn ? "sending" : "waiting",
+  ...(error ? { error } : {}),
+});
+
 /** checkout: the folder of the code this server runs, when the screen may bring the server and itself up to that code
  *  (update.ts). The server `cli.ts serve` starts is given it; the demo's and the tests' are not. */
 export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
+  const followUps = new Map<string, Reserved>();
+  const sending = new Set<string>();
   const takes = new Map<string, Taken>();
   const shells = createShellManager();
   const ptys = createPtyManager();
@@ -150,6 +174,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const upgradedSockets = new Set<Duplex>();
   const summarizing = new Set<string>(); // the sessions whose agent is writing a summary now
   let updating = false;
+  let closing = false;
   let bound = port;
   apiToken(); // made now, so that a plugin finds it as soon as the server is up
   // the first-run tour is offered by the server that knows the code it runs: its own process is started from there
@@ -202,11 +227,13 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     for (const path of grown(known, sizes)) heard({ where: "records", path });
   }, 1000);
   looking.unref();
+  const changed = () => { for (const screen of screens) nudge(screen); };
+  const activeTurn = (session: string) => [...turns.values()].find((turn) => turn.sessionId === session && !turn.done);
   /** A turn this server runs changes what its session is doing, and the server knows it before any record says so. */
   const follow = (turn: Turn) => {
-    for (const screen of screens) nudge(screen);
+    changed();
     turn.listen((event) => {
-      if (event.t === "ask" || event.t === "answered" || event.t === "done") for (const screen of screens) nudge(screen);
+      if (event.t === "ask" || event.t === "answered" || event.t === "done") changed();
     });
   };
   // wanted: a project (its id, a folder of it, or its name), or several put on one map (their ids, joined by commas)
@@ -242,6 +269,85 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   // A session can be on several maps that were read (its project alone, and beside another). The one read last knows
   // the most, so that is the one asked about a session or an item.
   const newestFirst = () => [...built.values()].sort((one, other) => other.snapshot.madeAt - one.snapshot.madeAt);
+
+  /** Both immediate and reserved messages take the same path to the client, including pieces waiting for its hook. */
+  const deliver = (session: Session, message: Outbound) => {
+    const now = Date.now();
+    for (const [id, turn] of turns) if (turn.done && now - turn.endedAt > 600_000) turns.delete(id);
+    const more = alongOf({ files: message.files, model: message.model });
+    const waited = takePending(session.id);
+    const transfers = [
+      ...waited.rows.map(({ block: _, ...row }) => row as Transfer),
+      ...message.pieces.map(({ transfer }) => ({ ...transfer, at: now })),
+    ];
+    let turn: Turn;
+    try {
+      turn = startTurn(session, withBlocks(message.text + more.note, [
+        ...waited.rows.map((row) => row.block),
+        ...message.pieces.map((piece) => pieceBlock(piece.block)),
+      ]), more.along);
+    } catch (error) {
+      waited.back();
+      throw error;
+    }
+    turns.set(turn.id, turn);
+    follow(turn);
+    const stop = turn.listen((event) => {
+      if (event.t === "prompt") return;
+      stop();
+      if (event.t === "done" && !event.ok) return waited.back();
+      waited.done();
+      appendTransfers(transfers);
+    });
+    return { turn, waited: waited.rows.length };
+  };
+
+  // The server also checks sessions that are busy outside this page. Run while a message is reserved even when
+  // no screen is open. An unsuccessful start stays visible so the person can recover the message before trying again.
+  let checkingFollowUps = false;
+  const checkFollowUps = async () => {
+    if (checkingFollowUps || updating || closing || !followUps.size) return;
+    checkingFollowUps = true;
+    const maps = new Map<string, Built | null>();
+    try {
+      for (const [id, entry] of [...followUps]) {
+        if (entry.turn || entry.error || sending.has(id) || activeTurn(id)) continue;
+        try {
+          if (!maps.has(entry.project)) maps.set(entry.project, await read(entry.project));
+          const session = maps.get(entry.project)?.snapshot.sessions.find((one) => one.id === id);
+          if (followUps.get(id) !== entry || closing || updating) continue;
+          if (!session || session.activity === "archived") throw new Error("이어 쓸 세션을 찾지 못했습니다");
+          if (session.activity === "running") continue;
+          if (session.client === "claude") {
+            const blocked = await claudeBlock();
+            if (blocked) throw new Error(blocked.error);
+          }
+          if (followUps.get(id) !== entry || closing || updating || activeTurn(id)) continue;
+          const { turn } = deliver(session, entry.message);
+          entry.turn = turn.id;
+          const stop = turn.listen((event) => {
+            if (event.t === "prompt") return;
+            stop();
+            if (event.t === "done" && !event.ok) {
+              entry.turn = undefined;
+              entry.error = event.error || "세션이 예약 메시지를 받지 못했습니다";
+            } else {
+              followUps.delete(id);
+            }
+            changed();
+          });
+        } catch (error) {
+          entry.error = error instanceof Error ? error.message : String(error);
+          changed();
+        }
+      }
+    } finally {
+      checkingFollowUps = false;
+    }
+  };
+  const checking = setInterval(() => void checkFollowUps(), 1500);
+  checking.unref();
+
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const send = (code: number, payload: unknown) => {
@@ -298,7 +404,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             return send(409, { error: error instanceof Error ? error.message : "Context Flow 플러그인을 설치하지 못했습니다." });
           }
         }
-        if (url.pathname === "/api/send") {
+        if (url.pathname === "/api/send" || url.pathname === "/api/follow-up") {
+          const reserve = url.pathname === "/api/follow-up";
           const text = typeof asked.text === "string" ? asked.text.trim() : "";
           const picked = Array.isArray(asked.pieces) ? (asked.pieces as Record<string, unknown>[]) : [];
           if (!text && brings(asked)) return send(400, { error: "붙인 것과 함께 보낼 말을 적어 주세요" });
@@ -306,39 +413,47 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           // Read the records again first: whether the session is at work somewhere else is only known from them.
           const made = await read(String(asked.project ?? ""));
           const session = made?.snapshot.sessions.find((one) => one.id === asked.session);
-          if (!session) return send(404, { error: "그런 세션이 없습니다" });
+          if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
           if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 이어 쓸 수 없습니다. " + CLIENT_NAME[session.client] + "에서 이어 써 주세요" });
-          const blocked = session.client === "claude" ? await claudeBlock() : undefined;
-          if (blocked) return send(blocked.status, { error: blocked.error });
-          if ([...turns.values()].some((turn) => turn.sessionId === session.id && !turn.done)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
-          if (session.activity === "running") return send(409, { error: "이 세션은 지금 다른 곳에서 작업 중입니다. 끝난 뒤에 보내 주세요" });
-          const now = Date.now();
-          for (const [id, turn] of turns) if (turn.done && now - turn.endedAt > 600_000) turns.delete(id);
-          const pieces = await cut(read, made!, picked, { sessionId: session.id, where: placeOf(made!, session) }, now);
-          if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
-          let more: ReturnType<typeof alongOf>;
-          try {
-            more = alongOf(asked);
-          } catch (error) {
-            return send(400, { error: String(error instanceof Error ? error.message : error) });
+          if (updating || closing) return send(409, { error: "서버를 다시 여는 중입니다. 잠시 뒤 다시 보내 주세요" });
+          if (followUps.has(session.id)) return send(409, { error: "이 세션에 이미 예약한 메시지가 있습니다" });
+          if (sending.has(session.id)) return send(409, { error: "앞서 보낸 말을 준비하는 중입니다" });
+          if (reserve && (session.activity === "archived" || session.origin === "subagent" || session.origin === "side")) {
+            return send(400, { error: "이 세션에는 메시지를 예약할 수 없습니다" });
           }
-          // What was set to wait for this session goes with this message too. It is taken here, before the client is
-          // started, so that the client's own hook finds nothing to add to the same message.
-          const waited = takePending(session.id);
-          const transfers = [...waited.rows.map(({ block: _, ...row }) => row as Transfer), ...pieces.map((piece) => piece.transfer)];
-          const turn = startTurn(session, withBlocks(text + more.note, [...waited.rows.map((row) => row.block), ...pieces.map((piece) => pieceBlock(piece.block))]), more.along);
-          turns.set(turn.id, turn);
-          follow(turn);
-          // The pieces are written down once the session has taken the message: when it begins to answer, or ends well.
-          let kept = false;
-          turn.listen((event) => {
-            if (kept || event.t === "prompt") return;
-            kept = true;
-            if (event.t === "done" && !event.ok) return waited.back();
-            waited.done();
-            appendTransfers(transfers);
-          });
-          return send(200, { turn: turn.id, waited: waited.rows.length });
+          sending.add(session.id);
+          try {
+            if (!reserve) {
+              if (activeTurn(session.id)) return send(409, { error: "이 세션은 앞서 보낸 말에 답하는 중입니다" });
+              if (session.activity === "running") return send(409, { error: "이 세션은 지금 다른 곳에서 작업 중입니다. 메시지를 예약해 주세요" });
+              const blocked = session.client === "claude" ? await claudeBlock() : undefined;
+              if (blocked) return send(blocked.status, { error: blocked.error });
+            }
+            const place = placeOf(made, session);
+            const pieces = await cut(read, made, picked, { sessionId: session.id, where: place }, Date.now());
+            if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
+            const message = { text, pieces, files: Array.isArray(asked.files) ? asked.files : [], model: asked.model };
+            if (reserve) {
+              const entry = { id: randomUUID(), project: place.project, message };
+              followUps.set(session.id, entry);
+              changed();
+              return send(200, { followUp: reservation(entry) });
+            }
+            const { turn, waited } = deliver(session, message);
+            return send(200, { turn: turn.id, waited });
+          } catch (error) {
+            return send(400, { error: error instanceof Error ? error.message : String(error) });
+          } finally {
+            sending.delete(session.id);
+          }
+        }
+        if (url.pathname === "/api/follow-up/cancel") {
+          const id = String(asked.session ?? "");
+          const entry = followUps.get(id);
+          if (!entry || entry.id !== asked.id || entry.turn) return send(200, { ok: false });
+          followUps.delete(id);
+          changed();
+          return send(200, { ok: true });
         }
         if (url.pathname === "/api/new") {
           // Begin a session with a first request, and the pieces picked for it. It is begun by its own client. Unless
@@ -687,7 +802,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (!checkout) return send(404, { error: "없습니다" });
           if (updating) return send(409, { error: "이미 업데이트하는 중입니다" });
           // starting the server again would stop the turns it runs: they are let finish first
-          if ([...turns.values()].some((turn) => !turn.done) || summarizing.size) return send(409, { error: "이 화면에서 돌리는 턴이 있습니다. 서버를 다시 띄우면 멈추므로, 끝난 뒤에 업데이트해 주세요" });
+          if ([...turns.values()].some((turn) => !turn.done) || summarizing.size || sending.size) return send(409, { error: "이 화면에서 돌리는 턴이 있습니다. 서버를 다시 띄우면 멈추므로, 끝난 뒤에 업데이트해 주세요" });
+          if ([...followUps.values()].some((entry) => !entry.error)) return send(409, { error: "예약 메시지가 있습니다. 전송이 끝난 뒤에 업데이트해 주세요" });
           updating = true;
           try {
             const done = await update(checkout);
@@ -794,6 +910,17 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         // What a client offers to answer with, for the box in which the model of a session's next message is chosen.
         const client = url.searchParams.get("client") ?? "";
         return send(200, { models: Object.hasOwn(CLIENT_NAME, client) ? await listModels(client as Client) : [] });
+      }
+      if (url.pathname === "/api/session/files") {
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면이나 키를 보인 프로그램만 묻습니다" });
+        const project = url.searchParams.get("project") ?? "";
+        const id = url.searchParams.get("session") ?? "";
+        const query = url.searchParams.get("q") ?? "";
+        const made = built.get(project) ?? await read(project);
+        const session = made?.snapshot.sessions.find((one) => one.id === id);
+        if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
+        const own = made.snapshot.projects?.find((one) => one.id === session.projectId) ?? made.snapshot.project;
+        return send(200, { paths: await searchSessionFiles(session, own, query) });
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.
@@ -959,8 +1086,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       if (url.pathname === "/api/turn/active") {
         // The turn this tool is running in a session, if any: a screen opened in the middle of one joins it.
         const id = url.searchParams.get("session") ?? "";
-        const turn = [...turns.values()].find((one) => one.sessionId === id && !one.done);
-        return send(200, { turn: turn?.id ?? null });
+        const turn = activeTurn(id)?.id ?? null;
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(200, { turn });
+        const entry = followUps.get(id);
+        return send(200, { turn, followUp: entry ? reservation(entry) : null });
       }
       if (url.pathname === "/api/events") {
         // Told when what a screen shows has changed: the records of its projects, what a client's process says it is
@@ -1110,6 +1239,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     upgradedSockets.clear();
   };
   const end = (code: number) => {
+    closing = true;
+    clearInterval(checking);
     for (const turn of turns.values()) if (!turn.done) turn.stop();
     shells.closeAll();
     closeSockets();
@@ -1123,6 +1254,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   return {
     ready,
     close: () => new Promise<void>((resolve) => {
+      closing = true;
+      clearInterval(checking);
       process.off("SIGINT", quit);
       process.off("SIGTERM", quit);
       clearInterval(tidying);

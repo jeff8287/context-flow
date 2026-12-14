@@ -563,8 +563,21 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .msg.was { color: var(--muted); font-size: 13px; }
 .msg.was.user { background: var(--hover); }
 .was-with { margin-top: 4px; color: var(--faint); font-size: 11.5px; }
-.composer { display: flex; flex-direction: column; gap: 8px; margin: 0 12px 12px; padding: 9px 9px 9px 14px; border: 1px solid var(--edge-strong); border-radius: 18px; }
+.composer { position: relative; container-type: inline-size; display: flex; flex-direction: column; gap: 8px; margin: 0 12px 12px; padding: 9px 9px 9px 14px; border: 1px solid var(--edge-strong); border-radius: 18px; }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.composer-menu { position: absolute; z-index: 3; inset: auto 0 calc(100% + 5px); max-height: min(40vh, 260px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--edge-strong); border-radius: 10px; background: var(--surface); }
+.composer-menu [role="listbox"] { margin: 0; padding: 0; list-style: none; }
+.composer-option { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 8px; overflow: hidden; border: 0; border-radius: 6px; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.composer-option[aria-selected="true"] { background: var(--press); }
+.composer-option[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.composer-option > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu-status { padding: 6px 8px; color: var(--muted); font-size: 12px; }
+.follow-up { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border: 1px solid var(--edge); border-radius: 8px; color: var(--muted); font-size: 12px; }
+.follow-up details { min-width: 0; flex: 1; }
+.follow-up summary, .follow-up > button { cursor: pointer; }
+.follow-up-text { max-height: 96px; padding-top: 5px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.follow-up > button { flex: none; padding: 0 2px; border: 0; background: transparent; text-decoration: underline; }
+.follow-up .turn-error { margin: 5px 0 0; }
 .basket { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 88px; overflow-y: auto; padding-right: 4px; }
 .basket-label { color: var(--faint); font-size: 11.5px; }
 .piece { display: inline-flex; align-items: center; height: 26px; overflow: hidden; border: 1px solid var(--edge-strong); border-left: 4px solid var(--c); border-radius: 8px; background: var(--side); }
@@ -603,13 +616,20 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .trace-hop.on::before { content: "↳ "; }
 .ctx-warn { color: #D0453F; font-size: 12px; line-height: 1.45; }
 .ctx-row button:disabled { opacity: .45; cursor: default; }
-.composer textarea { flex: 1; min-height: 24px; max-height: 120px; padding: 3px 0; border: 0; outline: 0; resize: none; background: transparent; }
+.composer textarea { flex: 1; min-width: 0; min-height: 24px; max-height: 120px; padding: 3px 0; border: 0; outline: 0; resize: none; background: transparent; }
 .composer textarea::placeholder { color: var(--faint); }
-.composer .go { flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--ink); color: var(--surface); }
-.composer .go svg { width: 16px; height: 16px; }
+.composer .go, .composer .stop-turn { flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--ink); color: var(--surface); }
+.composer .go svg, .composer .stop-turn svg { width: 16px; height: 16px; }
 .composer .go:disabled { opacity: .25; cursor: default; }
-.composer .go.stop { background: var(--c); color: var(--on-session); }
+.composer .go.reserve { width: auto; padding: 0 10px; border-radius: 15px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.composer .stop-turn { border: 1px solid var(--edge-strong); background: var(--surface); color: var(--ink); }
 .composer textarea:disabled { cursor: not-allowed; }
+@container (max-width: 290px) {
+  .composer-row { flex-wrap: wrap; gap: 6px; }
+  .composer-row textarea { order: -1; flex: 0 0 100%; }
+  .composer-row .go { margin-left: auto; }
+  .composer-row .later { padding-inline: 8px; }
+}
 .turn-live { display: flex; flex-direction: column; gap: 14px; }
 .steps { display: flex; flex-direction: column; gap: 3px; padding: 7px 11px; border: 1px solid var(--edge); border-radius: 10px; color: var(--muted); font-size: 12px; }
 .step { display: flex; gap: 8px; min-width: 0; }
