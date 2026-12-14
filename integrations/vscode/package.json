@@ -45,8 +45,18 @@
       },
       {
         "command": "contextFlow.openHub",
-        "title": "Context Flow: 웹 관제 허브 열기 (플로팅 채팅·터미널)",
+        "title": "Context Flow: 웹 관제 허브 열기 (고른 세션과 함께)",
         "icon": "$(globe)"
+      },
+      {
+        "command": "contextFlow.openSessionInHub",
+        "title": "Context Flow: 이 세션을 웹 관제 허브에서 열기",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "contextFlow.jumpToSession",
+        "title": "Context Flow: 세션으로 바로 가기",
+        "icon": "$(list-selection)"
       },
       {
         "command": "contextFlow.refresh",
@@ -75,21 +85,31 @@
           "group": "navigation@1"
         },
         {
-          "command": "contextFlow.openHub",
+          "command": "contextFlow.jumpToSession",
           "when": "view == contextFlow.sessions",
           "group": "navigation@2"
         },
         {
-          "command": "contextFlow.refresh",
+          "command": "contextFlow.openHub",
           "when": "view == contextFlow.sessions",
           "group": "navigation@3"
+        },
+        {
+          "command": "contextFlow.refresh",
+          "when": "view == contextFlow.sessions",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
         {
           "command": "contextFlow.focusOrResumeSession",
-          "when": "view == contextFlow.sessions && viewItem == session",
-          "group": "inline"
+          "when": "view == contextFlow.sessions && viewItem =~ /^session\\.(terminal|resume)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "contextFlow.openSessionInHub",
+          "when": "view == contextFlow.sessions && viewItem =~ /^session\\./",
+          "group": "inline@2"
         }
       ]
     },
@@ -113,6 +133,17 @@
           "default": 5,
           "minimum": 0,
           "description": "BizRouter 잔액 조회 간격(분). 0이면 자동 조회를 끕니다."
+        },
+        "contextFlow.notify": {
+          "type": "string",
+          "enum": ["needs", "all", "off"],
+          "enumDescriptions": [
+            "에이전트가 턴 도중에 허용이나 입력을 기다릴 때만 알립니다",
+            "턴을 마치고 다음 말을 기다릴 때도 알립니다",
+            "알리지 않습니다 (Activity Bar 배지만 셉니다)"
+          ],
+          "default": "needs",
+          "description": "세션이 응답을 기다리기 시작하면 VS Code 알림으로 알려 줍니다."
         }
       }
     }

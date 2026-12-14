@@ -1,7 +1,8 @@
-// 2D multi-project Context Flow graph map for the Orca sidebar panel.
+// 2D multi-project Context Flow graph map, drawn by the Orca sidebar panel and the VS Code / Cursor graph tab.
+// integrations/sync.mjs copies this file into both (orca/panel/graph.js, vscode/panel/graph.js): change it here.
 // Lays out sessions grouped by project zone (linked/shared components, untied urgency grid),
 // draws recorded/read/paste/waiting arrows and file-overlap ties with clickable hit targets,
-// explicit per-card action buttons ([↗ 터미널] / [▶ 열기] / [↗ 폴더]), and smooth pan/zoom.
+// explicit per-card action buttons ([↗ 터미널] / [▶ 열기] / [↗ 폴더] in Orca / [↗ 웹] in VS Code), and smooth pan/zoom.
 import { CLIENT } from "./web/words.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -301,14 +302,19 @@ function layoutProject(sessions, edges, overlaps, zoneMaxW) {
   return { spots, w: Math.max(W, maxX), h: Math.max(H, curY - CGAP) };
 }
 
+/** The button on a card. A session carries what its host can do with it: a terminal it runs in (Orca's terminal id, or
+ *  the name of a VS Code terminal), a CLI to resume, an Orca workspace to open, or (VS Code) only the web hub. */
 function actionFor(session, openingSid) {
   if (session.terminal || session.terminalName) return { label: "↗ 터미널", cls: "term" };
   if (!session.chat && session.resumable) {
     return { label: openingSid === session.id ? "여는 중…" : "▶ 열기", cls: "resume" };
   }
-  if (session.chat || session.url || session.hubUrl) return { label: "↗ 웹", cls: "chat" };
+  if (session.chat || session.workspaceId) return { label: "↗ 폴더", cls: "chat" };
+  if (session.web) return { label: "↗ 웹", cls: "chat" };
   return null;
 }
+
+const ACTION_WIDTH = { "↗ 터미널": 56, "여는 중…": 54, "↗ 웹": 38 };
 
 /** Create an interactive 2D graph controller mounted inside box (containing svg). */
 export function createGraph(box, svg, callbacks) {
@@ -945,7 +951,7 @@ export function createGraph(box, svg, callbacks) {
       sub.textContent = cutCols(`${SHAPE[s.client] ?? "•"} ${SHORT_CLIENT[s.client] ?? CLIENT[s.client] ?? s.client} · ${said}`, subMax);
 
       if (act) {
-        const bw = act.label === "↗ 터미널" ? 56 : act.label === "여는 중…" ? 54 : act.label === "▶ 열기" ? 46 : 38;
+        const bw = ACTION_WIDTH[act.label] ?? 46;
         const bx = W - bw - 6;
         const ag = el("g", { class: `g-node-act ${act.cls}`, "data-sid": s.id }, g);
         el("rect", { x: bx, y: 29, width: bw, height: 21, rx: 5, class: "g-act-bg" }, ag);

@@ -29,12 +29,60 @@ export function resumeCliOf(session) {
   return { command, cwd, resumable: Boolean(command) };
 }
 
+/** The web hub of the server (every project at work on one screen), opened on a session when one is given. */
+export const hubUrlOf = (base = flowUrl(), session = "") =>
+  flowUrl(base) + "/?projects=active" + (session ? "&session=" + encodeURIComponent(String(session)) : "");
+
+const AGENT_PROGRAMS = {
+  claude: "claude",
+  "@anthropic-ai/claude-code": "claude",
+  codex: "codex",
+  "@openai/codex": "codex",
+  gemini: "gemini",
+  "@google/gemini-cli": "gemini",
+  agy: "agy",
+};
+const unquote = (word) => String(word ?? "").replace(/^(['"])(.*)\1$/, "$2");
+
+/** The coding-agent CLI a terminal's command line starts, and the session it names when it resumes one by id:
+ *  { client, session } or null. Read from what VS Code's shell integration saw typed (or sent) in a terminal.
+ *  Leading variable assignments, env and npx/bunx/pnpx are passed over; a path to the program is read by its name. */
+export function agentCommandOf(commandLine) {
+  const words = String(commandLine ?? "").trim().split(/\s+/).filter(Boolean);
+  let at = 0;
+  const assignment = (word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word ?? "");
+  while (assignment(words[at])) at += 1;
+  if (words[at] === "env") {
+    at += 1;
+    while (assignment(words[at]) || /^-/.test(words[at] ?? "")) at += 1;
+  }
+  if (["npx", "bunx", "pnpx"].includes(words[at])) {
+    at += 1;
+    while (/^-/.test(words[at] ?? "")) at += 1;
+  }
+  const program = unquote(words[at]).replace(/@latest$/, "");
+  const client = AGENT_PROGRAMS[program] ?? AGENT_PROGRAMS[program.split("/").pop()];
+  if (!client) return null;
+  const rest = words.slice(at + 1).map(unquote);
+  const after = (...flags) => {
+    const where = rest.findIndex((word) => flags.includes(word));
+    const next = where === -1 ? "" : rest[where + 1] ?? "";
+    return next && !next.startsWith("-") ? next : null;
+  };
+  let session = null;
+  if (client === "claude") session = after("--resume", "-r", "--session-id");
+  else if (client === "codex") session = rest[0] === "resume" && rest[1] && !rest[1].startsWith("-") ? rest[1] : null;
+  else if (client === "gemini") session = after("--resume", "-r");
+  return { client, session };
+}
+
 const underPath = (child, parent) => {
   if (!child || !parent) return false;
   const a = String(child).replace(/\/+$/, "");
   const b = String(parent).replace(/\/+$/, "");
   return a === b || a.startsWith(b + "/");
 };
+const samePath = (one, other) => Boolean(one && other) && String(one).replace(/\/+$/, "") === String(other).replace(/\/+$/, "");
 
 const urgencyOf = (activity, needs, openInEditor) => {
   if (activity === "running" && needs) return 0;
@@ -57,23 +105,57 @@ function buildOwnerOf(snapSessions) {
   };
 }
 
-/** Match an open VS Code terminal to a session by title or client keyword inside the folder. */
-function matchTerminal(session, terminals = [], projectSessions = []) {
-  const clientTag = String(session.client || "").toLowerCase();
-  const titleLow = String(session.title || "").toLowerCase().slice(0, 18);
-  const openSameFolder = projectSessions.filter((s) => s.activity !== "archived" && (s.activity === "running" || s.activity === "waiting"));
-  for (let i = 0; i < terminals.length; i += 1) {
-    const term = terminals[i];
-    const tName = String(term?.name ?? "").toLowerCase();
-    const tCwd = term?.cwd ? String(term.cwd) : "";
-    if (titleLow && titleLow.length >= 4 && tName.includes(titleLow)) return { index: i, name: term.name };
-    if (tName.includes(session.id.slice(0, 8).toLowerCase())) return { index: i, name: term.name };
-    if (tCwd && underPath(tCwd, session.cwd || "")) {
-      if (clientTag && tName.includes(clientTag)) return { index: i, name: term.name };
-      if (openSameFolder.length === 1 && openSameFolder[0].id === session.id && tName.startsWith("cf:")) return { index: i, name: term.name };
-    }
+/** Which open terminal each session runs in: session id -> { index, name }. A terminal goes to one session at most.
+ *  terminals: { index, name, cwd, client?, since?, session? }, where client and since come from the command VS Code's
+ *  shell integration saw start in it (and not end yet), and session from the id that command resumed, or from this
+ *  extension having resumed the session there. Tried in turn, each with what is left:
+ *   1. the terminal names the session: it resumed it by id, or its name holds the id's first 8 characters;
+ *   2. the terminal's name holds the start of the session's title;
+ *   3. the terminal runs the session's CLI in the session's folder: of that CLI's sessions there, the first begun once
+ *      the command started, or else the one that wrote last (a CLI resumed from its own list);
+ *   4. (no shell integration) a terminal in the folder named for the CLI ("claude"), or one this extension opened
+ *      ("CF: …") while the session is the only one at work there. The latest sessions are given theirs first. */
+export function matchTerminals(sessions = [], terminals = []) {
+  const found = new Map();
+  const taken = new Set();
+  const live = sessions.filter((one) => one.activity !== "archived");
+  const latestFirst = [...live].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  const give = (session, term) => {
+    found.set(session.id, { index: term.index, name: term.name });
+    taken.add(term.index);
+  };
+  const free = (test) => terminals.find((term) => !taken.has(term.index) && test(term));
+  const nameOf = (term) => String(term?.name ?? "").toLowerCase();
+
+  for (const session of latestFirst) {
+    const id = String(session.id).toLowerCase();
+    const term = free((one) => one.session === session.id) ?? (id.length >= 8 ? free((one) => nameOf(one).includes(id.slice(0, 8))) : undefined);
+    if (term) give(session, term);
   }
-  return null;
+  for (const session of latestFirst) {
+    if (found.has(session.id)) continue;
+    const title = String(session.title ?? "").toLowerCase().slice(0, 18);
+    const term = title.length >= 4 ? free((one) => nameOf(one).includes(title)) : undefined;
+    if (term) give(session, term);
+  }
+  const running = terminals.filter((term) => term.client && !taken.has(term.index)).sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
+  for (const term of running) {
+    const theirs = live.filter((one) => !found.has(one.id) && one.client === term.client && samePath(one.cwd, term.cwd));
+    if (!theirs.length) continue;
+    const begun = term.since ? theirs.filter((one) => (one.startedAt ?? 0) >= term.since - 10_000).sort((a, b) => a.startedAt - b.startedAt) : [];
+    give(begun[0] ?? theirs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0], term);
+  }
+  for (const session of latestFirst) {
+    if (found.has(session.id)) continue;
+    const client = String(session.client ?? "").toLowerCase();
+    const atWork = live.filter((one) => samePath(one.cwd, session.cwd) && (one.activity === "running" || one.activity === "waiting"));
+    const term = free((one) => !one.client && one.cwd && underPath(one.cwd, session.cwd || "") && (
+      (client && nameOf(one).includes(client))
+      || (atWork.length === 1 && atWork[0].id === session.id && nameOf(one).startsWith("cf:"))
+    ));
+    if (term) give(session, term);
+  }
+  return found;
 }
 
 /** Read and shape the single or multi-project Context Flow map across open VS Code workspace folders. */
@@ -144,6 +226,9 @@ export async function readMultiMap({ folders = [], focusedPath = "", scope = "al
   const perProject = multi ? Math.max(6, Math.floor(42 / loaded.length)) : MOST;
   const picked = [];
   const seenSession = new Set();
+  const topsOf = (group) => group.snap.sessions.filter((one) => one.activity !== "archived" && one.origin !== "subagent" && one.origin !== "side");
+  // a terminal runs one session, whichever project it is of: matched across every project at once
+  const terminalOf = matchTerminals([...new Map(loaded.flatMap(topsOf).map((one) => [one.id, one])).values()], terminals);
 
   for (const group of loaded) {
     const staleSet = new Set();
@@ -152,11 +237,14 @@ export async function readMultiMap({ folders = [], focusedPath = "", scope = "al
         for (const sid of c.old) staleSet.add(sid);
       }
     }
-    const projTops = group.snap.sessions.filter((one) => one.activity !== "archived" && one.origin !== "subagent" && one.origin !== "side");
+    const projTops = topsOf(group);
     const candidates = projTops
       .filter((one) => !seenSession.has(one.id))
       .map((one) => {
-        const term = matchTerminal(one, terminals, projTops);
+        const term = terminalOf.get(one.id) ?? null;
+        // a session at work with no terminal here runs somewhere else (another terminal app, Orca): resuming it here
+        // would run it twice, so it is offered on the web hub instead
+        const resumable = Boolean(!term && RESUME_CLI[one.client] && one.activity !== "running");
         const quietRaw = one.activity === "running" && !one.needs
           ? Math.max(0, Math.floor(((group.snap.madeAt ?? Date.now()) - one.updatedAt) / 60_000))
           : 0;
@@ -180,7 +268,8 @@ export async function readMultiMap({ folders = [], focusedPath = "", scope = "al
             terminalName: term?.name ?? null,
             projectId: group.project.id,
             projectName: group.project.name,
-            resumable: Boolean(!term && RESUME_CLI[one.client]),
+            resumable,
+            web: !term && !resumable,
           },
         };
       });
@@ -366,7 +455,7 @@ export async function readMultiMap({ folders = [], focusedPath = "", scope = "al
     project: { id: primary.project.id, name: primary.project.name },
     projects: projectsInfo,
     url: reach.base + "/?project=" + webIds.split(",").map(encodeURIComponent).join(","),
-    hubUrl: reach.base + "/?projects=active",
+    hubUrl: hubUrlOf(reach.base),
     sessions,
     links: [...linkMap.values()],
     waiting: [...waitMap.values()],

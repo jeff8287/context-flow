@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   addBasket,
+  agentCommandOf,
   cancelQueue,
+  hubUrlOf,
+  matchTerminals,
   queueToSession,
   readBasket,
   readItems,
@@ -145,6 +148,7 @@ async function startMockServer(now) {
     if (req.method === "GET" && url.pathname === "/api/events") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       res.write(": ok\n\n");
+      res.project = url.searchParams.get("project") ?? "";
       sseResponses.add(res);
       req.on("close", () => sseResponses.delete(res));
       return;
@@ -210,6 +214,13 @@ async function startMockServer(now) {
   return {
     base: `http://127.0.0.1:${port}`,
     calls,
+    fixture,
+    /** The projects the open streams follow. */
+    following: () => [...sseResponses].map((r) => r.project).filter(Boolean).sort(),
+    /** Tell the streams of a project that it changed, as the server does when its records change. */
+    changed: (project) => {
+      for (const r of sseResponses) if (r.project === project) r.write("data: " + JSON.stringify({ t: "changed" }) + "\n\n");
+    },
     close: () => {
       for (const r of sseResponses) r.end();
       return new Promise((resolve) => server.close(resolve));
@@ -322,32 +333,81 @@ test("readMultiMap and VS Code core helpers aggregate multi-project maps, links,
   assert.equal(trace.steps.length, 1);
 });
 
-test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS Code terminal focus/resume", async (t) => {
-  const mock = await startMockServer(Date.now());
-  const commands = new Map();
-  const secretsStore = new Map();
-  const globalStore = new Map();
-  const createdTerminals = [];
-  const externalUrls = [];
-  const postedMessages = [];
-  let webviewMessageHandler = null;
-  let treeProvider = null;
+test("agentCommandOf reads the agent CLI a terminal command starts, and the session it resumes by id", () => {
+  assert.deepEqual(agentCommandOf("claude"), { client: "claude", session: null });
+  assert.deepEqual(agentCommandOf("claude --resume 'c-1'"), { client: "claude", session: "c-1" });
+  assert.deepEqual(agentCommandOf("claude -r c-2 --verbose"), { client: "claude", session: "c-2" });
+  assert.deepEqual(agentCommandOf("codex resume 'x-1'"), { client: "codex", session: "x-1" });
+  assert.deepEqual(agentCommandOf("codex resume --last"), { client: "codex", session: null });
+  assert.deepEqual(agentCommandOf("gemini --resume g-1"), { client: "gemini", session: "g-1" });
+  assert.deepEqual(agentCommandOf("FOO=1 env BAR=2 /usr/local/bin/codex"), { client: "codex", session: null });
+  assert.deepEqual(agentCommandOf("npx -y @openai/codex@latest"), { client: "codex", session: null });
+  assert.deepEqual(agentCommandOf("agy"), { client: "agy", session: null });
+  for (const other of ["", "ls -la", "git commit -m claude", "claudette", "npm test"]) assert.equal(agentCommandOf(other), null, other);
+});
 
-  const existingTerm = {
-    name: "claude — Alpha Server Fix",
-    creationOptions: { cwd: "/work/alpha" },
-    exitStatus: undefined,
-    shownCalls: 0,
-    show(preserveFocus) {
-      this.shownCalls += 1;
-      this.lastPreserveFocus = preserveFocus;
-    },
+test("hubUrlOf opens every project at work on the web hub, on a session when one is picked", () => {
+  assert.equal(hubUrlOf("http://127.0.0.1:8801/"), "http://127.0.0.1:8801/?projects=active");
+  assert.equal(hubUrlOf("http://127.0.0.1:8801", "a b/c"), "http://127.0.0.1:8801/?projects=active&session=a%20b%2Fc");
+});
+
+test("matchTerminals gives each terminal to one session: by id, by title, by the CLI shell integration saw start in the folder, by the CLI's name", () => {
+  const now = 1_000_000_000;
+  const sessions = [
+    { id: "aaaaaaaa-1", title: "Fix the parser", client: "claude", activity: "running", cwd: "/w", startedAt: now - 60_000, updatedAt: now - 1_000 },
+    { id: "bbbbbbbb-2", title: "Old claude talk", client: "claude", activity: "idle", cwd: "/w", startedAt: now - 9e6, updatedAt: now - 5e6 },
+    { id: "cccccccc-3", title: "Codex in w", client: "codex", activity: "waiting", cwd: "/w", startedAt: now - 3e6, updatedAt: now - 2e6 },
+    { id: "dddddddd-4", title: "Codex begun now", client: "codex", activity: "running", cwd: "/w", startedAt: now + 2_000, updatedAt: now + 9_000 },
+    { id: "eeeeeeee-5", title: "Gemini elsewhere", client: "gemini", activity: "running", cwd: "/v", startedAt: now - 1e6, updatedAt: now - 1e5 },
+    { id: "ffffffff-6", title: "Archived claude", client: "claude", activity: "archived", cwd: "/w", startedAt: now, updatedAt: now },
+  ];
+  // shell integration saw "codex" start in /w at now: the codex session begun after that is the one it runs
+  const terminals = [
+    { index: 0, name: "zsh", cwd: "/w", client: "codex", since: now },
+    { index: 1, name: "zsh", cwd: "/w", client: "claude", since: now - 9e6, session: "bbbbbbbb-2" },
+    { index: 2, name: "Fix the parser — claude", cwd: "/w" },
+    { index: 3, name: "gemini", cwd: "/v" },
+    { index: 4, name: "zsh", cwd: "/w" },
+  ];
+  const found = matchTerminals(sessions, terminals);
+  assert.deepEqual(Object.fromEntries([...found].map(([id, t]) => [id, t.index])), {
+    "bbbbbbbb-2": 1,
+    "aaaaaaaa-1": 2,
+    "dddddddd-4": 0,
+    "eeeeeeee-5": 3,
+  });
+  // a CLI resumed from its own list (no id, begun long ago): the session of that CLI there that wrote last
+  const resumed = matchTerminals(sessions.slice(2, 3), [{ index: 0, name: "zsh", cwd: "/w/", client: "codex", since: now }]);
+  assert.equal(resumed.get("cccccccc-3")?.index, 0);
+  // a terminal goes to one session only, and one that runs another CLI is not given by its folder alone
+  const once = matchTerminals(sessions.slice(0, 2), [{ index: 0, name: "claude", cwd: "/w" }]);
+  assert.deepEqual([...once.keys()], ["aaaaaaaa-1"]);
+  assert.equal(matchTerminals(sessions.slice(0, 1), [{ index: 0, name: "claude", cwd: "/w", client: "codex", since: now }]).size, 0);
+});
+
+function mockVscodeFor(mock, { notify = "needs" } = {}) {
+  const seen = {
+    commands: new Map(),
+    createdTerminals: [],
+    externalUrls: [],
+    postedMessages: [],
+    told: [],
+    answers: [],
+    picks: [],
+    webviewMessageHandler: null,
+    treeProvider: null,
+    selectionHandler: null,
+    shellStart: [],
+    shellEnd: [],
   };
-
-  const mockVscode = {
+  const emitter = (list) => (fn) => { list.push(fn); return { dispose() {} }; };
+  const treeView = { badge: undefined, dispose() {}, onDidChangeSelection: (fn) => { seen.selectionHandler = fn; return { dispose() {} }; } };
+  const vscode = {
     ViewColumn: { One: 1 },
     StatusBarAlignment: { Right: 2 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ThemeIcon: class { constructor(id, color) { this.id = id; this.color = color; } },
+    ThemeColor: class { constructor(id) { this.id = id; } },
     Uri: {
       file: (p) => ({ scheme: "file", fsPath: p, toString: () => `file://${p}` }),
       parse: (s) => ({ toString: () => s }),
@@ -367,15 +427,18 @@ test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS C
     workspace: {
       workspaceFolders: [{ uri: { fsPath: "/work/alpha" } }, { uri: { fsPath: "/work/beta" } }],
       getConfiguration: () => ({
-        get: (k) => (k === "serverUrl" ? mock.base : k === "bizrouterMinutes" ? 0 : undefined),
+        get: (k) => (k === "serverUrl" ? mock.base : k === "bizrouterMinutes" ? 0 : k === "notify" ? notify : undefined),
       }),
       getWorkspaceFolder: () => ({ uri: { fsPath: "/work/alpha" } }),
     },
     window: {
       activeTextEditor: null,
-      terminals: [existingTerm],
+      activeTerminal: null,
+      state: { focused: true },
+      terminals: [],
+      treeView,
       createStatusBarItem: () => ({ text: "", tooltip: "", command: "", show() {} }),
-      registerTreeDataProvider: (_id, prov) => { treeProvider = prov; return { dispose() {} }; },
+      createTreeView: (_id, { treeDataProvider }) => { seen.treeProvider = treeDataProvider; return treeView; },
       createTerminal: ({ name, cwd }) => {
         const term = {
           name,
@@ -383,13 +446,17 @@ test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS C
           exitStatus: undefined,
           sentTexts: [],
           shown: 0,
-          show() { this.shown += 1; },
+          show(preserveFocus) { this.shown += 1; this.lastPreserveFocus = preserveFocus; },
           sendText(cmd, addNewline) { this.sentTexts.push({ cmd, addNewline }); },
         };
-        createdTerminals.push(term);
-        mockVscode.window.terminals.push(term);
+        seen.createdTerminals.push(term);
+        vscode.window.terminals.push(term);
         return term;
       },
+      showInformationMessage: async (words, ...choices) => { seen.told.push({ words, choices }); return seen.answers.shift(); },
+      showQuickPick: async (items) => { seen.picks.push(items); return items[0]; },
+      onDidStartTerminalShellExecution: emitter(seen.shellStart),
+      onDidEndTerminalShellExecution: emitter(seen.shellEnd),
       createWebviewPanel: (_type, title) => ({
         title,
         revealCalls: 0,
@@ -399,42 +466,63 @@ test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS C
           cspSource: "vscode-webview://mock",
           html: "",
           asWebviewUri: (uri) => uri,
-          postMessage: async (msg) => { postedMessages.push(msg); return true; },
-          onDidReceiveMessage: (fn) => { webviewMessageHandler = fn; return { dispose() {} }; },
+          postMessage: async (msg) => { seen.postedMessages.push(msg); return true; },
+          onDidReceiveMessage: (fn) => { seen.webviewMessageHandler = fn; return { dispose() {} }; },
         },
       }),
     },
     commands: {
-      registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; },
+      registerCommand: (id, fn) => { seen.commands.set(id, fn); return { dispose() {} }; },
     },
     env: {
-      openExternal: async (uri) => { externalUrls.push(uri.toString()); return true; },
+      openExternal: async (uri) => { seen.externalUrls.push(uri.toString()); return true; },
     },
   };
-
-  const mockContext = {
+  const store = new Map();
+  const context = {
     subscriptions: [],
-    secrets: {
-      get: async (k) => secretsStore.get(k),
-      store: async (k, v) => { secretsStore.set(k, v); },
-      delete: async (k) => { secretsStore.delete(k); },
-    },
-    globalState: {
-      get: (k) => globalStore.get(k),
-      update: async (k, v) => { globalStore.set(k, v); },
+    secrets: { get: async (k) => store.get(k), store: async (k, v) => { store.set(k, v); }, delete: async (k) => { store.delete(k); } },
+    globalState: { get: (k) => store.get("g:" + k), update: async (k, v) => { store.set("g:" + k, v); } },
+  };
+  return { vscode, context, seen };
+}
+
+const until = async (what, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await what()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+};
+
+test("activateExtension wires the Activity Bar view, the WebviewPanel's requests, and VS Code terminal focus/resume", async (t) => {
+  const mock = await startMockServer(Date.now());
+  const { vscode, context, seen } = mockVscodeFor(mock);
+  const existingTerm = {
+    name: "claude — Alpha Server Fix",
+    creationOptions: { cwd: "/work/alpha" },
+    exitStatus: undefined,
+    shownCalls: 0,
+    show(preserveFocus) {
+      this.shownCalls += 1;
+      this.lastPreserveFocus = preserveFocus;
     },
   };
-
+  vscode.window.terminals.push(existingTerm);
   t.after(async () => {
     deactivateExtension();
     await mock.close();
   });
 
-  await activateExtension(mockVscode, mockContext);
-  assert.ok(treeProvider, "Activity Bar TreeDataProvider registered");
+  await activateExtension(vscode, context);
+  const { commands, treeProvider } = { commands: seen.commands, treeProvider: seen.treeProvider };
+  assert.ok(treeProvider, "Activity Bar tree view created");
   for (const id of [
     "contextFlow.openGraph",
     "contextFlow.openHub",
+    "contextFlow.openSessionInHub",
+    "contextFlow.jumpToSession",
     "contextFlow.refresh",
     "contextFlow.focusOrResumeSession",
     "contextFlow.refreshBizRouter",
@@ -442,18 +530,35 @@ test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS C
   ]) {
     assert.ok(commands.has(id), `registered command ${id}`);
   }
+  // every command the extension registers is declared in its package.json, and every one declared is registered
+  const declared = JSON.parse(readFileSync(new URL("../vscode/package.json", import.meta.url), "utf8")).contributes.commands.map((one) => one.command);
+  assert.deepEqual([...commands.keys()].sort(), [...declared].sort());
 
-  const projectNodes = await treeProvider.getChildren();
-  assert.equal(projectNodes.length, 2);
-  const alphaItem = treeProvider.getTreeItem(projectNodes[0]);
+  // the view: the latest sessions across the projects, then each project with what waits for an answer and what is at work
+  const roots = await treeProvider.getChildren();
+  assert.deepEqual(roots.map((one) => one.kind), ["recent", "project", "project"]);
+  const recentItem = treeProvider.getTreeItem(roots[0]);
+  assert.equal(recentItem.label, "최근 세션");
+  const recentNodes = await treeProvider.getChildren(roots[0]);
+  assert.equal(recentNodes.length, 4);
+  assert.equal(recentNodes[0].session.id, "s-a-term");
+  assert.match(treeProvider.getTreeItem(recentNodes[0]).description, /^alpha · 허용 기다림 · 터미널$/);
+
+  const alphaItem = treeProvider.getTreeItem(roots[1]);
   assert.equal(alphaItem.label, "alpha");
-  assert.match(alphaItem.description, /응답 필요 1/);
+  assert.match(alphaItem.description, /응답 필요 1 · 작업 중 1/);
+  const betaItem = treeProvider.getTreeItem(roots[2]);
+  assert.match(betaItem.description, /응답 필요 1/);
+  // the badge counts every session waiting for an answer: alpha's asking for leave, beta's done and waiting
+  assert.deepEqual(vscode.window.treeView.badge, { value: 2, tooltip: "응답 필요 2" });
 
-  const sessionNodes = await treeProvider.getChildren(projectNodes[0]);
-  assert.equal(sessionNodes.length, 3);
-  assert.equal(sessionNodes[0].session.id, "s-a-term");
-  const firstSessionItem = treeProvider.getTreeItem(sessionNodes[0]);
-  assert.equal(firstSessionItem.command.command, "contextFlow.openGraph");
+  const sessionNodes = await treeProvider.getChildren(roots[1]);
+  assert.deepEqual(sessionNodes.map((one) => one.session.id), ["s-a-term", "s-a-quiet", "s-a-idle"]);
+  const items = sessionNodes.map((one) => treeProvider.getTreeItem(one));
+  assert.deepEqual(items.map((one) => one.contextValue), ["session.terminal", "session.web", "session.resume"]);
+  assert.equal(new Set([recentItem.id, ...items.map((one) => one.id), treeProvider.getTreeItem(recentNodes[0]).id]).size, 5, "every item has an id of its own");
+  assert.equal(items[0].command.command, "contextFlow.openGraph");
+  assert.equal(items[0].iconPath.id, "bell-dot");
 
   const webPanel = await commands.get("contextFlow.openGraph")("s-a-idle");
   assert.match(webPanel.webview.html, /window\.__CF_INITIAL_SESSION__ = "s-a-idle"/);
@@ -462,23 +567,108 @@ test("activateExtension wires Activity Bar tree, WebviewPanel messages, and VS C
   // Re-opening singleton reveals panel & posts selectSession event
   await commands.get("contextFlow.openGraph")("s-b-wait");
   assert.equal(webPanel.revealCalls, 1);
-  assert.deepEqual(postedMessages.at(-1), { type: "event", name: "selectSession", payload: { id: "s-b-wait" } });
+  assert.deepEqual(seen.postedMessages.at(-1), { type: "event", name: "selectSession", payload: { id: "s-b-wait" } });
 
-  // Simulated Webview messages: map.read, focus existing terminal, resume idle CLI session, openExternal
-  await webviewMessageHandler({ type: "request", id: "r1", name: "map.read", input: { scope: "all" } });
-  const mapResp = postedMessages.find((m) => m.id === "r1");
+  // Simulated Webview messages: map.read, focus existing terminal, resume idle CLI session, the web hub
+  const ask = async (id, name, input) => {
+    await seen.webviewMessageHandler({ type: "request", id, name, input });
+    return seen.postedMessages.find((m) => m.id === id);
+  };
+  const mapResp = await ask("r1", "map.read", { scope: "all" });
   assert.equal(mapResp.ok, true);
   assert.equal(mapResp.result.sessions.length, 4);
+  assert.equal(mapResp.result.sessions.find((s) => s.id === "s-a-quiet").web, true);
 
-  await webviewMessageHandler({ type: "request", id: "r2", name: "focus", input: { session: "s-a-term" } });
+  assert.equal((await ask("r2", "focus", { session: "s-a-term" })).result.focused, true);
   assert.equal(existingTerm.shownCalls, 1);
-  assert.equal(postedMessages.find((m) => m.id === "r2").result.focused, true);
+  assert.equal(existingTerm.lastPreserveFocus, false, "the terminal takes the focus, to be typed in");
 
-  await webviewMessageHandler({ type: "request", id: "r3", name: "session.resume", input: { session: "s-a-idle" } });
-  assert.equal(createdTerminals.length, 1);
-  assert.deepEqual(createdTerminals[0].sentTexts[0], { cmd: "codex resume 's-a-idle'", addNewline: true });
-  assert.equal(postedMessages.find((m) => m.id === "r3").result.resumed, true);
+  assert.equal((await ask("r3", "session.resume", { session: "s-a-idle" })).result.resumed, true);
+  assert.equal(seen.createdTerminals.length, 1);
+  assert.deepEqual(seen.createdTerminals[0].sentTexts[0], { cmd: "codex resume 's-a-idle'", addNewline: true });
 
-  await webviewMessageHandler({ type: "request", id: "r4", name: "openExternal", input: { url: `${mock.base}/?projects=active` } });
-  assert.equal(externalUrls[0], `${mock.base}/?projects=active`);
+  // a session at work elsewhere is not resumed a second time here: it opens on the web hub
+  const quiet = (await ask("r4", "focus", { session: "s-a-quiet" })).result;
+  assert.deepEqual([quiet.opened, quiet.resumed], [true, false]);
+  assert.equal(seen.externalUrls.at(-1), `${mock.base}/?projects=active&session=s-a-quiet`);
+  assert.equal(seen.createdTerminals.length, 1);
+
+  // the hub button: on the session picked last (in the panel here), or on none
+  await ask("r5", "select", { session: "s-b-wait" });
+  await commands.get("contextFlow.openHub")();
+  assert.equal(seen.externalUrls.at(-1), `${mock.base}/?projects=active&session=s-b-wait`);
+  seen.selectionHandler({ selection: [recentNodes[0]] });
+  await commands.get("contextFlow.openSessionInHub")();
+  assert.equal(seen.externalUrls.at(-1), `${mock.base}/?projects=active&session=s-a-term`);
+  assert.equal((await ask("r6", "hub.open", {})).result.url, `${mock.base}/?projects=active`);
+
+  // jumping: the sessions waiting for an answer come first, and the one picked is gone to
+  const jumped = await commands.get("contextFlow.jumpToSession")();
+  assert.deepEqual(seen.picks[0].map((one) => one.session.id), ["s-a-term", "s-b-wait", "s-a-quiet", "s-a-idle"]);
+  assert.equal(jumped.focused, true);
+  assert.equal(existingTerm.shownCalls, 2);
+});
+
+test("the extension follows each project's stream, redraws on what changed, and tells of a session newly waiting for an answer", async (t) => {
+  const mock = await startMockServer(Date.now());
+  const { vscode, context, seen } = mockVscodeFor(mock);
+  t.after(async () => {
+    deactivateExtension();
+    await mock.close();
+  });
+  const api = await activateExtension(vscode, context);
+  await seen.treeProvider.getChildren();
+  assert.ok(await until(() => mock.following().join() === "proj-a,proj-b"), "a stream for each project on the map");
+  assert.equal(seen.told.length, 0, "what waits at the first reading is not told of");
+  let redrawn = 0;
+  api.treeProvider.onDidChangeTreeData(() => { redrawn += 1; });
+
+  // beta's session comes to ask for leave in the middle of a turn: its project's stream says so
+  Object.assign(mock.fixture.snapB.sessions[0], { activity: "running", needs: "approval", updatedAt: Date.now() });
+  seen.answers.push("웹 허브에서 열기");
+  mock.changed("proj-b");
+  assert.ok(await until(() => seen.told.length === 1), "told once");
+  assert.match(seen.told[0].words, /\[beta\] Beta WebSocket UI — 허용 기다림/);
+  assert.deepEqual(seen.told[0].choices, ["웹 허브에서 열기", "지도에서 보기"]);
+  assert.ok(redrawn >= 1, "the view was redrawn");
+  assert.deepEqual(vscode.window.treeView.badge, { value: 2, tooltip: "응답 필요 2" });
+  // the answer chosen goes there: beta's session is at work with no terminal here, so the web hub
+  assert.ok(await until(() => seen.externalUrls.at(-1) === `${mock.base}/?projects=active&session=s-b-wait`));
+
+  // told once, not again while it still waits
+  mock.changed("proj-b");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(seen.told.length, 1);
+
+  // a codex the person starts in a terminal of alpha: shell integration says so, and the session is found running there
+  const term = { name: "zsh", creationOptions: {}, shellIntegration: { cwd: { fsPath: "/work/alpha" } }, exitStatus: undefined, shown: 0, show() { this.shown += 1; } };
+  vscode.window.terminals.push(term);
+  for (const fn of seen.shellStart) fn({ terminal: term, execution: { commandLine: { value: "codex" }, cwd: { fsPath: "/work/alpha" } } });
+  await api.refresh();
+  const roots = await seen.treeProvider.getChildren();
+  const alpha = await seen.treeProvider.getChildren(roots.find((one) => one.project?.id === "proj-a"));
+  const codex = alpha.find((one) => one.session.id === "s-a-idle").session;
+  assert.equal(codex.terminalName, "zsh");
+  assert.equal((await api.focusOrResumeSession("s-a-idle")).focused, true);
+  assert.equal(term.shown, 1);
+  // the codex ends there: the terminal is no longer its
+  for (const fn of seen.shellEnd) fn({ terminal: term, execution: { commandLine: { value: "codex" } } });
+  await api.refresh();
+  const again = (await api.handleRequest("map.read", { scope: "all" })).sessions.find((s) => s.id === "s-a-idle");
+  assert.deepEqual([again.terminalName, again.resumable], [null, true]);
+});
+
+test("the extension tells of nothing when asked not to, but still counts what waits on the badge", async (t) => {
+  const mock = await startMockServer(Date.now());
+  const { vscode, context, seen } = mockVscodeFor(mock, { notify: "off" });
+  t.after(async () => {
+    deactivateExtension();
+    await mock.close();
+  });
+  const api = await activateExtension(vscode, context);
+  await seen.treeProvider.getChildren();
+  Object.assign(mock.fixture.snapB.sessions[0], { activity: "running", needs: "input" });
+  await api.refresh();
+  assert.equal(seen.told.length, 0);
+  assert.deepEqual(vscode.window.treeView.badge, { value: 2, tooltip: "응답 필요 2" });
 });

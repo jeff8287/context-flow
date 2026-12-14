@@ -1,4 +1,5 @@
 // The time flow in the panel: the screen's time drawer (packages/web/src/lanes.ts), drawn into the panel's narrow room.
+// The Orca panel and the VS Code / Cursor graph tab draw it alike: integrations/sync.mjs copies this file into both.
 // What is drawn is worked out by the screen's own modules, copied beside this file by integrations/sync.mjs: the axis
 // with idle time folded, a lane's stretches of work and marks, how much of a lane is kept by its room, where context
 // crossed between sessions, the white line. It zooms along time only: Alt or Ctrl and the wheel about the pointer,

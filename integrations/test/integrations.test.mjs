@@ -1,7 +1,8 @@
-// The Orca and the Herdr plugin carry their own copies of the files they share, and read BizRouter's balance the same
-// way: from a stand-in that answers as BizRouter's /billing does, since a test has no key of its own.
+// The Orca and the Herdr plugin and the VS Code / Cursor extension carry their own copies of the files they share, and
+// read BizRouter's balance the same way: from a stand-in that answers as BizRouter's /billing does, since a test has no
+// key of its own.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -29,6 +30,26 @@ test("each plugin's copy of the screen's modules is the module with its types ta
   const way = await import("../herdr/lib/web/way.mjs");
   const rows = way.wayOf({ piece: { sessionId: "b", itemId: "b:1", start: 0, end: 2 }, text: "합계", steps: [] }, new Map([["b:1", { id: "b:1", sessionId: "b", kind: "prompt", at: 5 }]]), 0);
   assert.deepEqual(rows.map((row) => row.note), ["따라가는 조각 · 지시"]);
+});
+
+test("the VS Code / Cursor extension is kept in step as the Orca panel is: the shared files, the graph and the time flow, the screen's modules", () => {
+  for (const name of ["bizrouter.mjs", "context-flow.mjs"]) assert.ok(COPIES[name].includes("vscode/lib/" + name), "vscode/lib/" + name + " is copied from shared/");
+  for (const name of ["graph.js", "time.js"]) assert.deepEqual([...COPIES[name]].sort(), ["orca/panel/" + name, "vscode/panel/" + name], name + " is drawn by both panels from shared/");
+  assert.equal(SCREEN_PLACES["vscode/panel/web"], ".js");
+  // each panel stands in its own folder: what its scripts import is beside them there
+  for (const panel of ["orca/panel", "vscode/panel"]) {
+    const scripts = ["panel.js", "graph.js", "time.js"];
+    for (const script of scripts) {
+      const source = readFileSync(join(here, panel, script), "utf8");
+      for (const [, path] of source.matchAll(/^import [^;]*? from "(\.[^"]+)";/gm)) {
+        assert.ok(existsSync(join(here, panel, path)), panel + "/" + script + " imports " + path + ", which is not there");
+      }
+    }
+  }
+  // the extension's manifest points at what is there
+  const manifest = JSON.parse(readFileSync(join(here, "vscode/package.json"), "utf8"));
+  assert.ok(existsSync(join(here, "vscode", manifest.main)));
+  for (const container of manifest.contributes.viewsContainers.activitybar) assert.ok(existsSync(join(here, "vscode", container.icon)));
 });
 
 test("BizRouter's balance is read with the usage key alone: credit held, or used and not yet billed; a failure says why without the key", async () => {

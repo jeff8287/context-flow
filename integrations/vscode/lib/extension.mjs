@@ -1,6 +1,10 @@
 // VS Code / Cursor extension host controller for Context Flow (#158).
-// Provides an Activity Bar project/session tree, a center-editor 2D Graph WebviewPanel,
-// terminal focus/resume, web hub jump, and BizRouter balance status bar item.
+// The Activity Bar view lists each project of the open folders with how many of its sessions wait for an answer and how
+// many are at work, the latest sessions across them, and puts the count that wait on the view's badge. A command (and
+// Cmd/Ctrl+Shift+G) opens the 2D graph in the center editor area (WebviewPanel). A session is gone to in its terminal,
+// resumed in a new one, or opened on the web hub; the basket and the pieces set to wait are the server's own.
+// The map is read again when the server says one of its projects changed (/api/events, a stream for each project), and
+// every half minute while the window has focus, for what changes with time alone (a session that has gone quiet).
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,7 +13,9 @@ import { BalanceError, balanceLine, KEY_PREFIX, readBalance } from "./bizrouter.
 import { flowUrl } from "./context-flow.mjs";
 import {
   addBasket,
+  agentCommandOf,
   cancelQueue,
+  hubUrlOf,
   queueToSession,
   readBasket,
   readItems,
@@ -22,31 +28,70 @@ import {
 
 const SECRET_KEY = "contextFlow.bizrouterKey";
 const LAST_STATE = "contextFlow.bizrouterLast";
+/** How many sessions the view's "최근 세션" holds. */
+const RECENT = 6;
+/** How often the map is read again without a word from the server. */
+const AGAIN = 30_000;
+/** A map read this recently is the map still: the tree and the panel asking together share one reading. */
+const FRESH = 1_500;
+/** At most this many sessions are told of one by one when they come to wait for an answer at once. */
+const TOLD = 3;
 
 const clock = (at) => new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+const pathOf = (uri) => (typeof uri === "string" ? uri : uri?.fsPath ?? "");
 
-let stopEvents = null;
+/** Everything activation started, stopped together when the extension is deactivated (or activated again). */
+let stopping = null;
 let bizTimer = null;
+let againTimer = null;
 
 export function deactivateExtension() {
-  stopEvents?.abort();
-  stopEvents = null;
+  stopping?.abort();
+  stopping = null;
   if (bizTimer) clearInterval(bizTimer);
   bizTimer = null;
+  if (againTimer) clearInterval(againTimer);
+  againTimer = null;
 }
+
+/** A session waits for the person: asked for leave or for input in the middle of a turn, or done and waiting. */
+export const waitsForAnswer = (s) => Boolean((s.activity === "running" && s.needs) || s.activity === "waiting");
+const urgencyRank = (s) => ((s.activity === "running" && s.needs) ? 0 : s.activity === "waiting" ? 1 : s.activity === "running" ? 2 : 3);
+const statusLabel = (s) => {
+  if (s.activity === "running" && s.needs) return s.needs === "approval" ? "허용 기다림" : "입력 기다림";
+  if (s.activity === "waiting") return "답 기다림";
+  if (s.activity === "running") return s.quietMinutes >= 2 ? s.quietMinutes + "분 조용" : "작업 중";
+  return "쉬는 중";
+};
+const placeLabel = (s) => (s.terminalName ? "터미널" : s.resumable ? "재개 가능" : "웹");
+const iconName = (s) => ((s.activity === "running" && s.needs) ? "bell-dot" : s.activity === "waiting" ? "comment-unresolved" : s.activity === "running" ? "sync~spin" : "circle-outline");
+const titleOf = (s) => String(s.title || "(제목 없음)").replace(/\s+/g, " ").trim();
 
 /** @param {any} vscode @param {any} context */
 export async function activateExtension(vscode, context) {
   const here = dirname(fileURLToPath(import.meta.url));
-  const extRoot = join(here, "..");
-  const panelDir = join(extRoot, "panel");
+  const panelDir = join(here, "..", "panel");
   const headsCache = new Map();
-  const sessionTerminals = new Map(); // sessionId -> vscode.Terminal
+  const sessionTerminals = new Map(); // session id -> the terminal this extension resumed it in
+  const matchedTerminals = new Map(); // session id -> the terminal the last map found it running in
+  const terminalFacts = new Map(); // terminal -> { client, session, since, cwd }: an agent CLI its shell integration saw start
   let panel = null;
-  let lastMap = null;
+  let treeView = null;
+  let allMap = null; // the map of every open project, as the view shows it
+  let allAt = 0;
+  let allReading = null;
+  let lastMap = null; // the map read last, of either scope
+  let selectedSid = ""; // the session picked last, in the view or in the panel
+  let waiting = null; // the sessions that waited for an answer at the last reading (null before the first)
 
-  const getBaseUrl = () => flowUrl(vscode.workspace.getConfiguration("contextFlow")?.get("serverUrl"));
-  const getBizMinutes = () => Number(vscode.workspace.getConfiguration("contextFlow")?.get("bizrouterMinutes") ?? 5);
+  deactivateExtension();
+  stopping = new AbortController();
+  const stopped = stopping.signal;
+
+  const config = () => vscode.workspace.getConfiguration("contextFlow");
+  const getBaseUrl = () => flowUrl(config()?.get("serverUrl"));
+  const getBizMinutes = () => Number(config()?.get("bizrouterMinutes") ?? 5);
+  const notifyMode = () => String(config()?.get("notify") ?? "needs");
 
   const openFolders = () => (vscode.workspace.workspaceFolders ?? []).map((w) => w.uri?.fsPath).filter(Boolean);
   const focusedFolder = () => {
@@ -54,13 +99,21 @@ export async function activateExtension(vscode, context) {
     const ws = docUri ? vscode.workspace.getWorkspaceFolder?.(docUri) : null;
     return ws?.uri?.fsPath ?? openFolders()[0] ?? "";
   };
+  const openTerminals = () => vscode.window.terminals ?? [];
   const currentTerminals = () =>
-    (vscode.window.terminals ?? []).map((t, index) => ({
-      index,
-      name: t.name ?? "",
-      cwd: t.creationOptions?.cwd?.fsPath ?? (typeof t.creationOptions?.cwd === "string" ? t.creationOptions.cwd : ""),
-      ref: t,
-    }));
+    openTerminals().map((t, index) => {
+      const facts = terminalFacts.get(t);
+      const resumed = [...sessionTerminals].find(([, term]) => term === t)?.[0];
+      const session = resumed ?? facts?.session ?? null;
+      return {
+        index,
+        name: t.name ?? "",
+        cwd: facts?.cwd || pathOf(t.shellIntegration?.cwd) || pathOf(t.creationOptions?.cwd),
+        ...(facts?.client ? { client: facts.client, since: facts.since } : {}),
+        ...(session ? { session } : {}),
+        ref: t,
+      };
+    });
 
   // ---- BizRouter status bar ----
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
@@ -73,7 +126,7 @@ export async function activateExtension(vscode, context) {
     statusItem.text = "$(gauge) " + (keyless ? "BizRouter 키 없음" : balanceLine(balance, Boolean(failure)));
     const said = balance ? (balance.kind === "unbilled" ? "후불 미청구" : "선불 크레딧") + " · " + clock(balance.at) : "";
     statusItem.tooltip = keyless
-      ? `BizRouter 사용량 키(${KEY_PREFIX}…)를 설정하세요`
+      ? "BizRouter 사용량 키(" + KEY_PREFIX + "…)를 설정하세요"
       : [said, failure ? clock(failure.at) + " 실패: " + failure.reason : "", "누르면 다시 조회합니다"].filter(Boolean).join("\n");
     statusItem.show();
   };
@@ -98,130 +151,299 @@ export async function activateExtension(vscode, context) {
     return lastBiz;
   };
 
-  // ---- TreeView in Activity Bar ----
+  // ---- the map, read once for the view and the panel ----
+  async function readMap(scope) {
+    const terminals = currentTerminals();
+    const map = await readMultiMap({ folders: openFolders(), focusedPath: focusedFolder(), scope, base: getBaseUrl(), terminals, headsCache });
+    // the map of every project says where each session runs; the map of one project says it again for that one
+    if (scope === "all") matchedTerminals.clear();
+    for (const s of map.sessions ?? []) {
+      const term = typeof s.terminalIndex === "number" ? terminals[s.terminalIndex]?.ref : null;
+      if (term) matchedTerminals.set(s.id, term);
+      else matchedTerminals.delete(s.id);
+    }
+    lastMap = map;
+    if (scope === "all") {
+      // kept before anything is told of it, so that a notification's button acts on this map
+      allMap = map;
+      allAt = Date.now();
+      afterAllMap(map);
+    }
+    return map;
+  }
+
+  /** The map of every open project: the one read within FRESH, the one being read, or a new reading. */
+  function mapOfAll({ fresh = false } = {}) {
+    if (allReading) return allReading;
+    if (!fresh && allMap && Date.now() - allAt < FRESH) return Promise.resolve(allMap);
+    allReading = readMap("all")
+      .catch((error) => ({ note: error instanceof Error ? error.message : String(error), away: true, sessions: [], projects: [] }))
+      .then((map) => {
+        allMap = map;
+        allAt = Date.now();
+        return map;
+      })
+      .finally(() => {
+        allReading = null;
+      });
+    return allReading;
+  }
+
+  let soon = null;
+  /** Read the map again in a moment (what the server tells comes in bursts), then redraw the view and the panel. */
+  function scheduleRefresh(delay = 400) {
+    if (soon || stopped.aborted) return;
+    soon = setTimeout(() => {
+      soon = null;
+      void refresh();
+    }, delay);
+    soon.unref?.();
+  }
+  async function refresh() {
+    if (allReading) await allReading;
+    await mapOfAll({ fresh: true });
+    treeChanged.fire(undefined);
+    panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
+  }
+
+  function afterAllMap(map) {
+    const sessions = map.sessions ?? [];
+    const count = sessions.filter(waitsForAnswer).length;
+    if (treeView) treeView.badge = count ? { value: count, tooltip: "응답 필요 " + count } : undefined;
+    follow((map.projects ?? []).map((p) => p.id));
+    if (map.away || !map.projects?.length) return; // the server away: what waited is not forgotten, nor told again
+    const mode = notifyMode();
+    const tellable = (s) => (mode === "all" ? waitsForAnswer(s) : Boolean(s.activity === "running" && s.needs));
+    const now = new Set(sessions.filter(tellable).map((s) => s.id));
+    const before = waiting;
+    waiting = now;
+    if (!before || mode === "off") return;
+    const fresh = sessions.filter((s) => now.has(s.id) && !before.has(s.id) && !watched(s));
+    for (const s of fresh.slice(0, TOLD)) tellOf(s);
+    if (fresh.length > TOLD) {
+      void Promise.resolve(vscode.window.showInformationMessage("Context Flow · 응답을 기다리는 세션이 " + fresh.length + "개 더 있습니다", "세션 고르기"))
+        .then((choice) => { if (choice) void jumpToSession(); });
+    }
+  }
+
+  /** The person is looking at the session already: its terminal is the active one in a focused window. */
+  const watched = (s) => {
+    const term = sessionTerminals.get(s.id) ?? matchedTerminals.get(s.id);
+    return Boolean(term && vscode.window.activeTerminal === term && vscode.window.state?.focused !== false);
+  };
+
+  function tellOf(s) {
+    const go = s.terminalName ? "터미널로 이동" : s.resumable ? "터미널에서 재개" : "웹 허브에서 열기";
+    const words = "Context Flow · [" + (s.projectName || "프로젝트") + "] " + titleOf(s).slice(0, 60) + " — " + statusLabel(s);
+    void Promise.resolve(vscode.window.showInformationMessage(words, go, "지도에서 보기")).then((choice) => {
+      if (choice === go) void focusOrResumeSession(s.id);
+      else if (choice === "지도에서 보기") void openGraph(s.id);
+    });
+  }
+
+  // ---- what the server tells: one stream for each project on the map, and one for whether it is there at all ----
+  const streams = new Map(); // project id -> AbortController
+  function follow(projects) {
+    for (const [id, stop] of streams) {
+      if (!projects.includes(id)) {
+        stop.abort();
+        streams.delete(id);
+      }
+    }
+    for (const id of projects) {
+      if (streams.has(id) || stopped.aborted) continue;
+      const stop = new AbortController();
+      stopped.addEventListener("abort", () => stop.abort(), { once: true, signal: stop.signal });
+      streams.set(id, stop);
+      void listen("/api/events?project=" + encodeURIComponent(id), stop.signal, { changed: () => scheduleRefresh() });
+    }
+  }
+
+  /** Follow a stream of the server until signal stops it, coming back 5 s after it ends or cannot be had. */
+  async function listen(path, signal, { changed, up, down } = {}) {
+    let there = false;
+    while (!signal.aborted) {
+      try {
+        const response = await fetch(getBaseUrl() + path, { signal });
+        if (!response.ok || !response.body) throw new Error("the server tells nothing at " + path);
+        if (!there) up?.();
+        there = true;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let rest = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          rest += decoder.decode(value, { stream: true });
+          let cut;
+          while ((cut = rest.indexOf("\n\n")) !== -1) {
+            const block = rest.slice(0, cut);
+            rest = rest.slice(cut + 2);
+            for (const line of block.split("\n")) {
+              if (!line.startsWith("data:")) continue;
+              try {
+                if (JSON.parse(line.slice(5)).t === "changed") changed?.();
+              } catch { /* a line that is not JSON says nothing */ }
+            }
+          }
+        }
+      } catch { /* the server is away, or the stream was stopped */ }
+      if (signal.aborted) return;
+      if (there) down?.();
+      there = false;
+      await new Promise((resolve) => setTimeout(resolve, 5000).unref?.());
+    }
+  }
+
+  // ---- the Activity Bar view ----
   const treeChanged = new vscode.EventEmitter();
   context.subscriptions.push(treeChanged);
-
-  const urgencyRank = (s) => ((s.activity === "running" && s.needs) ? 0 : s.activity === "waiting" ? 1 : s.activity === "running" ? 2 : 3);
-  const statusLabel = (s) => {
-    if (s.activity === "running" && s.needs) return s.needs === "approval" ? "허용 기다림" : "입력 기다림";
-    if (s.activity === "waiting") return "답 기다림";
-    if (s.activity === "running") return s.quietMinutes >= 2 ? `${s.quietMinutes}분 조용` : "작업 중";
-    return "쉬는 중";
-  };
+  const icon = (name, colour) => (vscode.ThemeIcon ? new vscode.ThemeIcon(name, colour && vscode.ThemeColor ? new vscode.ThemeColor(colour) : undefined) : undefined);
 
   const treeProvider = {
     onDidChangeTreeData: treeChanged.event,
     async getChildren(element) {
       if (!element) {
-        lastMap = await readMultiMap({
-          folders: openFolders(),
-          focusedPath: focusedFolder(),
-          scope: "all",
-          base: getBaseUrl(),
-          terminals: currentTerminals(),
-          headsCache,
-        }).catch((error) => ({ note: error.message, away: true, sessions: [], projects: [] }));
-
-        if (!lastMap.projects?.length) {
-          return [{ kind: "note", label: lastMap.note || "표시할 프로젝트가 없습니다" }];
-        }
-        return lastMap.projects.map((p) => ({
-          kind: "project",
-          project: p,
-          sessions: (lastMap.sessions ?? [])
-            .filter((s) => s.projectId === p.id)
-            .sort((a, b) => urgencyRank(a) - urgencyRank(b) || b.updatedAt - a.updatedAt),
-        }));
+        const map = await mapOfAll();
+        if (!map.projects?.length) return [{ kind: "note", label: map.note || "표시할 프로젝트가 없습니다" }];
+        const sessions = map.sessions ?? [];
+        const recent = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT);
+        return [
+          ...(recent.length ? [{ kind: "recent", sessions: recent }] : []),
+          ...map.projects.map((p) => ({
+            kind: "project",
+            project: p,
+            sessions: sessions
+              .filter((s) => s.projectId === p.id)
+              .sort((a, b) => urgencyRank(a) - urgencyRank(b) || b.updatedAt - a.updatedAt),
+          })),
+        ];
       }
-      if (element.kind === "project") {
-        return element.sessions.map((s) => ({ kind: "session", session: s }));
-      }
+      if (element.kind === "project") return element.sessions.map((s) => ({ kind: "session", session: s, under: "p:" + element.project.id }));
+      if (element.kind === "recent") return element.sessions.map((s) => ({ kind: "session", session: s, under: "recent", recent: true }));
       return [];
     },
     getTreeItem(element) {
+      const { TreeItem, TreeItemCollapsibleState: Fold } = vscode;
       if (element.kind === "note") {
-        const item = new vscode.TreeItem(element.label, vscode.TreeItemCollapsibleState.None);
+        const item = new TreeItem(element.label, Fold.None);
         item.contextValue = "note";
+        return item;
+      }
+      if (element.kind === "recent") {
+        const item = new TreeItem("최근 세션", Fold.Expanded);
+        item.id = "recent";
+        item.description = "프로젝트를 가로질러 최근에 쓴 " + element.sessions.length + "개";
+        item.iconPath = icon("history");
+        item.contextValue = "recent";
         return item;
       }
       if (element.kind === "project") {
         const { project, sessions } = element;
-        const expanded = project.urgentCount > 0 || project.focused;
-        const item = new vscode.TreeItem(
-          project.name,
-          expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed
-        );
+        const item = new TreeItem(project.name, project.urgentCount > 0 || project.focused ? Fold.Expanded : Fold.Collapsed);
+        item.id = "p:" + project.id;
         const parts = [];
-        if (project.urgentCount) parts.push(`응답 필요 ${project.urgentCount}`);
-        if (project.runningCount) parts.push(`작업 중 ${project.runningCount}`);
-        if (!parts.length) parts.push(`${sessions.length}개`);
+        if (project.urgentCount) parts.push("응답 필요 " + project.urgentCount);
+        if (project.runningCount) parts.push("작업 중 " + project.runningCount);
+        if (!parts.length) parts.push(sessions.length + "개");
         item.description = parts.join(" · ");
+        item.tooltip = project.folder || project.name;
+        item.iconPath = icon(project.urgentCount ? "bell-dot" : "folder", project.urgentCount ? "charts.yellow" : undefined);
         item.contextValue = "project";
         return item;
       }
       const s = element.session;
-      const item = new vscode.TreeItem(s.title || "(제목 없음)", vscode.TreeItemCollapsibleState.None);
-      item.description = `${statusLabel(s)} · ${s.terminalName ? "터미널" : s.resumable ? "재개 가능" : s.client}`;
-      item.tooltip = `${s.projectName} · ${s.client}\n${s.folder || ""}`;
-      item.contextValue = "session";
-      item.command = {
-        command: "contextFlow.openGraph",
-        title: "2D 그래프에서 보기",
-        arguments: [s.id],
-      };
+      const item = new TreeItem(titleOf(s), Fold.None);
+      item.id = element.under + ":" + s.id;
+      item.description = (element.recent ? s.projectName + " · " : "") + statusLabel(s) + " · " + placeLabel(s);
+      item.tooltip = [
+        titleOf(s),
+        s.projectName + " · " + s.client + " · " + statusLabel(s),
+        s.terminalName ? "터미널: " + s.terminalName : s.resumable ? "재개: " + (resumeCliOf(s).command ?? "") : "웹 관제 허브에서 엽니다",
+        s.folder || "",
+      ].filter(Boolean).join("\n");
+      item.iconPath = icon(iconName(s), waitsForAnswer(s) ? "charts.yellow" : undefined);
+      item.contextValue = s.terminalName ? "session.terminal" : s.resumable ? "session.resume" : "session.web";
+      item.command = { command: "contextFlow.openGraph", title: "2D 그래프에서 보기", arguments: [s.id] };
       return item;
     },
   };
-  context.subscriptions.push(vscode.window.registerTreeDataProvider("contextFlow.sessions", treeProvider));
+  treeView = vscode.window.createTreeView("contextFlow.sessions", { treeDataProvider: treeProvider, showCollapseAll: true });
+  context.subscriptions.push(treeView);
+  if (treeView.onDidChangeSelection) {
+    context.subscriptions.push(treeView.onDidChangeSelection((event) => {
+      const picked = event.selection?.[0];
+      if (picked?.session) selectedSid = picked.session.id;
+    }));
+  }
 
-  // ---- Focus or resume session in VS Code / Cursor Terminal ----
-  async function focusOrResumeSession(sessionInput) {
-    const s = sessionInput?.id
-      ? sessionInput
-      : (lastMap?.sessions ?? []).find((one) => one.id === sessionInput);
+  // ---- going to a session: its terminal, a new terminal resuming it, or the web hub ----
+  const sessionOf = (input) => {
+    const id = typeof input === "string" ? input : input?.session?.id ?? input?.id ?? "";
+    // the map read last first: it may be of one project only, and the map of every project has the rest
+    const known = [lastMap, allMap].flatMap((map) => map?.sessions ?? []).find((one) => one.id === id);
+    return known ?? (input?.session?.id ? input.session : input?.id ? input : null);
+  };
+
+  async function openHubFor(sessionId = "") {
+    const url = hubUrlOf(getBaseUrl(), sessionId);
+    await vscode.env.openExternal(vscode.Uri.parse(url));
+    return url;
+  }
+
+  async function focusOrResumeSession(input) {
+    const s = sessionOf(input);
     if (!s) return { focused: false, resumed: false, note: "세션 정보를 찾지 못했습니다" };
-
-    const terms = currentTerminals();
-    const mapped = sessionTerminals.get(s.id);
-    if (mapped && !mapped.exitStatus && terms.some((t) => t.ref === mapped)) {
-      mapped.show(true);
-      return { focused: true, resumed: false, terminalName: mapped.name };
+    selectedSid = s.id;
+    const open = new Set(openTerminals());
+    const term = [sessionTerminals.get(s.id), matchedTerminals.get(s.id)].find((one) => one && !one.exitStatus && open.has(one));
+    if (term) {
+      term.show(false);
+      return { focused: true, resumed: false, terminalName: term.name };
     }
-    if (typeof s.terminalIndex === "number" && terms[s.terminalIndex]?.ref) {
-      const target = terms[s.terminalIndex].ref;
-      sessionTerminals.set(s.id, target);
-      target.show(true);
-      return { focused: true, resumed: false, terminalName: target.name };
-    }
-
     const cli = resumeCliOf(s);
-    if (!cli.resumable || !cli.command) {
-      return { focused: false, resumed: false, note: "이 클라이언트 세션은 터미널 재개를 지원하지 않습니다" };
+    if (s.resumable && cli.command) {
+      const label = "CF: " + titleOf({ title: s.title || s.client }).slice(0, 26);
+      const made = vscode.window.createTerminal({ name: label, cwd: cli.cwd || s.folder || focusedFolder() });
+      sessionTerminals.set(s.id, made);
+      made.show(false);
+      made.sendText(cli.command, true);
+      scheduleRefresh();
+      return { resumed: true, started: true, terminalName: label, command: cli.command };
     }
-    const label = "CF: " + String(s.title || s.client).replace(/\s+/g, " ").trim().slice(0, 26);
-    const term = vscode.window.createTerminal({ name: label, cwd: cli.cwd || s.folder || focusedFolder() });
-    sessionTerminals.set(s.id, term);
-    term.show(false);
-    term.sendText(cli.command, true);
-    treeChanged.fire(undefined);
-    return { resumed: true, started: true, terminalName: label, command: cli.command };
+    // at work elsewhere, or of a client with no CLI to resume (Antigravity, Orca's chat): the web hub has it
+    const url = await openHubFor(s.id);
+    return { focused: false, resumed: false, opened: true, url, note: "웹 관제 허브에서 열었습니다" };
+  }
+
+  async function jumpToSession() {
+    const map = await mapOfAll();
+    const sessions = [...(map.sessions ?? [])].sort((a, b) => urgencyRank(a) - urgencyRank(b) || b.updatedAt - a.updatedAt);
+    if (!sessions.length) {
+      void vscode.window.showInformationMessage(map.note || "Context Flow에 표시할 세션이 없습니다");
+      return null;
+    }
+    const picked = await vscode.window.showQuickPick(
+      sessions.map((s) => ({
+        label: "$(" + iconName(s).replace("~spin", "") + ") " + titleOf(s),
+        description: s.projectName + " · " + statusLabel(s),
+        detail: s.terminalName ? "터미널 ‘" + s.terminalName + "’로 이동" : s.resumable ? "새 터미널에서 재개 · " + resumeCliOf(s).command : "웹 관제 허브에서 열기",
+        session: s,
+      })),
+      { placeHolder: "갈 세션을 고르세요 (응답을 기다리는 세션이 위에 있습니다)", matchOnDescription: true, matchOnDetail: true }
+    );
+    if (!picked) return null;
+    return focusOrResumeSession(picked.session);
   }
 
   // ---- Handle panel -> extension requests ----
   async function handleRequest(name, input = {}) {
     const base = getBaseUrl();
     if (name === "map.read") {
-      lastMap = await readMultiMap({
-        folders: openFolders(),
-        focusedPath: focusedFolder(),
-        scope: input.scope === "focused" ? "focused" : "all",
-        base,
-        terminals: currentTerminals(),
-        headsCache,
-      });
-      treeChanged.fire(undefined);
-      return lastMap;
+      if (input.scope === "focused") return readMap("focused");
+      const map = await mapOfAll();
+      lastMap = map;
+      return map;
     }
     if (name === "items.read") return readItems({ headsCache, made: input.made, from: input.from });
     if (name === "talk.read") return readTalk({ session: input.session, item: input.item, at: input.at, base });
@@ -232,6 +454,11 @@ export async function activateExtension(vscode, context) {
     if (name === "queue") return queueToSession({ project: input.project, session: input.session, ids: input.ids, base });
     if (name === "queue.cancel") return cancelQueue({ session: input.session, id: input.id, base });
     if (name === "focus" || name === "session.resume") return focusOrResumeSession(input.sessionObj ?? input.session ?? input);
+    if (name === "select") {
+      selectedSid = String(input.session ?? "");
+      return { selected: selectedSid };
+    }
+    if (name === "hub.open") return { opened: true, url: await openHubFor(input.session ? String(input.session) : "") };
     if (name === "openExternal") {
       if (input.url) await vscode.env.openExternal(vscode.Uri.parse(String(input.url)));
       return { opened: Boolean(input.url) };
@@ -258,16 +485,17 @@ export async function activateExtension(vscode, context) {
     const toUri = (rel) => webview.asWebviewUri(vscode.Uri.file(join(panelDir, rel))).toString();
     const cssUri = toUri("panel.css");
     const jsUri = toUri("panel.js");
-    const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:;">`;
-    const boot = `<script nonce="${nonce}">window.__CF_INITIAL_SESSION__ = ${JSON.stringify(initialSessionId)};</script>`;
+    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src ' + webview.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src " + webview.cspSource + ' data:;">';
+    const boot = '<script nonce="' + nonce + '">window.__CF_INITIAL_SESSION__ = ' + JSON.stringify(initialSessionId) + ";</script>";
     return raw
-      .replace("</head>", `${csp}\n${boot}\n</head>`)
-      .replace('href="panel.css"', `href="${cssUri}"`)
-      .replace('<script type="module" src="panel.js">', `<script type="module" nonce="${nonce}" src="${jsUri}">`);
+      .replace("</head>", csp + "\n" + boot + "\n</head>")
+      .replace('href="panel.css"', 'href="' + cssUri + '"')
+      .replace('<script type="module" src="panel.js">', '<script type="module" nonce="' + nonce + '" src="' + jsUri + '">');
   }
 
   async function openGraph(arg) {
     const initialSid = typeof arg === "string" ? arg : arg?.session?.id ?? "";
+    if (initialSid) selectedSid = initialSid;
     if (panel) {
       panel.reveal(vscode.ViewColumn.One);
       if (initialSid) panel.webview.postMessage({ type: "event", name: "selectSession", payload: { id: initialSid } });
@@ -293,33 +521,29 @@ export async function activateExtension(vscode, context) {
         panel?.webview.postMessage({ type: "response", id: msg.id, ok: false, error: error instanceof Error ? error.message : String(error) });
       }
     });
+    // shown again after a while hidden: the basket may have changed on another screen meanwhile
+    panel.onDidChangeViewState?.((event) => {
+      if (event?.webviewPanel?.visible) panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
+    });
     panel.onDidDispose(() => {
       panel = null;
     });
     return panel;
   }
 
-  const notifyMapChanged = () => {
-    treeChanged.fire(undefined);
-    panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
-  };
-
   context.subscriptions.push(
     vscode.commands.registerCommand("contextFlow.openGraph", (arg) => openGraph(arg)),
-    vscode.commands.registerCommand("contextFlow.openHub", async () => {
-      const target = lastMap?.url ?? (getBaseUrl() + "/?projects=active");
-      await vscode.env.openExternal(vscode.Uri.parse(target));
-    }),
-    vscode.commands.registerCommand("contextFlow.refresh", () => {
-      notifyMapChanged();
-    }),
-    vscode.commands.registerCommand("contextFlow.focusOrResumeSession", (item) => focusOrResumeSession(item?.session ?? item)),
+    vscode.commands.registerCommand("contextFlow.openHub", (arg) => openHubFor(arg ? sessionOf(arg)?.id ?? "" : selectedSid)),
+    vscode.commands.registerCommand("contextFlow.openSessionInHub", (arg) => openHubFor((arg ? sessionOf(arg)?.id : "") || selectedSid)),
+    vscode.commands.registerCommand("contextFlow.jumpToSession", () => jumpToSession()),
+    vscode.commands.registerCommand("contextFlow.refresh", () => refresh()),
+    vscode.commands.registerCommand("contextFlow.focusOrResumeSession", (item) => focusOrResumeSession(item?.session ?? item ?? selectedSid)),
     vscode.commands.registerCommand("contextFlow.refreshBizRouter", () => refreshBizRouter()),
     vscode.commands.registerCommand("contextFlow.setBizRouterKey", async () => {
       const val = await vscode.window.showInputBox({
-        prompt: `BizRouter 사용량 조회 키 (${KEY_PREFIX}…)를 입력하세요. 비우면 삭제됩니다.`,
+        prompt: "BizRouter 사용량 조회 키 (" + KEY_PREFIX + "…)를 입력하세요. 비우면 삭제됩니다.",
         password: true,
-        placeHolder: `${KEY_PREFIX}...`,
+        placeHolder: KEY_PREFIX + "...",
       });
       if (val === undefined) return;
       if (!val.trim()) await context.secrets.delete(SECRET_KEY);
@@ -328,44 +552,46 @@ export async function activateExtension(vscode, context) {
     })
   );
 
-  if (vscode.workspace.onDidChangeWorkspaceFolders) {
-    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(notifyMapChanged));
-  }
-  if (vscode.window.onDidOpenTerminal) {
-    context.subscriptions.push(vscode.window.onDidOpenTerminal(notifyMapChanged));
-  }
-  if (vscode.window.onDidCloseTerminal) {
-    context.subscriptions.push(
-      vscode.window.onDidCloseTerminal((closed) => {
-        for (const [sid, term] of sessionTerminals) {
-          if (term === closed) sessionTerminals.delete(sid);
-        }
-        notifyMapChanged();
-      })
-    );
-  }
-
-  // Watch server SSE stream if available
-  deactivateExtension();
-  stopEvents = new AbortController();
-  const signal = stopEvents.signal;
-  void (async () => {
-    let up = false;
-    while (!signal.aborted) {
-      try {
-        const resp = await fetch(getBaseUrl() + "/api/events", { signal });
-        if (!resp.ok) throw new Error("server unavailable");
-        if (!up) notifyMapChanged();
-        up = true;
-        const reader = resp.body.getReader();
-        while (!(await reader.read()).done) { /* keep alive */ }
-      } catch { /* retry quietly */ }
-      if (signal.aborted) return;
-      if (up) notifyMapChanged();
-      up = false;
-      await new Promise((resolve) => setTimeout(resolve, 5000).unref?.());
+  // ---- what VS Code tells: folders, terminals, the agent CLIs started and ended in them, the window's focus ----
+  const on = (event, handler) => {
+    if (typeof event === "function") context.subscriptions.push(event(handler));
+  };
+  on(vscode.workspace.onDidChangeWorkspaceFolders, () => scheduleRefresh());
+  on(vscode.workspace.onDidChangeConfiguration, (event) => {
+    if (!event?.affectsConfiguration || event.affectsConfiguration("contextFlow.serverUrl")) {
+      for (const stop of streams.values()) stop.abort();
+      streams.clear();
+      scheduleRefresh();
     }
-  })();
+  });
+  on(vscode.window.onDidOpenTerminal, () => scheduleRefresh());
+  on(vscode.window.onDidCloseTerminal, (closed) => {
+    for (const [sid, term] of sessionTerminals) if (term === closed) sessionTerminals.delete(sid);
+    terminalFacts.delete(closed);
+    scheduleRefresh();
+  });
+  on(vscode.window.onDidStartTerminalShellExecution, (event) => {
+    const said = agentCommandOf(event?.execution?.commandLine?.value);
+    if (!said || !event.terminal) return;
+    terminalFacts.set(event.terminal, { ...said, since: Date.now(), cwd: pathOf(event.execution?.cwd) || pathOf(event.terminal.shellIntegration?.cwd) });
+    scheduleRefresh(1500); // the CLI writes its record a moment after it starts
+  });
+  on(vscode.window.onDidEndTerminalShellExecution, (event) => {
+    if (!event?.terminal || !terminalFacts.has(event.terminal) || !agentCommandOf(event.execution?.commandLine?.value)) return;
+    terminalFacts.delete(event.terminal);
+    for (const [sid, term] of sessionTerminals) if (term === event.terminal) sessionTerminals.delete(sid);
+    scheduleRefresh();
+  });
+  on(vscode.window.onDidChangeWindowState, (state) => {
+    if (state?.focused) scheduleRefresh();
+  });
+
+  // whether the server is there at all: it coming back, or going away, redraws the view and the panel
+  void listen("/api/events", stopped, { up: () => scheduleRefresh(0), down: () => scheduleRefresh(0) });
+  againTimer = setInterval(() => {
+    if (vscode.window.state?.focused !== false) scheduleRefresh(0);
+  }, AGAIN);
+  againTimer.unref?.();
 
   await refreshBizRouter();
   const mins = getBizMinutes();
@@ -374,5 +600,5 @@ export async function activateExtension(vscode, context) {
     bizTimer.unref?.();
   }
 
-  return { treeProvider, openGraph, handleRequest, focusOrResumeSession, refreshBizRouter };
+  return { treeProvider, treeView, openGraph, handleRequest, focusOrResumeSession, jumpToSession, refresh, refreshBizRouter };
 }

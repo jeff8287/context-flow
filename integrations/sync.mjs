@@ -1,5 +1,6 @@
-// Gives the Orca and the Herdr plugin, each in its own folder, the code they share, so that each folder is a plugin by
-// itself and can be moved to a repository of its own. Run it after changing a file it copies:
+// Gives the Orca and the Herdr plugin and the VS Code / Cursor extension, each in its own folder, the code they share,
+// so that each folder is a plugin by itself and can be moved to a repository of its own. Run it after changing a file
+// it copies:
 //   node integrations/sync.mjs
 // npm test fails while a copy differs from what this script makes of its source (integrations/test/integrations.test.mjs).
 // Two kinds of file are copied. The files in shared/ are plain JavaScript, copied as they are. The screen's modules
@@ -18,6 +19,9 @@ const root = join(here, "..");
 export const COPIES = {
   "bizrouter.mjs": ["orca/worker/bizrouter.mjs", "herdr/lib/bizrouter.mjs", "vscode/lib/bizrouter.mjs"],
   "context-flow.mjs": ["orca/worker/context-flow.mjs", "herdr/lib/context-flow.mjs", "vscode/lib/context-flow.mjs"],
+  // the 2D graph and the time flow of the Orca panel, drawn by the VS Code / Cursor graph tab as well
+  "graph.js": ["orca/panel/graph.js", "vscode/panel/graph.js"],
+  "time.js": ["orca/panel/time.js", "vscode/panel/time.js"],
 };
 /** The screen's modules the plugins draw with, from the repository's root. */
 export const SCREEN = [

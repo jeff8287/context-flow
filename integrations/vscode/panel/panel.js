@@ -199,8 +199,22 @@ function renderSessionHeader(session) {
 function previewHintFor(session) {
   if (session.terminal || session.terminalName) return "미리보기 중 · VS Code/Cursor 터미널로 가려면 [↗ 터미널] 버튼을 누르세요";
   if (session.resumable) return "미리보기 중 · 새 터미널에서 이어 쓰려면 [▶ 열기] 버튼을 누르세요";
-  if (session.chat || session.url) return "미리보기 중 · 웹 커맨드 허브에서 보려면 [↗ 웹] 버튼을 누르세요";
+  if (session.web) {
+    return session.activity === "running"
+      ? "미리보기 중 · 이 창 밖(다른 터미널 앱이나 Orca)에서 작업 중인 세션입니다. 웹 관제 허브에서 보려면 [↗ 웹] 버튼을 누르세요"
+      : "미리보기 중 · 이 클라이언트는 터미널에서 재개할 수 없습니다. 웹 관제 허브에서 보려면 [↗ 웹] 버튼을 누르세요";
+  }
   return "대화 미리보기 중";
+}
+
+/** The web hub (/?projects=active), opened on the session when one is given: the extension opens it in the browser. */
+async function openOnHub(session) {
+  try {
+    await request("hub.open", { session: session?.id ?? "" });
+    setFocusNote(session ? "✓ ‘" + cleanTitle(session.title) + "’을 웹 관제 허브에서 열었습니다" : "✓ 웹 관제 허브를 열었습니다", "info");
+  } catch (error) {
+    setFocusNote(error.message, "warn");
+  }
 }
 
 /** Card body click (and list tile click): pure preview in #detail, never jumps unexpectedly. */
@@ -209,6 +223,7 @@ function selectSession(session) {
   renderEdgeBar();
   const same = chosen === session.id;
   chosen = session.id;
+  void request("select", { session: session.id }).catch(() => {});
   if (tab === "way") tab = "talk";
   if (view === "graph") graph.setSelected(chosen, onWay, null);
   else drawActiveVisual();
@@ -231,12 +246,10 @@ async function actOnSession(session) {
   requestAnimationFrame(() => graph.ensureVisible(session.id));
   if (!same || tab !== "talk") void drawDetail();
 
-  const proj = projectOfSession(session);
-  const fullProj = map?.projects?.find((p) => p.id === proj.id);
   if (session.terminal || session.terminalName) {
     try {
       const done = await request("focus", { session: session.id, sessionObj: session });
-      setFocusNote(done.focused ? `✓ 터미널${done.terminalName ? ` (${done.terminalName})` : ""}로 이동했습니다` : done.note ?? "터미널을 찾지 못했습니다", done.focused ? "ok" : "warn");
+      setFocusNote(done.focused ? `✓ 터미널${done.terminalName ? ` (${done.terminalName})` : ""}로 이동했습니다` : done.resumed ? "✓ 터미널이 닫혀 있어 새 터미널에서 이어 열었습니다" : done.note ?? "터미널을 찾지 못했습니다", done.focused || done.resumed || done.opened ? "ok" : "warn");
     } catch (error) {
       setFocusNote(error.message, "warn");
     }
@@ -246,16 +259,7 @@ async function actOnSession(session) {
     await resumeSession(session);
     return;
   }
-  const baseUrl = session.url || fullProj?.hubUrl || fullProj?.url || map?.url;
-  if (baseUrl) {
-    try {
-      const fullUrl = baseUrl + (baseUrl.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(session.id);
-      await request("openExternal", { url: fullUrl });
-      setFocusNote(`✓ ‘${proj.name || "Context Flow"}’ 웹 허브로 열었습니다`, "info");
-    } catch (error) {
-      setFocusNote(error.message, "warn");
-    }
-  }
+  await openOnHub(session);
 }
 
 // ---- Edge & Overlap Inspector (click any arrow/overlap to highlight source/target items)
@@ -412,9 +416,8 @@ async function load({ background = false } = {}) {
         from = part.next;
       }
     }
-    if (!background || !basketCache.length) {
-      basketCache = await request("basket.read").catch(() => basketCache);
-    }
+    // the basket is the server's, shared with the web screen and the other plugins: read with every map
+    basketCache = await request("basket.read").catch(() => basketCache);
   } catch (error) {
     map = { note: error.message };
   } finally {
@@ -653,10 +656,7 @@ function eligibleQuickPiece(session) {
 function drawActions(session) {
   const showFocus = Boolean(session.terminal || session.terminalName);
   const showResume = Boolean(!showFocus && !session.chat && session.resumable);
-  const proj = projectOfSession(session);
-  const fullProj = map?.projects?.find((p) => p.id === proj.id);
-  const openUrl = session.url || fullProj?.hubUrl || fullProj?.url || map?.url;
-  const showOpenWs = Boolean(!showFocus && openUrl);
+  const showOpenWs = !showFocus;
   const { piece: quickPiece, count: quickCount } = eligibleQuickPiece(session);
 
   $("act-focus").hidden = !showFocus;
@@ -1016,7 +1016,7 @@ async function resumeSession(session) {
       setFocusNote(done.started ? "✓ VS Code/Cursor 터미널에서 세션을 열었습니다" : "✓ 이미 열려 있는 터미널 탭으로 이동했습니다", "ok");
       await load({ background: true });
     } else {
-      setFocusNote(done.note ?? "세션을 재개하지 못했습니다", "warn");
+      setFocusNote(done.note ?? "세션을 재개하지 못했습니다", done.opened ? "info" : "warn");
       if (view === "graph") drawGraph();
       drawActions(session);
     }
@@ -1038,20 +1038,9 @@ $("act-resume").onclick = () => {
   if (session) void resumeSession(session);
 };
 
-$("act-open-ws").onclick = async () => {
+$("act-open-ws").onclick = () => {
   const session = sessionById(chosen);
-  if (!session) return;
-  const proj = projectOfSession(session);
-  const fullProj = map?.projects?.find((p) => p.id === proj.id);
-  const baseUrl = session.url || fullProj?.hubUrl || fullProj?.url || map?.url;
-  if (!baseUrl) return;
-  try {
-    const fullUrl = baseUrl + (baseUrl.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(session.id);
-    await request("openExternal", { url: fullUrl });
-    setFocusNote(`✓ ‘${proj.name || "Context Flow"}’ 웹 커맨드 허브를 열었습니다`, "info");
-  } catch (error) {
-    setFocusNote(error.message, "warn");
-  }
+  if (session) void openOnHub(session);
 };
 
 $("act-quick-queue").onclick = async () => {
@@ -1155,8 +1144,12 @@ $("zoom-out").onclick = () => zoomBy(1 / STEP);
 $("zoom-all").onclick = () => fitAll();
 $("full").onclick = () => {
   const session = sessionById(chosen);
+  if (scope === "all") {
+    void openOnHub(session);
+    return;
+  }
   const chosenProj = session?.projectId && map?.projects?.find((p) => p.id === session.projectId);
-  const baseUrl = scope === "all" ? (map?.url ?? chosenProj?.url) : (chosenProj?.url ?? map?.url);
+  const baseUrl = chosenProj?.url ?? map?.url;
   if (!baseUrl) return;
   const fullUrl = session?.id
     ? baseUrl + (baseUrl.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(session.id)
