@@ -38,6 +38,14 @@ test("a log of the clipboard says which pastes happened: copied after one sessio
   assert.deepEqual([order, shuffled([1, 2, 3, 4, 5, 6], 7), [...order].sort()], [order, order, [1, 2, 3, 4, 5, 6]]);
 });
 
+test("a copy off a screen that shows a code block without its fences and their language is counted as moved", () => {
+  // what a client answered, and the same as its screen shows it and a person copies it off there (#132's rehearsal)
+  const answer = "isMorning을 고쳐 시각을 분으로 바꿔 견주게 했습니다.\n\n```js\nexport function isMorning(startsAt) {\n  const [hours, minutes] = startsAt.split(\":\").map(Number);\n  return hours * 60 + minutes < 10 * 60;\n}\n```\n\n테스트 다섯 개가 모두 통과합니다.";
+  const shown = "isMorning을 고쳐 시각을 분으로 바꿔 견주게 했습니다.\n\n    export function isMorning(startsAt) {\n      const [hours, minutes] = startsAt.split(\":\").map(Number);\n      return hours * 60 + minutes < 10 * 60;\n    }\n\n  테스트 다섯 개가 모두 통과합니다.";
+  const items = [item("a", 1, "answer", 10, answer), item("b", 0, "prompt", 30, "CHANGELOG에 적어 줘: " + shown)];
+  assert.deepEqual([...copiedPastes([{ at: 20, text: shown }], items, (id) => id)], ["b:0 a"]);
+});
+
 test("the paste lines are found by a rule: fewer letters find a shorter paste, and text marked up is found only when flattened", () => {
   forgetPastes();
   const sessions = [session("a"), session("b")];

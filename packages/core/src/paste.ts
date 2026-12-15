@@ -34,6 +34,20 @@ function shaped(text: string, kind: ItemKind, flatten: boolean): { text: string;
   return flatten ? flat(text, kind) : { text, raw: Uint32Array.from({ length: text.length }, (_, at) => at) };
 }
 
+/** Whether a line opens or closes a fenced code block at at: three or more backticks or tildes, with no backtick after
+ *  the backticks on the line (three backticks with more later on the line are code within the line, which is shown). */
+function fenceAt(text: string, at: number): boolean {
+  const mark = text.charCodeAt(at);
+  if ((mark !== 96 && mark !== 126) || text.charCodeAt(at + 1) !== mark || text.charCodeAt(at + 2) !== mark) return false;
+  if (mark === 126) return true;
+  let end = text.indexOf("\n", at);
+  if (end === -1) end = text.length;
+  let rest = at + 3;
+  while (rest < end && text.charCodeAt(rest) === 96) rest += 1;
+  for (; rest < end; rest += 1) if (text.charCodeAt(rest) === 96) return false;
+  return true;
+}
+
 /** Text with what a screen does not show taken out, and for each letter left, where it stood. */
 export function flat(text: string, kind: ItemKind): { text: string; raw: Uint32Array } {
   const out = new Uint16Array(text.length);
@@ -55,6 +69,12 @@ export function flat(text: string, kind: ItemKind): { text: string; raw: Uint32A
       } else {
         let j = i;
         while (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9) j += 1;
+        if (fenceAt(text, j)) {
+          // a line that opens or closes a code block is not on the screen, nor the language named on it ("js")
+          const end = text.indexOf("\n", j);
+          i = end === -1 ? text.length : end - 1; // the line's end is read next, as a blank
+          continue;
+        }
         const first = text.charCodeAt(j);
         let k = j;
         while (k - j < 3 && text.charCodeAt(k) >= 48 && text.charCodeAt(k) <= 57) k += 1;

@@ -419,6 +419,14 @@ test("text is flattened to what a screen shows, and each letter keeps its place"
   assert.equal(SAID[made.raw[made.text.indexOf("TOTAL")]], "T");
   assert.equal(flat("--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,2 @@\n-TOTAL = 7\n+TOTAL = 9\n print(TOTAL)", "change").text, "TOTAL = 7 TOTAL = 9 print(TOTAL)");
   assert.equal(flat("[이 글](https://example.com/a_b)을 보고\n1. 첫째\n2. 둘째", "answer").text, "이 글을 보고 첫째 둘째");
+  // the lines that open and close a code block are not on a screen, nor the language named on them; three backticks with
+  // more later on the line are code within the line, which is
+  const fenced = "고쳤습니다.\n\n```js\nexport const f = 1;\n```\n\n끝";
+  const shown = flat(fenced, "answer");
+  assert.equal(shown.text, "고쳤습니다. export const f = 1; 끝");
+  assert.equal(fenced[shown.raw[shown.text.indexOf("export")]], "e");
+  assert.equal(flat("~~~python\nprint(1)\n~~~", "answer").text, "print(1)");
+  assert.equal(flat("이건 ```x``` 로 적고\n```y```", "answer").text, "이건 x 로 적고 y");
 });
 
 test("a paste is what a person typed that another session had said before; its grounds are the stretches that match", () => {

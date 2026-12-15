@@ -87,6 +87,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 | Claude 앱 Code 탭에서 worktree로 연 세션(Codex 사이드바가 없을 때) | worktree(`.claude/worktrees/<이름>`)마다 따로 프로젝트가 됐습니다 | 본 저장소 프로젝트에 나옵니다 | [#80](https://github.com/jeff8287/context-flow/issues/80) |
 | Codex의 승인 검토 스레드만 일한 폴더(사이드바가 없을 때) | 세션이 하나도 없는 프로젝트로 목록에 나왔습니다 | 프로젝트로 치지 않습니다 | [#101](https://github.com/jeff8287/context-flow/issues/101) |
 | 다른 창(Gemini 앱, 터미널의 agy CLI)에서 허락을 기다리거나 오래 걸리는 명령을 돌리는 대화 | 2분 조용하면 '답 기다림'으로 떨어졌고, 이 화면에서 말을 보낼 수 있었습니다 | 그 클라이언트가 살아 있는 동안 '작업 중'이고, 허락을 기다리면 '!'와 '허용 기다림', 알림이 나옵니다. 그 턴이 끝날 때까지 보내기는 막힙니다. Gemini CLI는 전과 같습니다 | [#109](https://github.com/jeff8287/context-flow/issues/109) |
+| 답에 든 코드 블록 | 여는 줄의 언어 이름(```` ```js ````의 `js`)이 견주는 글에 남아, 화면에서 코드까지 복사해 붙인 글이 붙여넣기로 덜 잡히고 클립보드 재현율(#131)에서 옮긴 것으로 세지지 않았습니다 | 코드 블록을 여닫는 줄은 화면에 없으므로 글을 펼 때 뺍니다 | [#132](https://github.com/jeff8287/context-flow/issues/132) |
 | 본 저장소 밖에 만든 linked worktree(`git worktree add ../<이름>`, Codex 앱의 `~/.codex/worktrees/…`, Orca 같은 도구가 만든 것)에서 일한 세션 | worktree마다 따로 프로젝트가 됐고, 본 저장소가 사이드바에 있어도 '사이드바에 없는 폴더'로 나왔습니다. 다른 worktree에서 같은 파일을 고친 것은 같은 파일 겹침으로 잡히지 않았습니다 | 본 저장소가 든 프로젝트에 나오고, worktree를 지운 뒤에도 그렇습니다. 같은 파일 겹침은 저장소 안의 경로로 견줍니다 | [#123](https://github.com/jeff8287/context-flow/issues/123) |
 
 ## 알아 둘 것
