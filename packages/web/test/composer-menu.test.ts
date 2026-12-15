@@ -110,3 +110,16 @@ test("IME Enter reaches neither command selection nor the textarea send handler"
   assert.deepEqual(calls, [""]);
   assert.deepEqual(sent, []);
 });
+
+test("paths with closing brackets or parentheses are quoted when inserted", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { box } = setup({
+    files: async () => ["app/(auth)/[id]/page.tsx"],
+    commands: () => [],
+  });
+  box.edit("Check @page");
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.equal(enter(box), false);
+  assert.equal(box.value, 'Check @"app/(auth)/[id]/page.tsx" ');
+});

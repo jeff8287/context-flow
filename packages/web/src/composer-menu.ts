@@ -175,7 +175,7 @@ export function composerMenu(box: HTMLTextAreaElement, popup: HTMLElement, optio
     const choice = choices[index];
     if ("path" in choice) {
       const { path } = choice;
-      const reference = /[\s"]/.test(path) ? `@"${path.replace(/["\\]/g, "\\$&")}"` : `@${path}`;
+      const reference = /[\s")\]}]/.test(path) ? `@"${path.replace(/["\\]/g, "\\$&")}"` : `@${path}`;
       replace(trigger, reference + (trigger.end === box.value.length ? " " : ""));
       return;
     }

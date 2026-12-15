@@ -21,6 +21,7 @@ import {
   shellQuote,
 } from "../vscode/lib/core.mjs";
 import { activateExtension, deactivateExtension } from "../vscode/lib/extension.mjs";
+import { orderProjects } from "../vscode/panel/graph.js";
 
 function makeFixture(now) {
   const projA = { id: "proj-a", name: "alpha", folder: "/work/alpha" };
@@ -88,7 +89,7 @@ function makeFixture(now) {
       {
         id: "w-1",
         from: { sessionId: "s-a-term", itemId: "it-1", start: 0, end: 10 },
-        to: "s-a-idle",
+        to: { sessionId: "s-a-idle" },
         excerpt: "Run full suite",
         missed: false,
       },
@@ -292,6 +293,8 @@ test("readMultiMap and VS Code core helpers aggregate multi-project maps, links,
 
   assert.ok(map.links.some((l) => l.kind === "transfer" && l.from === "s-a-term" && l.to === "s-a-idle"));
   assert.ok(map.links.some((l) => l.kind === "read" && l.path === "src/server.ts"));
+  assert.equal(map.waiting.length, 1);
+  assert.equal(map.waiting[0].to, "s-a-idle");
   assert.equal(map.overlaps.length, 1);
   assert.deepEqual(map.overlaps[0].nowFiles, ["routes.ts"]);
 
@@ -671,4 +674,58 @@ test("the extension tells of nothing when asked not to, but still counts what wa
   await api.refresh();
   assert.equal(seen.told.length, 0);
   assert.deepEqual(vscode.window.treeView.badge, { value: 2, tooltip: "응답 필요 2" });
+});
+
+test("closed-terminal fallback resumes in a new terminal, webview security checks hold, and shared graph counts terminalName", async (t) => {
+  const mock = await startMockServer(Date.now());
+  const { vscode, context, seen } = mockVscodeFor(mock);
+  t.after(async () => {
+    deactivateExtension();
+    await mock.close();
+  });
+  const api = await activateExtension(vscode, context);
+  vscode.window.terminals.push({ name: "claude — Alpha Server Fix", creationOptions: { cwd: "/work/alpha" }, exitStatus: undefined, show() {} });
+  const map = await api.handleRequest("map.read", { scope: "all" });
+  const zones = orderProjects(map.projects, map.sessions);
+  const alphaZone = zones.find((z) => z.pid === "proj-a");
+  assert.equal(alphaZone.openCount, 1, "shared graph counts VS Code terminalName as an open terminal");
+
+  // Simulate the matched terminal closing before the next map refresh: focusOrResumeSession should resume, not open hub
+  vscode.window.terminals[0].exitStatus = { code: 0 };
+  const resumed = await api.focusOrResumeSession("s-a-term");
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.command, "claude --resume 's-a-term'");
+
+  // Webview cannot spoof sessionObj or open arbitrary external schemes/origins
+  const spoofed = await api.handleRequest("focus", { sessionObj: { id: "evil;rm -rf /", client: "codex", cwd: "/tmp", resumable: true } });
+  assert.equal(spoofed.focused, false);
+  assert.equal(spoofed.resumed, false);
+  await assert.rejects(() => api.handleRequest("openExternal", { url: "file:///etc/passwd" }));
+  await assert.rejects(() => api.handleRequest("openExternal", { url: "https://example.invalid/" }));
+  assert.deepEqual(await api.handleRequest("openExternal", { url: mock.base + "/?project=proj-a" }), { opened: true });
+
+  // buildHtml escapes </script> and $ sequences safely
+  const panel = await api.openGraph("</script><style>$&</style>");
+  assert.equal(panel.webview.html.includes("</script><style>"), false);
+  assert.equal(panel.webview.html.includes("\\u003c/script>"), true);
+
+  // agentCommandOf unquotes POSIX '\'' and --resume=<id>, resumeCliOf rejects empty id and strips control chars
+  assert.deepEqual(agentCommandOf("codex resume 'x'\\''1'"), { client: "codex", session: "x'1" });
+  assert.deepEqual(agentCommandOf("claude --resume=abc-123"), { client: "claude", session: "abc-123" });
+  assert.equal(resumeCliOf({ id: "", client: "claude", cwd: "/repo" }).resumable, false);
+  assert.equal(resumeCliOf({ id: "s1\nrm -rf /", client: "codex", cwd: "/repo" }).command, "codex resume 's1rm -rf /'");
+
+  // matchTerminals lets shell integration beat unrelated title matches and avoids a brand-new terminal stealing an older one's session
+  const matches = matchTerminals(
+    [
+      { id: "older-sess", client: "codex", cwd: "/work/alpha", title: "zsh helper", activity: "running", startedAt: 1_000, updatedAt: 5_000 },
+      { id: "newer-sess", client: "codex", cwd: "/work/alpha", title: "other task", activity: "running", startedAt: 9_000, updatedAt: 9_500 },
+    ],
+    [
+      { index: 0, name: "zsh", cwd: "/work/alpha", client: "codex", since: 9_000 },
+      { index: 1, name: "zsh", cwd: "/work/alpha", client: "codex", since: 15_000 },
+    ],
+  );
+  assert.equal(matches.get("newer-sess")?.index, 0);
+  assert.equal(matches.get("older-sess")?.index, 1);
 });

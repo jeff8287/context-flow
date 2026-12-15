@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { searchSessionFiles } from "../src/file-search.ts";
+import { folderName } from "../src/claude.ts";
+import { forgetProjects } from "../src/projects.ts";
+import { serve } from "../src/server.ts";
+import { apiToken } from "../src/store.ts";
 
 function fixture(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "cf-file-search-"));
@@ -186,4 +190,68 @@ test("Git lookup handles names whose on-disk Unicode spelling differs from Git's
   const results = await searchSessionFiles({ cwd }, project, "문서");
   assert.deepEqual(results.map((path) => path.normalize("NFC")), ["문서.ts"]);
   assert.deepEqual(await searchSessionFiles({ cwd }, project, "../"), []);
+});
+
+test("/api/session/files honors project.not exclusions and requires same-origin or token", async (t) => {
+  const base = fixture(t);
+  const parent = join(base, "parent");
+  const child = join(parent, "child");
+  write(parent, "keep.txt", "parent");
+  write(child, "secret.txt", "child");
+
+  const claude = join(base, "claude");
+  const codex = join(base, "codex");
+  const flow = join(base, "flow");
+  const web = join(base, "web");
+  for (const dir of [codex, flow, web]) mkdirSync(dir, { recursive: true });
+  const writeSession = (id: string, cwd: string) => {
+    const dir = join(claude, "projects", folderName(cwd));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, id + ".jsonl"),
+      JSON.stringify({ type: "user", uuid: id + "-u", cwd, timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: id } }) + "\n" +
+      JSON.stringify({ type: "assistant", uuid: id + "-a", cwd, timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } }) + "\n");
+  };
+  writeSession("parent-sess", parent);
+  writeSession("child-sess", child);
+
+  const prev = {
+    CONTEXT_FLOW_CLAUDE_HOME: process.env.CONTEXT_FLOW_CLAUDE_HOME,
+    CONTEXT_FLOW_CODEX_HOME: process.env.CONTEXT_FLOW_CODEX_HOME,
+    CONTEXT_FLOW_GEMINI_HOME: process.env.CONTEXT_FLOW_GEMINI_HOME,
+    CONTEXT_FLOW_HOME: process.env.CONTEXT_FLOW_HOME,
+    CONTEXT_FLOW_PROJECTS: process.env.CONTEXT_FLOW_PROJECTS,
+    CONTEXT_FLOW_ORCA: process.env.CONTEXT_FLOW_ORCA,
+  };
+  Object.assign(process.env, {
+    CONTEXT_FLOW_CLAUDE_HOME: claude,
+    CONTEXT_FLOW_CODEX_HOME: codex,
+    CONTEXT_FLOW_GEMINI_HOME: join(base, "gemini"),
+    CONTEXT_FLOW_HOME: flow,
+    CONTEXT_FLOW_PROJECTS: "folders",
+    CONTEXT_FLOW_ORCA: "off",
+  });
+  forgetProjects();
+  const served = serve(0, web);
+  t.after(async () => {
+    await served.close();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    forgetProjects();
+  });
+  const port = await served.ready;
+  const projectsRes = await fetch(`http://127.0.0.1:${port}/api/projects`);
+  const { projects } = await projectsRes.json() as { projects: { id: string; name: string }[] };
+  const parentProject = projects.find((p) => p.name === "parent");
+  assert.ok(parentProject, "parent folder discovered as project");
+
+  const query = `http://127.0.0.1:${port}/api/session/files?project=${encodeURIComponent(parentProject.id)}&session=parent-sess&q=`;
+  const forbidden = await fetch(query);
+  assert.equal(forbidden.status, 403);
+
+  const allowed = await fetch(query, { headers: { "x-context-flow-token": apiToken() } });
+  assert.equal(allowed.status, 200);
+  const { paths } = await allowed.json() as { paths: string[] };
+  assert.deepEqual(paths, ["keep.txt"]);
 });

@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { Session } from "../../core/src/model.ts";
+import { dockSlot } from "./comparison-bridge.ts";
 import { CLIENT, h, ICON, post, projectOf, state } from "./state.ts";
 
 interface PtySummaryResponse {
@@ -351,7 +352,7 @@ function getOrCreateView(session: Session): PtyView {
   term.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
-      if (/^[1-6]$/.test(event.key) || event.code === "KeyT" || event.code === "KeyN" || /^[tn]$/i.test(event.key)) {
+      if (dockSlot(event) !== undefined || event.code === "KeyT" || event.code === "KeyN" || /^[tn]$/i.test(event.key)) {
         return false;
       }
     }
@@ -405,6 +406,20 @@ export function disposeTerminalSession(sessionId: string) {
   try { view.term.dispose(); } catch { /* ignore */ }
   viewsBySession.delete(sessionId);
   syncTabIndicator(sessionId);
+}
+
+/** Release local xterm/WebSocket views without closing the server PTY, so another pane can reattach cleanly. */
+export function detachAllTerminals() {
+  for (const [sessionId, view] of [...viewsBySession]) {
+    if (view.fitFrame) cancelAnimationFrame(view.fitFrame);
+    view.observer?.disconnect();
+    view.observer = null;
+    try { view.ws?.close(); } catch { /* ignore */ }
+    view.ws = null;
+    try { view.term.dispose(); } catch { /* ignore */ }
+    viewsBySession.delete(sessionId);
+    syncTabIndicator(sessionId);
+  }
 }
 
 /** Render the interactive xterm.js + PTY terminal tab inside `#chat > .term-pane`. */

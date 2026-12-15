@@ -287,6 +287,7 @@ export async function syncBasket() {
   if (!kept || !Array.isArray(kept.pieces) || JSON.stringify(kept.pieces) === JSON.stringify(state.basket)) return;
   state.basket = kept.pieces;
   for (const id of [...state.attached]) if (!state.basket.some((piece) => piece.id === id)) state.attached.delete(id);
+  basketEdited();
 }
 /** What a session on the screen is, said in full (its own project, of the ones on the map): kept with a piece, for when another project is on the screen. */
 export function placeOf(sessionId: string): Place | undefined {

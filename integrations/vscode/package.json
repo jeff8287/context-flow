@@ -116,8 +116,8 @@
     "keybindings": [
       {
         "command": "contextFlow.openGraph",
-        "key": "ctrl+shift+g",
-        "mac": "cmd+shift+g"
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g"
       }
     ],
     "configuration": {

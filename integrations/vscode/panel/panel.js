@@ -364,6 +364,7 @@ async function openEdgeSide(side) {
   const targetId = side === "from" ? info.fromSessionId : info.toSessionId;
   const focus = side === "from" ? info.fromFocus : info.toFocus;
   chosen = targetId;
+  void request("select", { session: chosen ?? "" }).catch(() => {});
   tab = "talk";
   if (view === "graph") graph.setSelected(chosen, onWay, activeEdge.ekey);
   else drawActiveVisual();
@@ -386,6 +387,7 @@ async function selectEdge(edgeObj) {
 
 function closeDetail() {
   chosen = null;
+  void request("select", { session: "" }).catch(() => {});
   activeEdge = null;
   way = null;
   onWay = new Set();
@@ -398,13 +400,17 @@ function closeDetail() {
 
 // ---- loading data from the worker
 
+let loadSeq = 0;
+
 async function load({ background = false } = {}) {
+  const seq = ++loadSeq;
   if (!background) {
     $("reload").disabled = true;
     $("reload").classList.add("spinning");
   }
   try {
     const read = await request("map.read", { scope });
+    if (seq !== loadSeq) return;
     if (read.away && map?.project && map.folder === read.folder) {
       map.note = read.note;
     } else {
@@ -412,16 +418,22 @@ async function load({ background = false } = {}) {
       map.items = [];
       for (let from = map.made ? 0 : null; from !== null; ) {
         const part = await request("items.read", { made: map.made, from });
+        if (seq !== loadSeq) return;
         map.items.push(...part.items);
         from = part.next;
       }
     }
     // the basket is the server's, shared with the web screen and the other plugins: read with every map
-    basketCache = await request("basket.read").catch(() => basketCache);
+    if (!read.away) {
+      const freshBasket = await request("basket.read").catch(() => basketCache);
+      if (seq !== loadSeq) return;
+      basketCache = freshBasket;
+    }
   } catch (error) {
+    if (seq !== loadSeq) return;
     map = { note: error.message };
   } finally {
-    if (!background) {
+    if (!background && seq === loadSeq) {
       $("reload").disabled = false;
       $("reload").classList.remove("spinning");
     }
@@ -705,7 +717,7 @@ async function drawDetail(focus, { background = false } = {}) {
     }
     await drawTalk(session, focus, { preserveScroll: background });
   } else if (tab === "pieces") {
-    if (!background) await drawPieces(session);
+    await drawPieces(session);
   } else {
     drawWay();
   }
@@ -713,6 +725,7 @@ async function drawDetail(focus, { background = false } = {}) {
 
 async function openTalk(sessionId, focus = {}) {
   chosen = sessionId;
+  void request("select", { session: chosen ?? "" }).catch(() => {});
   tab = "talk";
   drawActiveVisual();
   if (view === "time") drawDoing();

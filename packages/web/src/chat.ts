@@ -27,7 +27,7 @@ import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
 import { farNote, fromSpan, toSpan, wayOf, type Hop, type Stop } from "./way.ts";
 import { ofText, STANDS } from "./words.ts";
-import { drawTerminalPane, hasLiveTerminal } from "./terminal-pane.ts";
+import { drawTerminalPane, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 import { drawWinDock, syncWindowChrome } from "./window.ts";
 
 type Said = Item & { more?: number };
@@ -712,7 +712,7 @@ function comparisonDestination(): Session | undefined {
   if (state.bundle || !state.snap || !source || !top(source)) return;
   const id = act.comparisonTarget();
   const target = id ? state.sessions.get(id) : undefined;
-  if (target && top(target)) return target;
+  if (target && top(target) && target.activity !== "archived") return target;
 }
 
 function comparisonPiece(button: HTMLButtonElement, target: Session): Spec | null {
@@ -789,6 +789,10 @@ function redrawComparisonButtons() {
 /** Shared basket and sibling changes leave the current chat stream in place. */
 export function refreshComparisonControls() {
   if (pane()?.hidden !== false) return;
+  if (!comparisonDestination()) {
+    const status = part("comparison-status");
+    if (status) status.textContent = "";
+  }
   drawBasket();
   tune();
   redrawContext();
@@ -961,6 +965,7 @@ function leave() {
 
 export function closeChat() {
   leave();
+  dropPicked();
   dropRedo();
   state.open = null;
   state.edge = null;
@@ -2333,6 +2338,7 @@ async function submit(id: string) {
   }
   submitting.add(id);
   checkingTurn.get(id)?.abort();
+  checkingTurn.delete(id);
   tune();
   try {
     const pieces = along.map(wire);
@@ -2348,6 +2354,7 @@ async function submit(id: string) {
     }
     const saved = readDraft(id);
     if (saved === draft) saveDraft(id, "");
+    for (const piece of along) state.attached.delete(piece.id);
     if (state.open === id) {
       const current = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
       if (current?.value === draft) {
@@ -2358,7 +2365,6 @@ async function submit(id: string) {
         picked = picked.filter((one) => !going.includes(one));
         if (reserve) for (const one of going) if (one.url) URL.revokeObjectURL(one.url);
         if (wantModel === model && keepsModel(session.client)) wantModel = "";
-        for (const piece of along) state.attached.delete(piece.id);
         drawPicked();
         drawBasket();
       }
@@ -2395,8 +2401,11 @@ function composerCommands(id: string): ComposerCommand[] {
     { name: "/summary", label: "대화 요약을 바구니에 담기", disabled: !canFork ? unsupported : summarizing.has(id) ? "요약하는 중입니다" : undefined,
       run: () => pane().querySelector<HTMLButtonElement>(".chat-head .sum-act")?.click() },
     { name: "/terminal", label: "터미널 탭 열기", disabled: state.alone ? unsupported : undefined,
-      run: () => pane().querySelector<HTMLButtonElement>(".tabs .t-terminal")?.click() },
-    { name: "/redo", label: "마지막 요청 고쳐 보내기", disabled: !canFork ? unsupported : lastRequest ? undefined : "고칠 요청이 없습니다",
+      run: () => {
+        if (state.tab !== "terminal") act.toggleTerminalTab();
+        else focusTerminal(id);
+      } },
+    { name: "/redo", label: "마지막 요청 고쳐 보내기", disabled: !canFork ? unsupported : (forking || submitting.has(id)) ? "진행 중인 작업이 끝난 뒤 다시 시도하세요" : lastRequest ? undefined : "고칠 요청이 없습니다",
       run: () => { if (lastRequest) void beginRedo(lastRequest); } },
   ];
 }
@@ -2427,6 +2436,7 @@ function drawFollowUp(id: string, queued: FollowUp | undefined) {
     if (cancelling.has(id)) return;
     cancelling.add(id);
     checkingTurn.get(id)?.abort();
+    checkingTurn.delete(id);
     cancel.disabled = true;
     try {
       const { ok } = await post<{ ok: boolean }>("/api/follow-up/cancel", { session: id, id: queued.id });
@@ -2567,7 +2577,7 @@ async function rejoin(id: string) {
     else tune();
   } catch { /* the next refresh can try again */ }
   finally {
-    checkingTurn.delete(id);
+    if (checkingTurn.get(id) === check) checkingTurn.delete(id);
   }
 }
 
@@ -2747,12 +2757,14 @@ function redrawContext() {
 }
 
 function attachTerminalOutput(id: string, snippet: string) {
+  if (redo) dropRedo();
   const prev = readDraft(id) || pane().querySelector<HTMLTextAreaElement>(".composer textarea")?.value || "";
   const next = prev ? prev.trimEnd() + "\n\n" + snippet : snippet;
   saveDraft(id, next);
   const area = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   if (area) {
     area.value = next;
+    area.dispatchEvent(new Event("input"));
     area.style.height = "auto";
     area.style.height = Math.min(140, area.scrollHeight) + "px";
   }

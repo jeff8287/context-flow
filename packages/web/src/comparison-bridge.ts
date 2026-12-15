@@ -9,9 +9,16 @@ export type ComparisonTarget = { id: string; tab?: ChatTab; item?: string; span?
 export type ComparisonViewState = { id: string; tab: ChatTab; scrollTop: number; atBottom: boolean; attached: string[] };
 export type SharedBasket = { get(): Held[]; set(pieces: Held[]): void; keep(): void };
 
+export interface ComparisonCarry {
+  to(x: number, y: number): void;
+  drop(x: number, y: number): void;
+  cancel(): void;
+}
+
 export interface ComparisonPane {
   update(snapshot: Snapshot, projects: Project[], theme: "light" | "dark"): void;
   show(target: ComparisonTarget): void;
+  clear(forgetViews?: boolean): void;
   attach(pieces: Spec[]): void;
   focus(): void;
   toggleTerminal(): void;
@@ -33,6 +40,9 @@ export interface ComparisonLink {
   openNew(): void;
   addProject(project: string): Promise<boolean>;
   refresh(): Promise<void>;
+  hover(id: string | null): void;
+  turnOn(ids: string[]): void;
+  carry(pieces: Spec[]): ComparisonCarry;
   dock(slot: number): void;
   nextWaiting(): void;
   trace(piece: Piece, text: string): void;

@@ -173,3 +173,15 @@ test("the follow-up waits for a turn recorded by an external client", options, a
   assert.ok(answer.includes(text), "the stand-in received the queued message");
   assert.deepEqual(await active(session), { turn: null, followUp: null });
 });
+
+test("reserving a follow-up validates uploaded files upfront instead of deferring failure", options, async (t) => {
+  const { post } = await startDemo(t);
+  const session = SESSIONS.ci.id;
+  const tooMany = Array.from({ length: 9 }, (_, i) => ({
+    name: `file-${i}.txt`,
+    type: "text/plain",
+    data: Buffer.from("ok").toString("base64"),
+  }));
+  const rejected = await post("/api/follow-up", { project, session, text: "Too many files", files: tooMany });
+  assert.equal(rejected.status, 400);
+});

@@ -61,13 +61,14 @@ type Cut = { transfer: Transfer; block: { id: string; from: string; kind: string
 /** What a message from the screen brings besides its words and its pieces: the files (kept here, to be handed to the
  *  client or read by the agent) and the model asked for. note: what the agent is told of the files that are not
  *  pictures, put after the words. Throws with the reason when the files are more or larger than is taken. */
-function alongOf(asked: Record<string, unknown>): { along: Along; note: string } {
+function alongOf(asked: Record<string, unknown>): { along: Along; note: string; count: number } {
   const { dir, saved } = saveUploads(asked.files);
   const model = typeof asked.model === "string" && /^[\w.:/@-]{1,100}$/.test(asked.model) ? asked.model : undefined;
   const others = saved.filter((one) => !one.image);
   return {
     along: { images: saved.filter((one) => one.image).map((one) => ({ path: one.path, type: one.type })), dirs: others.length && dir ? [dir] : [], ...(model ? { model } : {}) },
     note: filesNote(others.map((one) => one.path)),
+    count: saved.length,
   };
 }
 /** What each client is called on the screen. */
@@ -142,8 +143,7 @@ interface Taken { waited: ReturnType<typeof takePending>; transfers: Transfer[];
 interface Outbound {
   text: string;
   pieces: Cut[];
-  files: unknown[];
-  model: unknown;
+  more: ReturnType<typeof alongOf>;
 }
 
 interface Reserved {
@@ -155,7 +155,7 @@ interface Reserved {
 }
 
 const reservation = ({ id, message, turn, error }: Reserved): FollowUp => ({
-  id, text: message.text, pieces: message.pieces.length, files: message.files.length,
+  id, text: message.text, pieces: message.pieces.length, files: message.more.count,
   status: error ? "failed" : turn ? "sending" : "waiting",
   ...(error ? { error } : {}),
 });
@@ -234,6 +234,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     changed();
     turn.listen((event) => {
       if (event.t === "ask" || event.t === "answered" || event.t === "done") changed();
+      if (event.t === "done" && followUps.has(turn.sessionId)) queueMicrotask(() => void checkFollowUps());
     });
   };
   // wanted: a project (its id, a folder of it, or its name), or several put on one map (their ids, joined by commas)
@@ -274,7 +275,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const deliver = (session: Session, message: Outbound) => {
     const now = Date.now();
     for (const [id, turn] of turns) if (turn.done && now - turn.endedAt > 600_000) turns.delete(id);
-    const more = alongOf({ files: message.files, model: message.model });
+    const { more } = message;
     const waited = takePending(session.id);
     const transfers = [
       ...waited.rows.map(({ block: _, ...row }) => row as Transfer),
@@ -432,7 +433,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             const place = placeOf(made, session);
             const pieces = await cut(read, made, picked, { sessionId: session.id, where: place }, Date.now());
             if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
-            const message = { text, pieces, files: Array.isArray(asked.files) ? asked.files : [], model: asked.model };
+            const more = alongOf(asked);
+            const message: Outbound = { text, pieces, more };
             if (reserve) {
               const entry = { id: randomUUID(), project: place.project, message };
               followUps.set(session.id, entry);
@@ -920,7 +922,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const session = made?.snapshot.sessions.find((one) => one.id === id);
         if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
         const own = made.snapshot.projects?.find((one) => one.id === session.projectId) ?? made.snapshot.project;
-        return send(200, { paths: await searchSessionFiles(session, own, query) });
+        const full = readProjects().projects.find((one) => one.id === own.id) ?? own;
+        return send(200, { paths: await searchSessionFiles(session, full, query) });
       }
       if (url.pathname === "/api/projects") {
         // from: whether they are the Codex app's sidebar projects, or were found from the folders the sessions worked in.

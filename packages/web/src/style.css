@@ -431,7 +431,7 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 @keyframes bump { 0%, 45% { transform: scale(1.4); background: var(--ink); color: var(--surface); } 100% { transform: scale(1); } }
 #chat > .ctx { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 2px 14px 16px; }
 #chat.ctx-on > .ctx { display: block; }
-#chat.ctx-on > .ties, #chat.ctx-on > .talk, #chat.ctx-on > .composer { display: none; }
+#chat.ctx-on > .ties, #chat.ctx-on > .talk, #chat.ctx-on > .composer, #chat.ctx-on > .comparison-status { display: none; }
 .ctx-head { display: flex; align-items: center; gap: 6px; margin: 14px 2px 7px; color: var(--faint); font-size: 11.5px; font-weight: 600; }
 .ctx-head b { font-weight: 500; }
 .ctx-none { padding: 0 2px 4px; color: var(--faint); font-size: 12.5px; line-height: 1.5; }
@@ -990,7 +990,7 @@ body.carrying #app.chat-float #chat { opacity: .14; pointer-events: none; }
 
 /* Terminal tab inside #chat */
 #chat:not(.term-on) > .term-pane { display: none; }
-#chat.term-on > .ties, #chat.term-on > .talk, #chat.term-on > .ctx, #chat.term-on > .composer, #chat.term-on > .others { display: none; }
+#chat.term-on > .ties, #chat.term-on > .talk, #chat.term-on > .ctx, #chat.term-on > .composer, #chat.term-on > .others, #chat.term-on > .comparison-status { display: none; }
 #chat.term-on > .term-pane { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 8px; padding: 10px 14px 12px; }
 .term-native { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 10px; background: var(--side); }
 .term-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }

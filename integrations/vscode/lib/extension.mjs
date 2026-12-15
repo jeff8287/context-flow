@@ -44,10 +44,13 @@ const pathOf = (uri) => (typeof uri === "string" ? uri : uri?.fsPath ?? "");
 let stopping = null;
 let bizTimer = null;
 let againTimer = null;
+let soonTimer = null;
 
 export function deactivateExtension() {
   stopping?.abort();
   stopping = null;
+  if (soonTimer) clearTimeout(soonTimer);
+  soonTimer = null;
   if (bizTimer) clearInterval(bizTimer);
   bizTimer = null;
   if (againTimer) clearInterval(againTimer);
@@ -104,7 +107,7 @@ export async function activateExtension(vscode, context) {
     openTerminals().map((t, index) => {
       const facts = terminalFacts.get(t);
       const resumed = [...sessionTerminals].find(([, term]) => term === t)?.[0];
-      const session = resumed ?? facts?.session ?? null;
+      const session = facts?.session ?? resumed ?? null;
       return {
         index,
         name: t.name ?? "",
@@ -189,19 +192,22 @@ export async function activateExtension(vscode, context) {
     return allReading;
   }
 
-  let soon = null;
   /** Read the map again in a moment (what the server tells comes in bursts), then redraw the view and the panel. */
   function scheduleRefresh(delay = 400) {
-    if (soon || stopped.aborted) return;
-    soon = setTimeout(() => {
-      soon = null;
+    if (soonTimer || stopped.aborted) return;
+    soonTimer = setTimeout(() => {
+      soonTimer = null;
+      if (stopped.aborted) return;
       void refresh();
     }, delay);
-    soon.unref?.();
+    soonTimer.unref?.();
   }
   async function refresh() {
+    if (stopped.aborted) return;
     if (allReading) await allReading;
+    if (stopped.aborted) return;
     await mapOfAll({ fresh: true });
+    if (stopped.aborted) return;
     treeChanged.fire(undefined);
     panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
   }
@@ -210,8 +216,8 @@ export async function activateExtension(vscode, context) {
     const sessions = map.sessions ?? [];
     const count = sessions.filter(waitsForAnswer).length;
     if (treeView) treeView.badge = count ? { value: count, tooltip: "응답 필요 " + count } : undefined;
+    if (map.away || !map.projects?.length) return; // the server away: keep existing streams and waiting set intact
     follow((map.projects ?? []).map((p) => p.id));
-    if (map.away || !map.projects?.length) return; // the server away: what waited is not forgotten, nor told again
     const mode = notifyMode();
     const tellable = (s) => (mode === "all" ? waitsForAnswer(s) : Boolean(s.activity === "running" && s.needs));
     const now = new Set(sessions.filter(tellable).map((s) => s.id));
@@ -221,7 +227,8 @@ export async function activateExtension(vscode, context) {
     const fresh = sessions.filter((s) => now.has(s.id) && !before.has(s.id) && !watched(s));
     for (const s of fresh.slice(0, TOLD)) tellOf(s);
     if (fresh.length > TOLD) {
-      void Promise.resolve(vscode.window.showInformationMessage("Context Flow · 응답을 기다리는 세션이 " + fresh.length + "개 더 있습니다", "세션 고르기"))
+      const more = fresh.length - TOLD;
+      void Promise.resolve(vscode.window.showInformationMessage("Context Flow · 응답을 기다리는 세션이 " + more + "개 더 있습니다", "세션 고르기"))
         .then((choice) => { if (choice) void jumpToSession(); });
     }
   }
@@ -402,9 +409,10 @@ export async function activateExtension(vscode, context) {
       return { focused: true, resumed: false, terminalName: term.name };
     }
     const cli = resumeCliOf(s);
-    if (s.resumable && cli.command) {
+    if (cli.command && (s.resumable || Boolean(s.terminalName))) {
       const label = "CF: " + titleOf({ title: s.title || s.client }).slice(0, 26);
-      const made = vscode.window.createTerminal({ name: label, cwd: cli.cwd || s.folder || focusedFolder() });
+      const cwd = cli.cwd || s.folder || focusedFolder() || undefined;
+      const made = vscode.window.createTerminal({ name: label, ...(cwd ? { cwd } : {}) });
       sessionTerminals.set(s.id, made);
       made.show(false);
       made.sendText(cli.command, true);
@@ -453,15 +461,26 @@ export async function activateExtension(vscode, context) {
     if (name === "basket.remove") return removeBasket({ id: input.id, base });
     if (name === "queue") return queueToSession({ project: input.project, session: input.session, ids: input.ids, base });
     if (name === "queue.cancel") return cancelQueue({ session: input.session, id: input.id, base });
-    if (name === "focus" || name === "session.resume") return focusOrResumeSession(input.sessionObj ?? input.session ?? input);
+    if (name === "focus" || name === "session.resume") {
+      const sid = typeof input === "string" ? input : input?.session ?? input?.id ?? input?.sessionObj?.id ?? "";
+      return focusOrResumeSession(String(sid));
+    }
     if (name === "select") {
       selectedSid = String(input.session ?? "");
       return { selected: selectedSid };
     }
     if (name === "hub.open") return { opened: true, url: await openHubFor(input.session ? String(input.session) : "") };
     if (name === "openExternal") {
-      if (input.url) await vscode.env.openExternal(vscode.Uri.parse(String(input.url)));
-      return { opened: Boolean(input.url) };
+      const raw = input.url ? String(input.url) : "";
+      if (!raw) return { opened: false };
+      let parsed;
+      try { parsed = new URL(raw); } catch { throw new Error("열 수 없는 주소입니다"); }
+      const allowedOrigin = new URL(getBaseUrl()).origin;
+      if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== allowedOrigin) {
+        throw new Error("Context Flow 서버 주소만 열 수 있습니다");
+      }
+      await vscode.env.openExternal(vscode.Uri.parse(parsed.href));
+      return { opened: true };
     }
     if (name === "bizrouter.state") {
       const key = await context.secrets.get(SECRET_KEY);
@@ -486,11 +505,15 @@ export async function activateExtension(vscode, context) {
     const cssUri = toUri("panel.css");
     const jsUri = toUri("panel.js");
     const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src ' + webview.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src " + webview.cspSource + ' data:;">';
-    const boot = '<script nonce="' + nonce + '">window.__CF_INITIAL_SESSION__ = ' + JSON.stringify(initialSessionId) + ";</script>";
+    const safeInitial = JSON.stringify(initialSessionId)
+      .replace(/</g, "\\u003c")
+      .replace(/\u2028/g, "\\u2028")
+      .replace(/\u2029/g, "\\u2029");
+    const boot = '<script nonce="' + nonce + '">window.__CF_INITIAL_SESSION__ = ' + safeInitial + ";</script>";
     return raw
-      .replace("</head>", csp + "\n" + boot + "\n</head>")
-      .replace('href="panel.css"', 'href="' + cssUri + '"')
-      .replace('<script type="module" src="panel.js">', '<script type="module" nonce="' + nonce + '" src="' + jsUri + '">');
+      .replace("</head>", () => csp + "\n" + boot + "\n</head>")
+      .replace('href="panel.css"', () => 'href="' + cssUri + '"')
+      .replace('<script type="module" src="panel.js">', () => '<script type="module" nonce="' + nonce + '" src="' + jsUri + '">');
   }
 
   async function openGraph(arg) {
@@ -522,8 +545,11 @@ export async function activateExtension(vscode, context) {
       }
     });
     // shown again after a while hidden: the basket may have changed on another screen meanwhile
+    let wasVisible = true;
     panel.onDidChangeViewState?.((event) => {
-      if (event?.webviewPanel?.visible) panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
+      const visible = Boolean(event?.webviewPanel?.visible);
+      if (visible && !wasVisible) panel?.webview.postMessage({ type: "event", name: "map.changed", payload: {} });
+      wasVisible = visible;
     });
     panel.onDidDispose(() => {
       panel = null;
@@ -552,6 +578,25 @@ export async function activateExtension(vscode, context) {
     })
   );
 
+  let rootStream = null;
+  const startRootStream = () => {
+    rootStream?.abort();
+    if (stopped.aborted) return;
+    const stop = new AbortController();
+    stopped.addEventListener("abort", () => stop.abort(), { once: true, signal: stop.signal });
+    rootStream = stop;
+    void listen("/api/events", stop.signal, { up: () => scheduleRefresh(0), down: () => scheduleRefresh(0) });
+  };
+  const resetBizTimer = () => {
+    if (bizTimer) clearInterval(bizTimer);
+    bizTimer = null;
+    const mins = getBizMinutes();
+    if (mins > 0 && !stopped.aborted) {
+      bizTimer = setInterval(() => void refreshBizRouter(), mins * 60_000);
+      bizTimer.unref?.();
+    }
+  };
+
   // ---- what VS Code tells: folders, terminals, the agent CLIs started and ended in them, the window's focus ----
   const on = (event, handler) => {
     if (typeof event === "function") context.subscriptions.push(event(handler));
@@ -561,8 +606,11 @@ export async function activateExtension(vscode, context) {
     if (!event?.affectsConfiguration || event.affectsConfiguration("contextFlow.serverUrl")) {
       for (const stop of streams.values()) stop.abort();
       streams.clear();
+      startRootStream();
       scheduleRefresh();
     }
+    if (event?.affectsConfiguration?.("contextFlow.bizrouterMinutes")) resetBizTimer();
+    if (event?.affectsConfiguration?.("contextFlow.notify")) waiting = null;
   });
   on(vscode.window.onDidOpenTerminal, () => scheduleRefresh());
   on(vscode.window.onDidCloseTerminal, (closed) => {
@@ -577,28 +625,30 @@ export async function activateExtension(vscode, context) {
     scheduleRefresh(1500); // the CLI writes its record a moment after it starts
   });
   on(vscode.window.onDidEndTerminalShellExecution, (event) => {
-    if (!event?.terminal || !terminalFacts.has(event.terminal) || !agentCommandOf(event.execution?.commandLine?.value)) return;
-    terminalFacts.delete(event.terminal);
-    for (const [sid, term] of sessionTerminals) if (term === event.terminal) sessionTerminals.delete(sid);
-    scheduleRefresh();
+    if (!event?.terminal || !agentCommandOf(event.execution?.commandLine?.value)) return;
+    const hadFact = terminalFacts.delete(event.terminal);
+    let hadResumed = false;
+    for (const [sid, term] of sessionTerminals) {
+      if (term === event.terminal) {
+        sessionTerminals.delete(sid);
+        hadResumed = true;
+      }
+    }
+    if (hadFact || hadResumed) scheduleRefresh();
   });
   on(vscode.window.onDidChangeWindowState, (state) => {
     if (state?.focused) scheduleRefresh();
   });
 
   // whether the server is there at all: it coming back, or going away, redraws the view and the panel
-  void listen("/api/events", stopped, { up: () => scheduleRefresh(0), down: () => scheduleRefresh(0) });
+  startRootStream();
   againTimer = setInterval(() => {
     if (vscode.window.state?.focused !== false) scheduleRefresh(0);
   }, AGAIN);
   againTimer.unref?.();
 
   await refreshBizRouter();
-  const mins = getBizMinutes();
-  if (mins > 0) {
-    bizTimer = setInterval(() => void refreshBizRouter(), mins * 60_000);
-    bizTimer.unref?.();
-  }
+  resetBizTimer();
 
   return { treeProvider, treeView, openGraph, handleRequest, focusOrResumeSession, jumpToSession, refresh, refreshBizRouter };
 }

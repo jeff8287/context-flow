@@ -88,7 +88,7 @@ const urgencyOf = (session) => {
   if (session.activity === "running" && session.needs) return 0;
   if (session.activity === "waiting") return 1;
   if (session.activity === "running") return 2;
-  if (session.terminal || session.chat) return 3;
+  if (session.terminal || session.terminalName || session.chat) return 3;
   return 4;
 };
 
@@ -112,7 +112,7 @@ export function orderProjects(projects = [], sessions = []) {
     };
     const needsCount = list.filter((s) => (s.activity === "running" && s.needs) || s.activity === "waiting").length;
     const runningCount = list.filter((s) => s.activity === "running").length;
-    const openCount = list.filter((s) => s.terminal || s.chat).length;
+    const openCount = list.filter((s) => s.terminal || s.terminalName || s.chat).length;
     const latest = Math.max(...list.map((s) => s.updatedAt ?? 0));
     return { pid, meta, list, needsCount, runningCount, openCount, latest };
   });

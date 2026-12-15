@@ -18,13 +18,13 @@ export const shellQuote = (value) => "'" + String(value ?? "").replace(/'/g, "'\
 
 /** Safe POSIX command to resume (or start) a CLI session inside its working folder. */
 export function resumeCliOf(session) {
-  const cwd = String(session?.cwd ?? "");
-  const id = String(session?.id ?? "");
+  const cwd = String(session?.cwd ?? "").replace(/[\r\n\x00-\x1f\x7f]/g, "");
+  const id = String(session?.id ?? "").replace(/[\r\n\x00-\x1f\x7f]/g, "");
   const client = String(session?.client ?? "");
   let command = null;
-  if (client === "claude") command = "claude --resume " + shellQuote(id);
-  else if (client === "codex") command = "codex resume " + shellQuote(id);
-  else if (client === "gemini") command = "gemini --resume " + shellQuote(id);
+  if (client === "claude" && id) command = "claude --resume " + shellQuote(id);
+  else if (client === "codex" && id) command = "codex resume " + shellQuote(id);
+  else if (client === "gemini" && id) command = "gemini --resume " + shellQuote(id);
   else if (client === "agy") command = "agy";
   return { command, cwd, resumable: Boolean(command) };
 }
@@ -42,7 +42,12 @@ const AGENT_PROGRAMS = {
   "@google/gemini-cli": "gemini",
   agy: "agy",
 };
-const unquote = (word) => String(word ?? "").replace(/^(['"])(.*)\1$/, "$2");
+const unquote = (word) => {
+  const raw = String(word ?? "");
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) return raw.slice(1, -1).replace(/'\\''/g, "'");
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) return raw.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  return raw;
+};
 
 /** The coding-agent CLI a terminal's command line starts, and the session it names when it resumes one by id:
  *  { client, session } or null. Read from what VS Code's shell integration saw typed (or sent) in a terminal.
@@ -65,9 +70,20 @@ export function agentCommandOf(commandLine) {
   if (!client) return null;
   const rest = words.slice(at + 1).map(unquote);
   const after = (...flags) => {
-    const where = rest.findIndex((word) => flags.includes(word));
-    const next = where === -1 ? "" : rest[where + 1] ?? "";
-    return next && !next.startsWith("-") ? next : null;
+    for (let i = 0; i < rest.length; i += 1) {
+      const word = rest[i];
+      if (flags.includes(word)) {
+        const next = rest[i + 1] ?? "";
+        return next && !next.startsWith("-") ? next : null;
+      }
+      for (const flag of flags) {
+        if (word.startsWith(flag + "=")) {
+          const value = unquote(word.slice(flag.length + 1));
+          return value && !value.startsWith("-") ? value : null;
+        }
+      }
+    }
+    return null;
   };
   let session = null;
   if (client === "claude") session = after("--resume", "-r", "--session-id");
@@ -132,25 +148,38 @@ export function matchTerminals(sessions = [], terminals = []) {
     const term = free((one) => one.session === session.id) ?? (id.length >= 8 ? free((one) => nameOf(one).includes(id.slice(0, 8))) : undefined);
     if (term) give(session, term);
   }
-  for (const session of latestFirst) {
-    if (found.has(session.id)) continue;
-    const title = String(session.title ?? "").toLowerCase().slice(0, 18);
-    const term = title.length >= 4 ? free((one) => nameOf(one).includes(title)) : undefined;
-    if (term) give(session, term);
-  }
-  const running = terminals.filter((term) => term.client && !taken.has(term.index)).sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
+  // Shell integration saw the CLI start in the session's folder: match sessions begun after the command first, then fall back.
+  const running = terminals.filter((term) => term.client && !taken.has(term.index)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
+  const runningFallback = [];
   for (const term of running) {
     const theirs = live.filter((one) => !found.has(one.id) && one.client === term.client && samePath(one.cwd, term.cwd));
     if (!theirs.length) continue;
-    const begun = term.since ? theirs.filter((one) => (one.startedAt ?? 0) >= term.since - 10_000).sort((a, b) => a.startedAt - b.startedAt) : [];
-    give(begun[0] ?? theirs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0], term);
+    const begun = term.since
+      ? theirs.filter((one) => (one.startedAt ?? 0) >= term.since - 10_000).sort((a, b) => Math.abs((a.startedAt ?? 0) - term.since) - Math.abs((b.startedAt ?? 0) - term.since))
+      : [];
+    if (begun[0]) give(begun[0], term);
+    else runningFallback.push(term);
+  }
+  for (const term of runningFallback) {
+    if (taken.has(term.index)) continue;
+    const theirs = live.filter((one) => !found.has(one.id) && one.client === term.client && samePath(one.cwd, term.cwd));
+    if (theirs.length) give(theirs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0], term);
+  }
+  for (const session of latestFirst) {
+    if (found.has(session.id)) continue;
+    const title = String(session.title ?? "").toLowerCase().slice(0, 18);
+    const term = title.length >= 4
+      ? free((one) => nameOf(one).includes(title) && (!one.client || one.client === session.client) && (!one.cwd || !session.cwd || underPath(one.cwd, session.cwd)))
+      : undefined;
+    if (term) give(session, term);
   }
   for (const session of latestFirst) {
     if (found.has(session.id)) continue;
     const client = String(session.client ?? "").toLowerCase();
+    const clientWord = client ? new RegExp("(^|[^a-z0-9])" + client.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^a-z0-9]|$)") : null;
     const atWork = live.filter((one) => samePath(one.cwd, session.cwd) && (one.activity === "running" || one.activity === "waiting"));
     const term = free((one) => !one.client && one.cwd && underPath(one.cwd, session.cwd || "") && (
-      (client && nameOf(one).includes(client))
+      (clientWord && clientWord.test(nameOf(one)))
       || (atWork.length === 1 && atWork[0].id === session.id && nameOf(one).startsWith("cf:"))
     ));
     if (term) give(session, term);

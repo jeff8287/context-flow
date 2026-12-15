@@ -3,7 +3,7 @@
 import type { Snapshot } from "../../core/src/model.ts";
 import { drawChat, refreshComparisonControls } from "./chat.ts";
 import { COMPARISON_QUERY, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
-import type { Spec } from "./drag.ts";
+import { startCarry, type Spec } from "./drag.ts";
 import { act, el, h, ICON, keepBasket, onBasketEdited, projName, state, top } from "./state.ts";
 import { touring } from "./tour.ts";
 
@@ -17,6 +17,8 @@ let sentSnapshot: Snapshot | null = null;
 let sentTheme: "light" | "dark" | undefined;
 let wantsFocus = false;
 let basketUpdate = false;
+/** Last right-pane view captured right before closing comparison, so promoting it to the left pane restores it cleanly. */
+let lastView: ComparisonViewState | undefined;
 /** Which pair of sessions the "옆 창에 걸기" buttons were last drawn for. */
 let controls = "";
 /** Pieces dropped on the map for the right pane, attached once that pane can show them. */
@@ -92,6 +94,7 @@ export function syncComparison() {
     state.comparison = null;
     pending = undefined;
     drops.clear();
+    companion?.clear();
   }
   const pair = state.comparison;
   el<HTMLElement>("app").classList.toggle("chat-compare", Boolean(pair));
@@ -112,6 +115,8 @@ export function syncComparison() {
     pair.besideMinimized = false;
     pair.focus = "pinned";
     pending = undefined;
+    drops.clear();
+    companion?.clear();
   }
   panel.hidden = pair.besideMinimized;
   picker.hidden = Boolean(pair.beside);
@@ -182,25 +187,38 @@ export function closeBeside() {
   pair.focus = "pinned";
   pending = undefined;
   wantsFocus = false;
+  drops.clear();
+  companion?.clear();
   syncComparison();
   act.render();
 }
 
 export function comparisonView(id: string): ComparisonViewState | undefined {
   const view = companion?.view();
-  return view?.id === id ? view : undefined;
+  if (view?.id === id) return view;
+  if (lastView?.id === id) {
+    const saved = lastView;
+    lastView = undefined;
+    return saved;
+  }
+  return undefined;
 }
 
 export const hasComparisonTerminal = (id: string) => companion?.hasTerminal(id) ?? false;
 export const disposeComparisonTerminal = (id: string) => companion?.disposeTerminal(id);
 export const toggleComparisonTerminal = () => companion?.toggleTerminal();
 
-export function endComparison() {
-  if (!state.comparison) return;
+export function endComparison(forgetViews = false) {
+  if (!state.comparison) {
+    if (forgetViews) companion?.clear(true);
+    return;
+  }
+  lastView = forgetViews ? undefined : companion?.view();
   state.comparison = null;
   pending = undefined;
   wantsFocus = false;
   drops.clear();
+  companion?.clear(forgetViews);
   syncComparison();
 }
 
@@ -260,7 +278,22 @@ export function initComparison(dock: (slot: number) => void) {
       openElsewhere: (project, { id, item, span }) => { if (current()) act.openElsewhere(project, id, item, span); },
       openNew: () => { if (current()) act.openNew(); },
       addProject: async (project) => current() && act.addProject(project),
-      refresh: () => act.refresh(),
+      refresh: () => (current() ? act.refresh() : Promise.resolve()),
+      hover: (id) => { if (current()) act.hover(id); },
+      turnOn: (ids) => {
+        if (!current()) return;
+        for (const id of ids) state.on.add(id);
+        act.render();
+      },
+      carry: (pieces) => {
+        const carry = startCarry(pieces);
+        const offset = () => frame?.getBoundingClientRect() ?? { left: 0, top: 0 };
+        return {
+          to(x, y) { const box = offset(); carry.to(box.left + x, box.top + y); },
+          drop(x, y) { const box = offset(); carry.drop(box.left + x, box.top + y); },
+          cancel() { carry.cancel(); },
+        };
+      },
       dock: (slot) => { if (companion === pane) dock(slot); },
       nextWaiting: () => { if (companion === pane) document.querySelector<HTMLButtonElement>("#hub-bar .hub-need:not(:disabled)")?.click(); },
       trace: (piece, text) => { if (current()) act.openTrace(piece, text); },

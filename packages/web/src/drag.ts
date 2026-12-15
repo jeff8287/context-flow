@@ -5,6 +5,7 @@
 // Done with pointer events, not the browser's own drag and drop: the map is a zoomed layer under other things, and
 // what lies under the pointer is asked for directly. While a piece is carried a veil lies over the page, so that
 // nothing under it answers the pointer.
+import type { ComparisonCarry } from "./comparison-bridge.ts";
 import { colorOf, el, h, owner, state, top, type Held } from "./state.ts";
 
 /** A piece as it is carried: where it was cut from and what it says. It is kept in the basket only when it lands. */
@@ -15,6 +16,10 @@ export type Drop = { session: string } | { fresh: true };
 let landed: (drop: Drop, specs: Spec[]) => void = () => {};
 /** Say what is done with pieces that land. */
 export function onLanding(handler: (drop: Drop, specs: Spec[]) => void) { landed = handler; }
+
+let carryBridge: ((specs: Spec[]) => ComparisonCarry) | null = null;
+/** Delegate carrying to the parent window when this screen runs inside the right comparison pane. */
+export function setCarryBridge(handler: ((specs: Spec[]) => ComparisonCarry) | null) { carryBridge = handler; }
 
 const short = (text: string, room: number) => { const one = text.replace(/\s+/g, " ").trim(); return one.length > room ? one.slice(0, room - 1) + "…" : one; };
 const home = (id: string) => owner(id)?.id ?? id;
@@ -34,7 +39,10 @@ function landing(x: number, y: number, specs: Spec[], floating: boolean): { drop
     const place = node.closest<HTMLElement>(".tile, #list .row, #list .hit");
     if (place) return session(place.dataset.id, place);
     const beside = node.closest<HTMLElement>("#comparison-pane");
-    if (beside) return session(state.comparison?.beside ?? undefined, beside);
+    if (beside) {
+      if (!state.comparison?.beside && floating) continue;
+      return session(state.comparison?.beside ?? undefined, beside);
+    }
     const pane = node.closest<HTMLElement>("#chat");
     if (pane) return state.open ? session(state.open, pane) : state.fresh ? { drop: { fresh: true }, node: pane } : null;
     if (node.closest(".float, #peek, #drawer, #side, .pill")) return null;
@@ -85,6 +93,46 @@ function begin(specs: Spec[]) {
   };
 }
 
+/** Start a carry on this window, driven by pointer events on either the child iframe or this parent window. */
+export function startCarry(specs: Spec[]): ComparisonCarry {
+  const run = begin(specs);
+  let active = true;
+  const finish = (x?: number, y?: number) => {
+    if (!active) return;
+    active = false;
+    window.removeEventListener("pointermove", onMove, true);
+    window.removeEventListener("pointerup", onUp, true);
+    window.removeEventListener("pointercancel", onCancel, true);
+    window.removeEventListener("keydown", onKey, true);
+    const hit = x !== undefined && y !== undefined ? run.at(x, y) : null;
+    run.end();
+    state.calm = Date.now() + 1500;
+    if (hit) landed(hit.drop, run.specs);
+  };
+  const onMove = (event: PointerEvent) => {
+    if (!active) return;
+    event.preventDefault();
+    run.to(event.clientX, event.clientY);
+  };
+  const onUp = (event: PointerEvent) => finish(event.clientX, event.clientY);
+  const onCancel = () => finish();
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    finish();
+  };
+  window.addEventListener("pointermove", onMove, true);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", onCancel, true);
+  window.addEventListener("keydown", onKey, true);
+  return {
+    to(x, y) { if (active) run.to(x, y); },
+    drop(x, y) { finish(x, y); },
+    cancel() { finish(); },
+  };
+}
+
 /** A press that may turn into a carry: it does once the pointer has moved a little. what: the pieces, asked for when
  *  the carry begins. tap: the press ended where it began. */
 export function press(event: MouseEvent, what: () => Spec[], tap?: () => void) {
@@ -92,20 +140,29 @@ export function press(event: MouseEvent, what: () => Spec[], tap?: () => void) {
   const x0 = event.clientX;
   const y0 = event.clientY;
   let run: ReturnType<typeof begin> | null = null;
+  let remote: ComparisonCarry | null = null;
   const move = (now: PointerEvent) => {
-    if (!run) {
+    if (!run && !remote) {
       if (Math.hypot(now.clientX - x0, now.clientY - y0) < 6) return;
       const specs = what();
       if (!specs.length) return quit();
-      run = begin(specs);
+      if (carryBridge) remote = carryBridge(specs);
+      else run = begin(specs);
     }
     now.preventDefault();
-    run.to(now.clientX, now.clientY);
+    if (remote) remote.to(now.clientX, now.clientY);
+    else run?.to(now.clientX, now.clientY);
   };
   const up = (now: PointerEvent) => {
     const went = run;
+    const bridged = remote;
     const hit = went?.at(now.clientX, now.clientY) ?? null;
+    remote = null;
     quit();
+    if (bridged) {
+      bridged.drop(now.clientX, now.clientY);
+      return;
+    }
     if (!went) return tap?.();
     if (hit) landed(hit.drop, went.specs);
   };
@@ -120,9 +177,11 @@ export function press(event: MouseEvent, what: () => Spec[], tap?: () => void) {
     window.removeEventListener("pointerup", up, true);
     window.removeEventListener("pointercancel", quit, true);
     window.removeEventListener("keydown", key, true);
-    if (!run) return;
-    run.end();
+    if (!run && !remote) return;
+    run?.end();
     run = null;
+    remote?.cancel();
+    remote = null;
     state.calm = Date.now() + 1500; // the pointer now rests where the piece was let go: no card pops up over the map for that
     // the press that carried a piece is not also a click on what it began on
     const eat = (click: Event) => { click.stopPropagation(); click.preventDefault(); };

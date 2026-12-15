@@ -78,7 +78,10 @@ function applyBox() {
 
 function ensureResizeHandles() {
   const pane = el<HTMLElement>("chat");
-  if (effectiveMode() !== "float") return;
+  if (effectiveMode() !== "float") {
+    for (const handle of pane.querySelectorAll(":scope > .win-resize")) handle.remove();
+    return;
+  }
   if (pane.querySelector(":scope > .win-resize")) return;
   for (const kind of ["w", "n", "nw", "sw"] as const) {
     const handle = h("div", "win-resize win-resize-" + kind);
@@ -284,7 +287,14 @@ export function restoreChat(id = state.open) {
   syncWindowMode();
   const pane = el<HTMLElement>("chat");
   if (state.tab === "terminal") focusTerminal(state.open);
-  else pane.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+  else {
+    const area = pane.querySelector<HTMLTextAreaElement>(".composer textarea");
+    if (area && area.offsetParent) area.focus();
+    else {
+      pane.tabIndex = -1;
+      pane.focus({ preventScroll: true });
+    }
+  }
 }
 
 export function toggleWindowMode() {

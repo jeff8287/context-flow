@@ -1,8 +1,8 @@
 import { attachComparisonPieces, closeChat, drawChat, refreshComparisonControls } from "./chat.ts";
 import { COMPARISON_QUERY, dockSlot, type ComparisonLink, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
-import type { Spec } from "./drag.ts";
+import { setCarryBridge, type Spec } from "./drag.ts";
 import { act, buildGraph, el, shareBasket, state } from "./state.ts";
-import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
+import { detachAllTerminals, disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 
 type TalkSelection = { item: string; start: number; text: string };
 type TalkPosition = Pick<ComparisonViewState, "scrollTop" | "atBottom"> & { selection?: TalkSelection };
@@ -181,9 +181,22 @@ export function startComparisonPane(): boolean {
         state.graph = buildGraph(snapshot);
       }
       if (pending && state.sessions.has(pending.id)) show(pending);
-      if (changed && link) refreshView();
+      else if (changed && link) refreshView();
     },
     show,
+    clear(forgetViews = false) {
+      if (!forgetViews) remember();
+      pending = undefined;
+      pendingDrop = undefined;
+      refreshOwed = false;
+      talkToRestore = undefined;
+      contextToRestore = undefined;
+      drawing = undefined;
+      resize.disconnect();
+      detachAllTerminals();
+      if (state.open) closeChat();
+      if (forgetViews) views.clear();
+    },
     focus() {
       if (chat.hidden) return;
       window.focus();
@@ -228,11 +241,19 @@ export function startComparisonPane(): boolean {
   act.openTrace = (piece, text) => connected.trace(piece, text);
   act.addProject = (project) => connected.addProject(project);
   act.refresh = () => connected.refresh();
+  act.hover = (id) => connected.hover(id);
+  act.render = () => {
+    if (!state.on.size) return;
+    const ids = [...state.on];
+    state.on.clear();
+    connected.turnOn(ids);
+  };
   act.comparisonTarget = connected.otherSession;
   act.closeChat = () => connected.close();
   act.minimizeChat = () => connected.minimize();
   act.restoreChat = controller.focus;
   act.toggleTerminalTab = controller.toggleTerminal;
+  setCarryBridge((specs) => connected.carry(specs));
 
   document.addEventListener("pointerdown", () => connected.focus(), true);
   document.addEventListener("focusin", () => connected.focus());

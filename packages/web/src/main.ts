@@ -918,7 +918,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
   state.graph = buildGraph(snap);
   if (how === "widen") widen(added);
   if (how === "fresh") {
-    endComparison();
+    endComparison(true);
     state.on = new Set();
     state.open = null;
     state.edge = null;
@@ -1032,7 +1032,7 @@ function announce(list: Notice[]) {
   if (!tells.page && !tells.system) return;
   const gone = away();
   for (const notice of list) {
-    if (!gone && state.open === notice.sessionId) continue; // the person is looking at that very talk
+    if (!gone && (state.open === notice.sessionId || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
     const open = () => act.openChat(notice.sessionId);
     if (tells.page) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
     if (!gone) continue;
@@ -1259,6 +1259,7 @@ function wireUpdate() {
       return;
     }
     if (!state.open || state.bundle || state.alone) return;
+    if (state.trace) state.trace.shown = false;
     state.minimized = false;
     state.tab = state.tab === "terminal" ? "talk" : "terminal";
     syncWindowMode();
@@ -1512,8 +1513,18 @@ function wireUpdate() {
     if (event.key !== "Escape") return;
     if ((event.target as Element | null)?.closest?.(".xterm")) return;
     if (!menu.hidden || !picker.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; }
-    else if (state.comparison && !state.trace?.shown) {
-      if (state.comparison.focus === "beside" && !state.comparison.besideMinimized) minimizeBeside();
+    else if (state.comparison && state.trace?.shown) {
+      state.trace = null;
+      render();
+      if (state.open) void drawChat(state.open, undefined, true);
+    }
+    else if (state.comparison) {
+      if (!state.comparison.beside && (event.target as Element | null)?.closest?.("#comparison-pane")) {
+        endComparison();
+        render();
+        if (state.open) void drawChat(state.open, undefined, true);
+      }
+      else if (state.comparison.focus === "beside" && !state.comparison.besideMinimized) minimizeBeside();
       else if (!state.minimized) minimizeChat();
     }
     else if (state.open || state.edge || state.trace || state.fresh) {
