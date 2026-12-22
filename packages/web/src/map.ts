@@ -20,6 +20,7 @@ import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
 import { apartGroups, apartOf, GX, GY, H, W, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
+import { isApart, openApart } from "./apart.ts";
 import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
@@ -269,6 +270,11 @@ export function panToSession(sessionId: string) {
 /** Below FAR only names and lines are shown; from NEAR on, what was asked and what went along the lines. */
 const FAR = 0.75;
 const NEAR = 1.35;
+/** From CLOSE on a tile lists the last things asked of the session and answered, and says what it is run with: the
+ *  further in, the more of them (logAt: how many fit in what is left of the tile's height once its other lines have
+ *  theirs, each on up to two lines). */
+const CLOSE = 2;
+const logAt = (k: number) => (k < CLOSE ? 0 : Math.max(2, Math.floor((H * k - 96) / 34)));
 /** Close up, the column of turns down a tile's right side, in the map's units: the room its dots have about the
  *  tile's middle, and at most how far apart two stand. Two dots must stand DOT_PX apart on the screen, room for a dot
  *  and its number: the further in, the more fit (dotsAt), and the map is drawn again when that changes. EDGE: the
@@ -293,8 +299,8 @@ export function stepZoom(dir: 1 | -1) {
   if (!zoom) return;
   const host = el<HTMLElement>("map");
   const k = d3.zoomTransform(host).k;
-  const stops = [0.55, 1, 1.6];
-  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? 2.4 : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
+  const stops = [0.55, 1, 1.6, 2.4];
+  const next = dir > 0 ? stops.find((stop) => stop > k + 0.02) ?? 3.2 : [...stops].reverse().find((stop) => stop < k - 0.02) ?? 0.35;
   d3.select(host).transition().duration(240).call(zoom.scaleTo, next);
 }
 
@@ -309,12 +315,14 @@ export function drawMap() {
   hidePeek();
   svg.selectAll("*").remove();
   if (!zoom) {
-    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 2.4]).on("zoom", (event) => {
+    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 3.2]).on("zoom", (event) => {
       hidePeek();
       world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
+      if (event.transform.k >= CLOSE) world.dataset.close = "";
+      else delete world.dataset.close;
       const level = levelOf(event.transform.k);
-      const dots = String(dotsAt(event.transform.k));
+      const dots = dotsAt(event.transform.k) + " " + logAt(event.transform.k);
       if (world.dataset.level === level && world.dataset.dots === dots) return;
       const first = !world.dataset.level;
       world.dataset.level = level;
@@ -906,10 +914,21 @@ export function drawMap() {
 
   const now = state.snap!.madeAt;
   const asked = new Map<string, string>(); // what was last asked of each session: shown on its tile close up
-  for (const item of state.snap!.items) if (item.kind === "prompt") asked.set(item.sessionId, item.label);
+  const most = logAt(scale);
+  const log = new Map<string, { ask: boolean; says: string }[]>(); // the last things asked of each and answered: listed from closer still
+  for (const item of state.snap!.items) {
+    if (item.kind === "prompt") asked.set(item.sessionId, item.label);
+    if (!most || (item.kind !== "prompt" && item.kind !== "answer") || !item.label) continue;
+    const kept = log.get(item.sessionId) ?? [];
+    const last = kept[kept.length - 1];
+    // of the answers to one request, the last (what it came to)
+    if (last && !last.ask && item.kind === "answer") last.says = item.label;
+    else kept.push({ ask: item.kind === "prompt", says: item.label });
+    log.set(item.sessionId, kept);
+  }
   for (const session of sessions) {
     const spot = spots.get(session.id)!;
-    const shown = state.open === session.id || state.comparison?.beside === session.id;
+    const shown = state.open === session.id || state.comparison?.beside === session.id || isApart(session.id);
     const tile = h("button", "tile " + session.activity + (shown ? " open" : ""));
     tile.dataset.id = session.id;
     tile.style.left = spot.x + "px";
@@ -941,6 +960,17 @@ export function drawMap() {
     tile.append(h("span", "tile-title", session.title));
     const ask = asked.get(session.id);
     if (ask && ask.slice(0, 30) !== session.title.slice(0, 30)) tile.append(h("span", "tile-ask", ask)); // a session asked one thing is named after it already
+    const recent = (log.get(session.id) ?? []).slice(-most);
+    if (recent.length) {
+      const list = h("span", "tile-log");
+      for (const one of recent) {
+        const line = h("span", one.ask ? "tile-q" : "");
+        line.append(h("i", "", one.ask ? "요청" : "답"), one.says);
+        list.append(line);
+      }
+      tile.append(list);
+    }
+    tile.append(h("span", "tile-facts", [CLIENT[session.client], session.model, "시작 " + ago(session.startedAt, now) + " 전", session.activity === "running" && session.nowFile ? "지금 " + session.nowFile.split("/").pop() : ""].filter(Boolean).join(" · ")));
     const meta = h("span", "tile-meta");
     const status = h("span", "tile-status");
     const quiet = quietFor(session, now);
@@ -1058,7 +1088,13 @@ export function drawMap() {
     }
     if (moving === session.id) tile.classList.add("moving");
     tile.onpointerdown = (event) => grab(event, session.id, spot);
-    tile.onclick = () => { if (Date.now() - movedAt < 350) return; hidePeek(); act.openChat(session.id); };
+    tile.onclick = (event) => {
+      if (Date.now() - movedAt < 350) return;
+      hidePeek();
+      // with ⌘ or Ctrl held: in a window of its own beside the tile, the talk that is open left as it is
+      if ((event.metaKey || event.ctrlKey) && openApart(session.id)) return;
+      act.openChat(session.id);
+    };
     tile.onpointerenter = () => { if (moving) return; act.hover(session.id); if (Date.now() > state.calm) peek(session, tile); };
     tile.onpointerleave = () => { if (moving) return; act.hover(null); hidePeek(); };
     world.append(tile);

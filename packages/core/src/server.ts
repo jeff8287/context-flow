@@ -13,7 +13,7 @@ import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodAfter, stoodBefore } from "./claude.ts";
-import { orcaChatDb } from "./orca-chat.ts";
+import { orcaChatDb, readOrcaDoing } from "./orca-chat.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
 import { askCodexOfHooks } from "./hooks.ts";
@@ -22,8 +22,9 @@ import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { searchSessionFiles } from "./file-search.ts";
 import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
-import type { Client, Conclusion, FollowUp, Place, Project, Session, Transfer } from "./model.ts";
+import type { Client, Conclusion, FollowUp, Place, Project, Session, SessionHead, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
+import { emptySession, mainSession } from "./session-colours.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectActivity, projectFor, readProjects, shown } from "./projects.ts";
 import { allowedCwd, createShellManager, openExternalTerminal, resumeCommandOf } from "./terminal.ts";
@@ -59,14 +60,15 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 type Cut = { transfer: Transfer; block: { id: string; from: string; kind: string; text: string } };
 
 /** What a message from the screen brings besides its words and its pieces: the files (kept here, to be handed to the
- *  client or read by the agent) and the model asked for. note: what the agent is told of the files that are not
+ *  client or read by the agent), the model asked for and how hard it is to think. note: what the agent is told of the files that are not
  *  pictures, put after the words. Throws with the reason when the files are more or larger than is taken. */
 function alongOf(asked: Record<string, unknown>): { along: Along; note: string; count: number } {
   const { dir, saved } = saveUploads(asked.files);
   const model = typeof asked.model === "string" && /^[\w.:/@-]{1,100}$/.test(asked.model) ? asked.model : undefined;
+  const effort = typeof asked.effort === "string" && /^[a-z]{1,16}$/.test(asked.effort) ? asked.effort : undefined;
   const others = saved.filter((one) => !one.image);
   return {
-    along: { images: saved.filter((one) => one.image).map((one) => ({ path: one.path, type: one.type })), dirs: others.length && dir ? [dir] : [], ...(model ? { model } : {}) },
+    along: { images: saved.filter((one) => one.image).map((one) => ({ path: one.path, type: one.type })), dirs: others.length && dir ? [dir] : [], ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
     note: filesNote(others.map((one) => one.path)),
     count: saved.length,
   };
@@ -216,7 +218,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const watcher = watchRecords(heard);
   // A record that its client keeps open and adds to is not told of by the watch (watch.ts says why): the records the
   // screens know are looked at once a second for whether they have grown. Nobody listening, nothing is looked at.
-  const sizes = new Map<string, number>();
+  const sizes = new Map<string, number | string>();
   const looking = setInterval(() => {
     if (!screens.size) return sizes.clear();
     const known = new Set<string>();
@@ -940,6 +942,14 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
         return send(200, made.snapshot);
       }
+      if (url.pathname === "/api/sessions") {
+        // The sessions of a project by name and state alone, without what they said or what ties them: for the screen's
+        // list, where a project that is not on the map is looked into without its whole map being sent.
+        const made = await read(url.searchParams.get("project") ?? "");
+        if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
+        const head = ({ id, client, projectId, title, activity, needs, updatedAt, orca }: Session): SessionHead => ({ id, client, projectId, title, activity, updatedAt, ...(needs ? { needs } : {}), ...(orca ? { orca } : {}) });
+        return send(200, { madeAt: made.snapshot.madeAt, sessions: made.snapshot.sessions.filter((one) => mainSession(one) && !emptySession(one)).map(head) });
+      }
       if (url.pathname === "/api/context") {
         // One session's context, for another program. The screen asks it (the browser says the request is its own
         // page's: no other page can say that); a program on this computer shows the key only this user can read.
@@ -1085,6 +1095,14 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (one) left[one.id] = { kind: one.kind, at: one.at };
         }
         return send(200, { steps, left });
+      }
+      if (url.pathname === "/api/doing") {
+        // What a session at work somewhere else is doing now, for the talk that has it open: the steps of its turn as
+        // Orca notes them. Nothing of the map is read again for it. doing: null when Orca does not run it now.
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면이나 키를 보인 프로그램만 묻습니다" });
+        const id = url.searchParams.get("session") ?? "";
+        if (!/^[\w.:-]{1,200}$/.test(id) || !newestFirst().some((made) => made.snapshot.sessions.some((session) => session.id === id))) return send(404, { error: "그런 세션이 없습니다" });
+        return send(200, { doing: readOrcaDoing(id, url.searchParams.has("more") ? 60 : 5) });
       }
       if (url.pathname === "/api/turn/active") {
         // The turn this tool is running in a session, if any: a screen opened in the middle of one joins it.

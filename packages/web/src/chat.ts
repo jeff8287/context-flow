@@ -18,6 +18,7 @@ import { freshPlan } from "../../core/src/fresh.ts";
 import { filesIn, withoutPieces } from "../../core/src/links.ts";
 import { forks, keepsModel, runsLike, STARTING, talks } from "../../core/src/util.ts";
 import { composerMenu, type ComposerCommand } from "./composer-menu.ts";
+import { dictation, stopDictation } from "./dictate.ts";
 import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { langFromPath, normalizeLang, parseDiff, tokenizeCode } from "./highlight.ts";
@@ -35,7 +36,9 @@ const TICK = String.fromCharCode(96);
 const FENCE = TICK + TICK + TICK;
 const LAST = 120; // how many items are laid out at first; the rest wait behind a button
 const STEP = { command: "명령", change: "변경", tool: "도구" } as const;
-let have: { id: string; count: number; updatedAt?: number } = { id: "", count: -1 };
+/** What the talk laid out now was laid out from. doing: what its session was at then (at work, waiting for leave):
+ *  the talk says that at its foot, so it is laid out again when that changes with nothing new said. */
+let have: { id: string; count: number; updatedAt?: number; doing?: string } = { id: "", count: -1 };
 /** The conclusions of the open talk as their cards were last drawn (conclusionsOf): they are drawn again only when that changes. */
 let concluded = "";
 /** The turn this screen is following: one it sent, or one it found under way when the talk was opened. */
@@ -962,9 +965,18 @@ function leave() {
   live?.source.close();
   live = null;
 }
+/** The talk goes, and its box with it: what was being spoken into the box is listened to no longer. */
+function gone() {
+  leave();
+  stopDictation();
+  // (and what its session is doing is asked no longer: asked again when a talk is opened on it)
+  doingRound += 1;
+  window.clearTimeout(doingTimer);
+  doingFor = "";
+}
 
 export function closeChat() {
-  leave();
+  gone();
   dropPicked();
   dropRedo();
   state.open = null;
@@ -1129,16 +1141,24 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
   if (long) text.classList.add("clip");
   if (item.more || long) {
     const more = h("button", "more", item.more ? "전체 보기 (" + (item.text.length + item.more).toLocaleString() + "자)" : "펼치기");
-    more.onclick = async () => {
+    const whole = async () => {
       if (item.more) {
-        const whole = await call<Item>("/api/item?id=" + encodeURIComponent(item.id));
-        texts.set(item.id, whole);
-        put(whole.text);
+        const all = await call<Item>("/api/item?id=" + encodeURIComponent(item.id));
+        texts.set(item.id, all);
+        wholes.set(item.id, all);
+        put(all.text);
       }
       text.classList.remove("clip");
       more.remove();
+      unclipped.add(item.id);
     };
+    more.onclick = () => void whole();
     made.append(more);
+    // (opened before, and the talk was laid out again: open still)
+    if (unclipped.has(item.id) && !item.more) {
+      text.classList.remove("clip");
+      more.remove();
+    }
   }
   return made;
 }
@@ -1295,6 +1315,244 @@ function goneFold(session: Session, stretch: Left): HTMLDetailsElement {
   return box;
 }
 
+// ---------- where a talk stands, and what is kept of it while it is read ----------
+
+/** A talk just opened stands where it is read from (stand), not at its end. */
+let opening = false;
+/** The session whose talk is laid out whole, the stretch behind the button too. */
+let wholeOf = "";
+/** The first item of the talk that is laid out, and whose talk: read again, the talk begins no later than there, so
+ *  that what is being read stays in it. */
+let firstOf = { session: "", item: "" };
+/** The long requests the reader opened to their full length: they stay open when the talk is laid out again. */
+const unclipped = new Set<string>();
+/** The whole of the texts that came cut short and were asked for in full: laid out whole when the talk is laid out
+ *  again, so that a reader far down one of them is not left in a shorter text. */
+const wholes = new Map<string, Item>();
+
+/** Where a talk stands when it is opened with nothing in it asked for: at its last request, when that and what
+ *  followed are more than the view holds, so that what was asked is read before the answer; else at its end. A
+ *  session at work is shown at its end, where its work comes in. */
+export function standTalk(body: HTMLElement) {
+  const asks = body.querySelectorAll<HTMLElement>(":scope > .msg.user");
+  const last = asks[asks.length - 1];
+  const working = Boolean(body.querySelector(":scope > .live, :scope > .turn-live"));
+  if (last && body.clientHeight && !working) {
+    const top = last.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    if (body.scrollHeight - top > body.clientHeight) {
+      body.scrollTop = Math.max(0, top - 10);
+      return tellAsk(body);
+    }
+  }
+  body.scrollTop = body.scrollHeight;
+  tellAsk(body);
+}
+
+/** The request the talk in view answers, in a line at the top of the talk while the request itself is out of sight
+ *  above: what the long answer under the eye is an answer to, without going back up for it. Pressed, it goes there. */
+function askLine(): HTMLElement {
+  const line = h("div", "ask-line");
+  line.hidden = true;
+  const go = h("button", "");
+  go.type = "button";
+  go.title = "이 답을 부른 요청으로 갑니다";
+  go.append(h("i", "", "요청"), h("span", ""));
+  go.onclick = () => {
+    const body = line.parentElement;
+    const at = line.dataset.at ? body?.querySelector<HTMLElement>(':scope > .msg.user[data-item="' + CSS.escape(line.dataset.at) + '"]') : null;
+    if (!body || !at) return;
+    body.scrollTop += at.getBoundingClientRect().top - body.getBoundingClientRect().top - 10;
+  };
+  line.append(go);
+  return line;
+}
+function tellAsk(body: HTMLElement) {
+  const line = body.querySelector<HTMLElement>(":scope > .ask-line");
+  if (!line) return;
+  const top = body.getBoundingClientRect().top;
+  let above: HTMLElement | undefined;
+  for (const one of body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item]")) {
+    const box = one.getBoundingClientRect();
+    if (box.bottom < top + 6) {
+      above = one;
+      continue;
+    }
+    // (a request that stands where the line would stand is read where it is: the line would lie over it, saying another)
+    if (box.top < top + 36) above = undefined;
+    break;
+  }
+  const said = above ? texts.get(above.dataset.item!) : undefined;
+  const words = said ? flat(typedPart(said.text) || "(조각만 보냄)", 160) : "";
+  line.hidden = !words;
+  if (!words || line.dataset.at === above!.dataset.item) return;
+  line.dataset.at = above!.dataset.item;
+  line.querySelector("span")!.textContent = words;
+}
+let askFrame = 0;
+function watchAsk(body: HTMLElement) {
+  body.addEventListener("scroll", () => {
+    cancelAnimationFrame(askFrame);
+    askFrame = requestAnimationFrame(() => {
+      tellAsk(body);
+      if (body.scrollHeight - body.scrollTop - body.clientHeight <= 40) body.querySelector(":scope > .more-below")?.remove();
+    });
+  }, { passive: true });
+}
+
+/** A button at the foot of a talk that is being read higher up: more was said below. */
+function moreBelow(body: HTMLElement) {
+  if (body.querySelector(":scope > .more-below")) return;
+  const box = h("div", "more-below");
+  const go = h("button", "", "새 내용 ↓");
+  go.type = "button";
+  go.title = "읽는 동안 대화에 더해진 말로 갑니다";
+  go.onclick = () => {
+    box.remove();
+    const session = state.open ? state.sessions.get(state.open) : undefined;
+    if (session && have.id === session.id && have.count < 0) void drawChat(session.id).then(() => { body.scrollTop = body.scrollHeight; });
+    else body.scrollTop = body.scrollHeight;
+  };
+  box.append(go);
+  body.append(box);
+}
+
+/** Note where a talk is being read, to put it back there once it is laid out again with what was added: the item at
+ *  the top of the view stays where it was, the stretches of work that were opened stay open, and a talk read at its
+ *  end stays at its end. What it returns puts it back; it says with a button that there is more below, when the
+ *  reader is not at the end. */
+function keepView(body: HTMLElement): () => void {
+  const top = body.getBoundingClientRect().top;
+  const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight <= 80;
+  const anchor = [...body.querySelectorAll<HTMLElement>(":scope > [data-item], :scope > details.work")].find((one) => one.getBoundingClientRect().bottom > top + 1);
+  const key = anchor?.dataset.item ?? anchor?.dataset.items?.split(" ")[0];
+  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+  const opened = new Set([...body.querySelectorAll<HTMLDetailsElement>(":scope > details[open]")].map((one) => one.dataset.items?.split(" ")[0] ?? ""));
+  const height = body.scrollHeight;
+  const told = Boolean(body.querySelector(":scope > .more-below"));
+  const steps = body.querySelector<HTMLElement>(":scope > .doing .doing-steps.whole");
+  const stepsAt = steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight > 12 ? steps.scrollTop : null;
+  return () => {
+    const list = stepsAt === null ? null : body.querySelector<HTMLElement>(":scope > .doing .doing-steps.whole");
+    if (list) list.scrollTop = stepsAt!;
+    for (const one of body.querySelectorAll<HTMLDetailsElement>(":scope > details")) {
+      if (!opened.has(one.dataset.items?.split(" ")[0] ?? "") || one.open) continue;
+      one.open = true;
+      one.dispatchEvent(new Event("toggle"));
+    }
+    if (atEnd) body.scrollTop = body.scrollHeight;
+    else {
+      const now = key ? [...body.querySelectorAll<HTMLElement>(":scope > [data-item], :scope > details.work")].find((one) => one.dataset.item === key || one.dataset.items?.split(" ")[0] === key) : undefined;
+      if (now) body.scrollTop += now.getBoundingClientRect().top - top - offset;
+      if (told || body.scrollHeight > height + 24) moreBelow(body);
+    }
+    tellAsk(body);
+  };
+}
+
+// ---------- what a session at work somewhere else is doing now ----------
+
+/** The steps of a turn that Orca runs, as the server reads them from Orca (orca-chat.ts readOrcaDoing). */
+interface Doing { at: number; steps: { id: string; name: string; what: string; state: "running" | "done" | "failed" }[]; count: number; said: string; asks?: string }
+/** What each session was last found doing. null: Orca does not run it now. */
+const doings = new Map<string, Doing | null>();
+let doingTimer = 0;
+let doingFor = "";
+
+function doingBox(id: string): HTMLElement {
+  const box = h("div", "doing");
+  const doing = doings.get(id);
+  box.hidden = true;
+  if (!doing) return box;
+  // (what it said last is in the talk already when the record has it: it is said here only when it is not)
+  const shown = [...pane().querySelectorAll<HTMLElement>(":scope > .talk > .msg.agent")].at(-1)?.textContent ?? "";
+  const said = flat(doing.said, 320);
+  if (said && !flat(shown, 1e6).includes(said.slice(0, 60))) box.append(h("p", "doing-said", said));
+  if (doing.asks) box.append(h("p", "doing-asks", doing.asks));
+  if (doing.steps.length) {
+    const list = h("ol", "doing-steps" + (doingWhole.has(id) ? " whole" : ""));
+    if (doing.count > doing.steps.length) {
+      const before = h("li", "before");
+      const more = h("button", "", "앞선 단계 " + (doing.count - doing.steps.length) + "개");
+      more.type = "button";
+      more.disabled = doingWhole.has(id);
+      more.title = doingWhole.has(id) ? "가장 최근 60단계까지 보입니다" : "이 턴의 앞선 단계도 봅니다";
+      more.onclick = () => {
+        doingWhole.add(id);
+        doingFor = ""; // (asked again at once, with the earlier steps)
+        watchDoing();
+      };
+      before.append(more);
+      list.append(before);
+    }
+    for (const step of doing.steps) {
+      const row = h("li", step.state);
+      row.append(h("i", ""), h("b", "", step.name), h("span", "", step.what));
+      row.title = (step.state === "running" ? "실행 중: " : step.state === "failed" ? "실패: " : "") + step.name + " " + step.what;
+      list.append(row);
+    }
+    box.append(list);
+  }
+  box.hidden = !box.childElementCount;
+  return box;
+}
+
+function drawDoing(id: string) {
+  const body = part("talk");
+  const old = body?.querySelector<HTMLElement>(":scope > .doing");
+  if (!body || !old || state.open !== id) return;
+  const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight <= 80;
+  const made = doingBox(id);
+  // (the earlier steps are read where they were being read; at their end, the newest stays in sight)
+  const was = old.querySelector<HTMLElement>(".doing-steps.whole");
+  const kept = was && was.scrollHeight - was.scrollTop - was.clientHeight > 12 ? was.scrollTop : null;
+  old.replaceWith(made);
+  const steps = made.querySelector<HTMLElement>(".doing-steps.whole");
+  if (steps) steps.scrollTop = kept ?? steps.scrollHeight;
+  if (atEnd) body.scrollTop = body.scrollHeight;
+}
+
+/** Ask, once a second while a talk is open on a session at work somewhere else, what it is doing. Nothing is asked
+ *  of a session this tool runs itself (its turn is followed as it comes: follow), nor of one that rests. One asking
+ *  goes on at a time: each bears the number of its beginning, and ends when another has begun since. */
+let doingRound = 0;
+/** The sessions whose turn is listed with its earlier steps too (the line of how many there were was pressed). */
+const doingWhole = new Set<string>();
+function watchDoing() {
+  const id = state.open ?? "";
+  const session = id ? state.sessions.get(id) : undefined;
+  const wanted = Boolean(session && session.activity === "running" && live?.session !== id && !state.bundle && state.tab === "talk");
+  if (!wanted) {
+    doingRound += 1;
+    window.clearTimeout(doingTimer);
+    doingFor = "";
+    return;
+  }
+  if (doingFor === id) return;
+  window.clearTimeout(doingTimer);
+  doingFor = id;
+  const round = (doingRound += 1);
+  const going = () => round === doingRound && state.open === id;
+  const ask = async () => {
+    if (!going()) {
+      if (round === doingRound) doingFor = ""; // (its talk is gone: asked again when it is back)
+      return;
+    }
+    let wait = 1000;
+    try {
+      const { doing } = await call<{ doing: Doing | null }>("/api/doing?session=" + encodeURIComponent(id) + (doingWhole.has(id) ? "&more=1" : ""));
+      if (!going()) return;
+      const before = JSON.stringify(doings.get(id) ?? null);
+      doings.set(id, doing);
+      if (JSON.stringify(doing) !== before) drawDoing(id);
+      if (!doing) wait = 4000; // not Orca's, or between two turns
+    } catch {
+      wait = 6000; // an older server, or none
+    }
+    if (going()) doingTimer = window.setTimeout(ask, document.visibilityState === "visible" ? wait : 5000);
+  };
+  doingTimer = window.setTimeout(ask, 0);
+}
+
 function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span, atTop = false) {
   body.textContent = "";
   texts.clear();
@@ -1304,12 +1562,32 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   for (const item of items) texts.set(item.id, item);
   leftIds.clear();
   for (const one of left) for (const item of one.items) { texts.set(item.id, item); leftIds.add(item.id); }
+  if (all) wholeOf = session.id;
+  // (a text that came cut short and was read in full is laid out in full)
+  for (const item of items) {
+    const whole = wholes.get(item.id);
+    if (!whole || !item.more) continue;
+    item.text = whole.text;
+    delete item.more;
+  }
   let from = all || items.length <= LAST ? 0 : items.length - LAST;
+  const cut = from;
   while (from > 0 && from < items.length && items[from].kind !== "prompt") from += 1; // start at a request, not in the middle of a turn
+  // (no request after there: a turn longer than what is laid out at first. It begins at its own request.)
+  if (from >= items.length) for (from = cut; from > 0 && items[from].kind !== "prompt";) from -= 1;
   if (focus && items.findIndex((item) => item.id === focus) < from) from = 0;
+  const began = firstOf.session === session.id ? items.findIndex((item) => item.id === firstOf.item) : -1;
+  if (began >= 0 && began < from) from = began;
+  firstOf = { session: session.id, item: items[from]?.id ?? "" };
   if (from > 0) {
     const more = h("button", "more", "앞선 대화 더 보기");
-    more.onclick = () => { fill(body, session, items, true); tune(); };
+    more.onclick = () => {
+      const tall = body.scrollHeight - body.scrollTop;
+      fill(body, session, items, true);
+      body.scrollTop = body.scrollHeight - tall; // (what was being read stays where it was: the earlier talk comes in above it)
+      tellAsk(body);
+      tune();
+    };
     body.append(more);
   }
   // A fork's talk is what was said in the fork: what it was given when it was made is the other session's.
@@ -1374,6 +1652,11 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     if (session.needs) busy.append(h("i", "bang", "!"), session.needs === "approval" ? "허용을 기다리는 중입니다. 이 세션을 연 창에서 답해 주세요" : "질문에 답하기를 기다리는 중입니다");
     else busy.append(h("i", "pulse"), "작업 중");
     body.append(busy);
+    if (live?.session !== session.id) {
+      body.append(doingBox(session.id)); // what it is doing, where Orca runs it (watchDoing)
+      const steps = body.querySelector<HTMLElement>(":scope > .doing .doing-steps.whole");
+      if (steps) steps.scrollTop = steps.scrollHeight; // (the newest step in sight; keepView puts a reader of the earlier ones back)
+    }
   }
   if (!items.length) body.append(h("div", "stamp none-yet", "아직 주고받은 말이 없습니다"));
   if (trouble.id === session.id) body.append(h("div", "turn-error", trouble.text));
@@ -1412,9 +1695,13 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
       markSpan(target, span);
     }
   } else {
-    body.scrollTop = body.scrollHeight;
+    if (opening) standTalk(body);
+    else body.scrollTop = body.scrollHeight;
     report(body);
   }
+  opening = false;
+  body.prepend(askLine());
+  tellAsk(body);
   markRedo();
 }
 
@@ -1430,8 +1717,63 @@ let picked: Picked[] = [];
 let wantModel = "";
 /** What each client offers to answer with, as the server found out: asked for once a client, and again a while later
  *  while the answer was none (Codex is slow to say the first time it is started, and the server does not wait long). */
-const offered = new Map<Client, { id: string; name: string }[]>();
+const offered = new Map<Client, { id: string; name: string; efforts?: string[]; effort?: string }[]>();
 const offeredAt = new Map<Client, number>();
+/** How hard each client's model is told to think about a message: chosen once, it stays chosen for that client's
+ *  sessions (here and in the browser's storage), as the setting of a client's own app does. "" is the client's own. */
+const efforts = new Map<Client, string>();
+const EFFORT: Record<string, string> = { minimal: "아주 낮음", low: "낮음", medium: "보통", high: "높음", xhigh: "매우 높음", max: "최대", ultra: "울트라", persistent: "끈질기게" };
+function wantEffort(client: Client): string {
+  // (read where it is kept each time: a window of its own is another document, and the choice made there is this one's too)
+  try {
+    const kept = localStorage.getItem("cf-effort-" + client) ?? "";
+    efforts.set(client, /^[a-z]{1,16}$/.test(kept) ? kept : "");
+  } catch { /* storage may be shut off: the choice lasts for this page only */ }
+  return efforts.get(client) ?? "";
+}
+function setEffort(client: Client, effort: string) {
+  efforts.set(client, effort);
+  try {
+    if (effort) localStorage.setItem("cf-effort-" + client, effort);
+    else localStorage.removeItem("cf-effort-" + client);
+  } catch { /* the choice then lasts for this page only */ }
+}
+/** The efforts a client's model can be told to think with: the named model's, or, when the client does not list that
+ *  model (Claude Code lists short names), those of the first model that has any. None: the client takes no effort. */
+function effortsFor(client: Client, model: string | null | undefined): string[] {
+  const list = offered.get(client) ?? [];
+  const named = list.find((one) => one.id === model);
+  return (named ?? list.find((one) => one.efforts?.length))?.efforts ?? []; // (a model that is listed with none takes none)
+}
+/** The effort that goes with a message to a client's model now: the one chosen, while that model takes it. */
+const effortNow = (client: Client, model: string | null | undefined) => {
+  const want = wantEffort(client);
+  return want && effortsFor(client, model).includes(want) ? want : "";
+};
+/** Fill a box of efforts for a client's model. false: there are none to choose from. */
+function drawEfforts(select: HTMLSelectElement, client: Client, model: string | null | undefined, fresh = false): boolean {
+  const levels = effortsFor(client, model);
+  const drawn = JSON.stringify([levels, client, fresh]);
+  if (select.dataset.drawn !== drawn) {
+    select.dataset.drawn = drawn;
+    // (Codex goes on with what the thread's last turn thought with; Claude Code with what it is set to)
+    const lastTurn = client === "codex" && !fresh;
+    const first = h("option", "", lastTurn ? "지난 턴대로" : "기본");
+    first.value = "";
+    first.title = lastTurn ? "이 스레드의 지난 턴이 쓰던 대로" : client === "codex" ? "따르는 세션이 쓰던 대로, 없으면 Codex에 설정된 대로" : CLIENT[client] + "에 설정된 대로";
+    select.replaceChildren(first, ...levels.map((level) => { const made = h("option", "", (EFFORT[level] ?? level) + " · " + level); made.value = level; return made; }));
+  }
+  select.value = effortNow(client, model);
+  select.classList.toggle("set", Boolean(select.value));
+  return levels.length > 0;
+}
+// chosen in another window (or another tab) of this tool: the box here says the same
+window.addEventListener("storage", (event) => {
+  if (!event.key?.startsWith("cf-effort-")) return;
+  const open = state.open ? state.sessions.get(state.open) : undefined;
+  if (state.fresh) tune();
+  else if (open) drawModels(open);
+});
 const PICTURE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const ROOM = 10 * 1024 * 1024;
 const MOST = 8;
@@ -1619,8 +1961,9 @@ function watchDrops() {
  *  open is not shut under the hand. */
 function drawModels(session: Session) {
   const foot = pane().querySelector<HTMLElement>(".composer .composer-foot");
-  const select = foot?.querySelector<HTMLSelectElement>("select");
-  if (!foot || !select) return;
+  const select = foot?.querySelector<HTMLSelectElement>(".model select");
+  const effort = foot?.querySelector<HTMLSelectElement>(".effort select");
+  if (!foot || !select || !effort) return;
   askModels(session.client, () => {
     const open = state.open ? state.sessions.get(state.open) : undefined;
     if (open?.client === session.client) drawModels(open);
@@ -1648,7 +1991,9 @@ function drawModels(session: Session) {
   }
   select.value = wantModel;
   select.classList.toggle("set", Boolean(wantModel));
-  foot.hidden = !names.size;
+  select.parentElement!.hidden = !names.size;
+  effort.parentElement!.hidden = !drawEfforts(effort, session.client, wantModel || session.model);
+  foot.hidden = !names.size && effort.parentElement!.hidden;
 }
 
 /** Ask the server what a client offers, unless that is known (then: done is not called); a while after it was told
@@ -1657,7 +2002,7 @@ function askModels(client: Client, done: () => void) {
   if (offered.has(client) && (offered.get(client)!.length || Date.now() - (offeredAt.get(client) ?? 0) <= 30_000)) return;
   if (!offered.has(client)) offered.set(client, []);
   offeredAt.set(client, Date.now());
-  void call<{ models: { id: string; name: string }[] }>("/api/models?client=" + client).then(({ models }) => {
+  void call<{ models: { id: string; name: string; efforts?: string[]; effort?: string }[] }>("/api/models?client=" + client).then(({ models }) => {
     offered.set(client, models);
     done();
   }).catch(() => {});
@@ -1940,6 +2285,7 @@ async function submitRedo(id: string) {
   if (going.after && (!session || forkBlocked(session, texts.get(going.item)))) return;
   const text = box.value.trim();
   if (!text) return;
+  stopDictation();
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
   const taken = picked;
   body.querySelectorAll(":scope > .turn-error, :scope > .forking").forEach((node) => node.remove());
@@ -1962,7 +2308,7 @@ async function submitRedo(id: string) {
   try {
     const files = await wireFiles(taken);
     const boundary = going.after ? { after: going.item, title: going.after.title } : { item: going.item };
-    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}) });
+    const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}), ...(session && effortNow(session.client, wantModel || session.model) ? { effort: effortNow(session.client, wantModel || session.model) } : {}) });
     sent = { turn: made.turn, text, pieces: [], files: taken, taken: false };
     for (const piece of along) state.on.add(home(piece.sessionId)); // so that the line to the fork is on the map
     if (redo === going) {
@@ -2316,8 +2662,10 @@ async function submit(id: string) {
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
   const going = [...picked];
   const model = wantModel;
+  const effort = effortNow(session.client, model || session.model);
   const project = state.snap!.project.id;
   if (!text && (going.length || !along.length)) return;
+  stopDictation(); // (what is in the box goes now: what is said after that is not of it)
   const body = part("talk");
   body?.querySelectorAll(":scope > .turn-error").forEach((node) => node.remove());
   let sending: HTMLElement | undefined;
@@ -2343,7 +2691,7 @@ async function submit(id: string) {
   try {
     const pieces = along.map(wire);
     const files = await wireFiles(going);
-    const payload = { project, session: id, text, pieces, ...(files.length ? { files } : {}), ...(model ? { model } : {}) };
+    const payload = { project, session: id, text, pieces, ...(files.length ? { files } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
     let turn: string | undefined;
     if (reserve) {
       const { followUp } = await post<{ followUp: FollowUp }>("/api/follow-up", payload);
@@ -2497,19 +2845,32 @@ function composer(form: HTMLFormElement, id: string) {
     if (live?.session === id) void post("/api/turn/stop", { turn: live.turn }).catch(() => {});
   };
   const { clip, files, input } = attachParts(box);
+  const speak = dictation(box);
   const foot = h("div", "composer-foot");
   const label = h("label", "model");
   const select = h("select", "");
   select.title = "다음 말에 답할 모델. 바꾸면 이 세션은 그 뒤로도 그 모델로 답합니다";
   select.onchange = () => {
     wantModel = select.value;
-    select.classList.toggle("set", Boolean(wantModel));
+    const open = state.sessions.get(id);
+    if (open) drawModels(open); // (what it can be told to think with goes by the model)
   };
   label.append(h("span", "", "모델"), select);
-  foot.append(label);
+  const effortLabel = h("label", "model effort");
+  const effort = h("select", "");
+  effort.title = "얼마나 깊이 생각하고 답할지. 고르면 이 클라이언트의 세션에 보내는 말마다 그대로 씁니다";
+  effort.onchange = () => {
+    const open = state.sessions.get(id);
+    if (!open) return;
+    setEffort(open.client, effort.value);
+    effort.classList.toggle("set", Boolean(effort.value));
+  };
+  effortLabel.append(h("span", "", "추론"), effort);
+  foot.append(label, effortLabel);
   foot.hidden = true;
-  row.append(clip, box, later, stop, go);
-  form.append(redoBar, waitbar, reserved, basket, files, row, foot, input, menu);
+  // the words have the width of the box to themselves; what goes with them, and the sending, are in the row under
+  row.append(box, clip, speak.mic, foot, later, stop, go);
+  form.append(redoBar, waitbar, reserved, basket, files, row, speak.note, input, menu);
   composerMenu(box, menu, {
     async files(query, signal) {
       const params = new URLSearchParams({ project: state.snap!.project.id, session: id, q: query });
@@ -2811,7 +3172,7 @@ export function drawTrace() {
   const trace = state.trace;
   if (!trace) return;
   trace.shown = true;
-  leave();
+  gone();
   have = { id: "", count: -1 };
   const box = pane();
   box.hidden = false;
@@ -3085,6 +3446,11 @@ function tuneNew() {
     pick.value = fresh.model && fresh.model !== own ? fresh.model : "";
     pick.disabled = held;
   }
+  const effortPick = pane().querySelector<HTMLSelectElement>(".fresh-effort");
+  if (effortPick) {
+    effortPick.parentElement!.hidden = !drawEfforts(effortPick, fresh.client, fresh.model ?? own, true);
+    effortPick.disabled = held;
+  }
   const chosen = fresh.model && fresh.model !== own ? fresh.model : null;
   const note = pane().querySelector<HTMLElement>(".fresh-note");
   if (note) {
@@ -3126,6 +3492,7 @@ async function startNew() {
   if (!fresh || !box || !body || starting || pane().querySelector<HTMLButtonElement>(".composer .go")?.disabled) return;
   const text = box.value.trim();
   if (!text) return;
+  stopDictation(); // (what is in the box goes now: what is said after that is not of it)
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
   const going = picked;
   body.querySelectorAll(".turn-error, .turn-live").forEach((node) => node.remove());
@@ -3150,10 +3517,11 @@ async function startNew() {
     // session, with no project yet, is begun in the folder chosen, with its client's own defaults
     const first = !state.snap;
     const plan = first ? null : freshWay();
+    const effort = effortNow(fresh.client, fresh.model ?? plan?.like?.model);
     const files = await wireFiles(going);
     const asked = first
-      ? { client: fresh.client, text, cwd: fresh.cwd, ...(fresh.model ? { model: fresh.model } : {}), ...(files.length ? { files } : {}) }
-      : { project: state.snap!.project.id, client: fresh.client, text, pieces, cwd: plan?.cwd, like: plan ? plan.like?.id ?? "none" : undefined, ...(fresh.model ? { model: fresh.model } : {}), ...(files.length ? { files } : {}) };
+      ? { client: fresh.client, text, cwd: fresh.cwd, ...(fresh.model ? { model: fresh.model } : {}), ...(effort ? { effort } : {}), ...(files.length ? { files } : {}) }
+      : { project: state.snap!.project.id, client: fresh.client, text, pieces, cwd: plan?.cwd, like: plan ? plan.like?.id ?? "none" : undefined, ...(fresh.model ? { model: fresh.model } : {}), ...(effort ? { effort } : {}), ...(files.length ? { files } : {}) };
     const made = await post<{ turn: string; session: string; cwd: string; project?: Project }>("/api/new", asked);
     box.value = "";
     picked = [];
@@ -3283,7 +3651,7 @@ function claudeSetup() {
 export function drawNew() {
   const fresh = state.fresh;
   if (!fresh) return;
-  leave();
+  gone();
   have = { id: "", count: -1 };
   const box = pane();
   // drawn again while it is open (another piece landed): what was being written stays
@@ -3369,7 +3737,7 @@ export function drawNew() {
   );
   // the model and what it may do without asking, chosen apart; a first session has no session to run like
   const how = h("div", "fresh-ways");
-  how.append(model);
+  how.append(model, choose("fresh-effort", "추론", "얼마나 깊이 생각하고 답할지. 고르면 이 클라이언트의 세션에 보내는 말마다 그대로 씁니다", (value) => setEffort(fresh.client, value)));
   if (!first) how.append(choose("fresh-like", "권한", "새 세션의 승인과 샌드박스: 어느 세션처럼 할지, 또는 그 클라이언트의 기본 설정. 모델을 따로 고르지 않으면 그 세션의 모델도 따릅니다", (value) => { fresh.like = value; }));
   if (first) body.append(pick, setup.section, how, h("div", "browse"), h("p", "fresh-note", ""));
   else body.append(pick, setup.section, ways, h("div", "browse"), how, h("p", "fresh-note", ""), h("div", "fresh-pieces"));
@@ -3383,8 +3751,9 @@ export function drawNew() {
   const go = h("button", "go");
   go.type = "submit";
   const attach = attachParts(input);
-  row.append(attach.clip, input, go);
-  form.append(basket, attach.files, row, attach.input);
+  const speak = dictation(input);
+  row.append(input, attach.clip, speak.mic, go);
+  form.append(basket, attach.files, row, speak.note, attach.input);
   input.oninput = () => {
     input.style.height = "auto";
     input.style.height = Math.min(140, input.scrollHeight) + "px";
@@ -3417,7 +3786,7 @@ export function drawNew() {
 export function drawEdge() {
   const edge = state.edge;
   if (!edge) return;
-  leave();
+  gone();
   have = { id: "", count: -1 };
   const box = pane();
   box.hidden = false;
@@ -3471,17 +3840,23 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   const count = session.counts.prompts + session.counts.answers + session.counts.changes;
   const same = have.id === id && Boolean(part("talk"));
   if (!same) {
-    leave();
+    gone();
     have = { id: "", count: -1 };
     box.textContent = "";
     dropPicked(); // what was picked was for the talk that was open
     wantModel = "";
     dropRedo();
     endAnswer = undefined;
+    opening = true;
+    wholeOf = "";
+    firstOf = { session: "", item: "" };
+    unclipped.clear();
+    wholes.clear();
     const status = h("div", "comparison-status");
     status.setAttribute("role", "status");
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "term-pane"), h("div", "ctx"), status);
     watchReading(part("talk")!);
+    watchAsk(part("talk")!);
     if (!talks(session.client)) {
       const form = h("form", "composer waits");
       waitsBox(form, session);
@@ -3527,12 +3902,27 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     }
   }
   if (same) redrawConclusions(id);
-  if (same && (live?.session === id || (have.count === count && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus)
-    || (quiet && body.scrollHeight - body.scrollTop - body.clientHeight > 80))) {
+  const doing = session.activity === "running" ? "running " + (session.needs ?? "") : "";
+  if (!doing) doings.delete(id);
+  watchDoing();
+  if (same && (live?.session === id || (have.count === count && have.doing === doing && (talks(session.client) || have.updatedAt === session.updatedAt) && !focus))) {
     void rejoin(id);
     return;
   }
-  have = { id, count, updatedAt: session.updatedAt };
+  // Read again while it is being read: the place it is read at is kept, and what was opened in it (keepView). While
+  // words of it are being picked it is left as it is, and a button says that there is more.
+  const picking = () => {
+    const picked = document.getSelection();
+    return Boolean(picked && !picked.isCollapsed && picked.anchorNode && body.contains(picked.anchorNode));
+  };
+  const later = () => {
+    have = { ...have, count: -1 }; // (read once the button is pressed, or at the next change)
+    moreBelow(body);
+    void rejoin(id);
+  };
+  const reading = same && quiet && !focus;
+  if (reading && picking()) return later();
+  have = { id, count, updatedAt: session.updatedAt, doing };
   concluded = conclusionsOf(id);
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
   try {
@@ -3543,9 +3933,17 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     const wanted = focus && span ? items.find((item) => item.id === focus) ?? left.flatMap((one) => one.items).find((item) => item.id === focus) : undefined;
     if (wanted?.more && Math.max(span!.end, ...(span!.parts ?? []).map((part) => part[1])) > wanted.text.length) {
       const whole = await call<Item>("/api/item?id=" + encodeURIComponent(wanted.id)).catch(() => null);
-      if (whole) { wanted.text = whole.text; delete wanted.more; }
+      if (whole) {
+        wanted.text = whole.text;
+        delete wanted.more;
+        wholes.set(wanted.id, whole);
+      }
     }
-    fill(body, session, items, false, focus, span, atTop);
+    // (the place is noted now, not before the talk was asked for: the reader may have moved meanwhile)
+    if (reading && picking()) return later();
+    const keep = reading ? keepView(body) : null;
+    fill(body, session, items, wholeOf === id, focus, span, atTop);
+    keep?.();
     tune();
     void rejoin(id);
   } catch (error) {

@@ -83,10 +83,20 @@ async function goto(projects: string, least: number) {
   await page.goto(at + "/?project=" + projects);
   await page.wait("document.querySelectorAll('#world .tile').length >= " + least, "지도가 그려지지 않았습니다: " + projects);
 }
+/** Presses a session's box in the list, which puts it on the map or takes it off. One that stands behind its
+ *  project's fold is brought out first. */
+async function box(id: string) {
+  const row = "#list .row[data-id=\"" + id + "\"]";
+  if (!(await page.eval<boolean>("document.querySelector(" + quoted(row) + ") !== null"))) {
+    await page.eval("(() => { for (const one of document.querySelectorAll('#list .rest-fold[aria-expanded=false]')) one.click(); return true; })()");
+    await sleep(200);
+  }
+  await press(row + " .sw");
+}
 /** Opens a session's talk from its tile, putting it on the map first if it is not there. */
 async function open(name: string) {
   const title = SESSIONS[name].title;
-  if (!(await page.eval<boolean>("document.querySelector(" + quoted(tile(name)) + ") !== null"))) await press("#list .row[data-id=\"" + SESSIONS[name].id + "\"]");
+  if (!(await page.eval<boolean>("document.querySelector(" + quoted(tile(name)) + ") !== null"))) await box(SESSIONS[name].id);
   await press(tile(name));
   await page.wait(showing(title) + " && document.querySelector('#chat .talk .msg') !== null", "‘" + title + "’의 대화가 열리지 않았습니다");
   await sleep(500);
@@ -166,7 +176,7 @@ async function putOn(ids: string[]): Promise<string[]> {
   const put: string[] = [];
   for (const id of ids) {
     if (await page.eval<boolean>("document.querySelector('#world .tile[data-id=\"" + id + "\"]') !== null")) continue;
-    await press("#list .row[data-id=\"" + id + "\"]");
+    await box(id);
     put.push(id);
   }
   return put;
@@ -176,7 +186,7 @@ console.log("데모의 그림을 다시 찍습니다 (" + SIZE.width + "×" + SI
 try {
   // 1. the map, and the session that waits to be allowed something
   await goto("seat-api", 6);
-  await note("목록", "[...document.querySelectorAll('#list .group')].map((one) => one.textContent.trim().replace(/\\s+/g, ' ')).join(', ')");
+  await note("목록", "[...document.querySelectorAll('#list .ph .ph-name, #list .group')].map((one) => one.textContent.trim().replace(/\\s+/g, ' ')).join(', ')");
   await shot("01-map", 900);
   await open("dedupe");
   await shot("23-waiting");
@@ -230,11 +240,9 @@ try {
 
   // 6. two projects on one map, and the piece the screen project was given, followed back
   await press(closer);
-  await press("#project");
-  const added = await page.eval<boolean>("(() => { const row = [...document.querySelectorAll('#project-menu .proj-row')].find((one) => one.textContent.includes('seat-web')); row?.querySelector('.proj-with').click(); return Boolean(row); })()");
+  const added = await page.eval<boolean>("(() => { const row = [...document.querySelectorAll('#list .ph')].find((one) => one.querySelector('.ph-name')?.textContent === 'seat-web'); row?.querySelector('.ph-map').click(); return Boolean(row); })()");
   if (!added) throw new Error("프로젝트 목록에 seat-web이 없습니다");
   await page.wait("document.querySelectorAll('#world .zone-name').length === 2", "두 프로젝트가 한 지도에 올라오지 않았습니다");
-  await page.key("Escape", 27);
   await shot("06-two-projects", 900);
   await press(line("tests", "message"));
   await page.wait(first("#chat .ctx-card button", "역추적") + " !== undefined", "프로젝트를 넘는 선의 카드가 열리지 않았습니다");
@@ -366,7 +374,7 @@ try {
   await page.wait("document.getElementById('world').dataset.level === 'near' && document.querySelectorAll(" + quoted(tile("cause") + " .turn-dot") + ").length === 2", "가까이에서 ‘" + SESSIONS.cause.title + "’에 턴 동그라미 둘이 보이지 않습니다");
   await note("‘" + SESSIONS.cause.title + "’의 동그라미", "[...document.querySelectorAll(" + quoted(tile("cause") + " .turn-n") + ")].map((one) => one.textContent).join(', ')");
   await shot("19-zoom-near", 900);
-  for (const id of putForCause) await press("#list .row[data-id=\"" + id + "\"]");
+  for (const id of putForCause) await box(id);
   await press("#fit");
   await press("#lanes-toggle");
   await page.wait("!document.getElementById('drawer').hidden", "시간 흐름이 열리지 않았습니다");
@@ -383,7 +391,7 @@ try {
   // Gemini's record is visible in the list, on the map, in the talk and in the time drawer.
   await goto("seat-web", 2);
   const geminiId = '[data-id="' + GEMINI_SESSION.id + '"]';
-  await press("#list .row" + geminiId);
+  await box(GEMINI_SESSION.id);
   const geminiTile = "#world .tile" + geminiId;
   await page.wait("document.querySelector(" + quoted(geminiTile + " .tile-client.gemini") + ") !== null", "Gemini CLI의 지도 표식이 없습니다");
   await press(geminiTile);
@@ -426,7 +434,7 @@ try {
   // So is a conversation of the Gemini app's Code Mode, with its own shape.
   await goto("seat-web", 2);
   const appId = '[data-id="' + GEMINI_APP_SESSION.id + '"]';
-  await press("#list .row" + appId);
+  await box(GEMINI_APP_SESSION.id);
   const appTile = "#world .tile" + appId;
   await page.wait("document.querySelector(" + quoted(appTile + " .tile-client.antigravity") + ") !== null", "Gemini 앱의 지도 표식이 없습니다");
   await press(appTile);
@@ -439,7 +447,7 @@ try {
   // A conversation of the agy CLI is carried on here like a Codex or Claude Code session: with the model it ran on,
   // and what it asks to be allowed answered on this screen.
   const agyId = '[data-id="' + AGY_SESSION.id + '"]';
-  await press("#list .row" + agyId);
+  await box(AGY_SESSION.id);
   const agyTile = "#world .tile" + agyId;
   await page.wait("document.querySelector(" + quoted(agyTile + " .tile-client.agy") + ") !== null", "agy CLI의 지도 표식이 없습니다");
   await press(agyTile);
@@ -571,11 +579,13 @@ try {
 
   // the project list: under the sidebar's projects, the folder the sidebar does not have, found from where a session worked
   await goto("seat-api", 6);
-  await press("#project");
-  await page.wait("[...document.querySelectorAll('#project-list .proj-row[data-beside]')].some((one) => one.textContent.includes(" + quoted(OUTSIDE.name) + ")) && document.querySelector('#project-list .proj-beside') !== null", "프로젝트 목록에 사이드바에 없는 폴더의 프로젝트가 없습니다");
-  await note("프로젝트 목록", "[...document.querySelectorAll('#project-list .proj-beside, #project-list .proj-row .proj-title')].map((one) => one.textContent.trim()).join(', ')");
+  await page.wait("[...document.querySelectorAll('#list .ph[data-beside]')].some((one) => one.textContent.includes(" + quoted(OUTSIDE.name) + ")) && document.querySelector('#list .proj-beside') !== null", "프로젝트 목록에 사이드바에 없는 폴더의 프로젝트가 없습니다");
+  await note("프로젝트 목록", "[...document.querySelectorAll('#list .proj-beside, #list .ph .ph-name')].map((one) => one.textContent.trim()).join(', ')");
+  // looked into where it stands in the list, without being put on the map: its sessions are read by name alone
+  await press("#list .ph[data-beside] .ph-fold");
+  await page.wait("document.querySelector('#list .ph[data-beside].exp + .row') !== null", "지도에 없는 프로젝트의 세션이 목록에 펴지지 않았습니다");
   await shot("44-projects-beside");
-  await page.key("Escape", 27);
+  await press("#list .ph[data-beside] .ph-fold");
 
   // 18. both themes: a family's colours, the bands while a sender is off, and a subagent's own talk and piece
   await putOn(["cause", "fix", "repro", "tests", "docs"].map((name) => SESSIONS[name].id));
@@ -601,9 +611,9 @@ try {
     await page.wait(is(css(band("tests"), "borderTopColor"), swatch("cause"))
       + " && document.querySelector(" + quoted(band("tests")) + ").offsetWidth === 16"
       + " && !document.querySelector(" + quoted(band("tests") + " .received-fill") + ")", "붙여넣기 띠의 길이나 테두리가 맞지 않습니다");
-    await press(row("fix"));
+    await press(row("fix") + " .sw");
     await page.wait("!document.querySelector(" + quoted(tile("fix")) + ") && " + is(css(band("docs") + " .received-fill", "backgroundColor"), swatch("fix")), "보낸 세션을 끄자 받은 조각 띠가 사라졌습니다");
-    await press(row("fix"));
+    await press(row("fix") + " .sw");
     if (theme === "dark") await shot("50-session-colours-dark");
 
     await press(line("tests", "docs"));

@@ -26,8 +26,13 @@ export interface Fresh { client: StartingClient; cwd: string; like: Session | nu
 
 /** What goes with a request besides its words. images: pictures, as files on this machine. dirs: folders the agent
  *  is let read without asking (the other files that were sent along lie there). model: the model to answer with,
- *  when it is not to be the session's own; the session goes on with it afterwards. title: an optional name for a new session. */
-export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; title?: string }
+ *  when it is not to be the session's own; the session goes on with it afterwards. effort: how hard the model is to
+ *  think about this request (Claude Code and Codex take one; the others name it in the model). title: an optional
+ *  name for a new session. */
+export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; effort?: string; title?: string }
+
+/** How hard Claude Code can be told to think (claude --effort). */
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 /** Where a turn runs. id: the session's, or null for a Codex thread or a session of Gemini CLI or the agy CLI that is
  *  yet to be given one. fork: the session is to be begun as another one stood after one of its turns (from: that
@@ -142,7 +147,7 @@ function runCodex(session: Where, prompt: string, along: Along, emit: Emit, name
   const start = () => {
     const pictures = (along.images ?? []).map((image) => ({ type: "localImage", path: image.path }));
     const readOnly = session.apart ? { sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" } : {};
-    send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(context.effort ? { effort: context.effort } : {}), ...readOnly } });
+    send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: prompt, text_elements: [] }, ...pictures], ...(along.model ? { model: along.model } : {}), ...(along.effort ?? context.effort ? { effort: along.effort ?? context.effort } : {}), ...readOnly } });
   };
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
   child.on("error", (error) => finish(false, notThere(error) ? "Codex를 찾지 못했습니다. 설치돼 있는지 봐 주세요. 실행 파일이 다른 곳에 있으면 CONTEXT_FLOW_CODEX로 알려 줍니다" : "Codex를 실행하지 못했습니다: " + error.message));
@@ -292,6 +297,7 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   if (along.title) flags.push("--name", along.title);
   const model = along.model ?? (session.model && /^claude-/.test(session.model) ? session.model : undefined);
   if (model) flags.push("--model", model);
+  if (along.effort && CLAUDE_EFFORTS.includes(along.effort) && !session.apart) flags.push("--effort", along.effort);
   for (const dir of along.dirs ?? []) flags.push("--add-dir", dir);
   const child = spawn(claude.bin, flags, { cwd: session.cwd, stdio: ["pipe", "pipe", "pipe"] });
   const send = (message: unknown) => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n"); };
@@ -860,7 +866,8 @@ function begin(sessionId: string, prompt: string, run: (emit: Emit) => Runner): 
 }
 
 /** A model that can be chosen for a client. */
-export interface ModelChoice { id: string; name: string }
+/** efforts: how hard it can be told to think, when its client takes that; effort: how hard it thinks when not told. */
+export interface ModelChoice { id: string; name: string; efforts?: string[]; effort?: string }
 
 let codexModels: { at: number; list: ModelChoice[] } | null = null;
 const cliModelLists = new Map<"gemini" | "agy", { at: number; list: ModelChoice[] }>();
@@ -905,12 +912,15 @@ export function askCodex(method: string, params: unknown, wait: number): Promise
  *  that (they are slow the first time they are started), and what they say then is kept for the next asking. */
 export async function listModels(client: Client, wait = 8000): Promise<ModelChoice[]> {
   if (!talks(client) || client === "orca") return [];
-  if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id }));
+  if (client === "claude") return ["opus", "sonnet", "haiku"].map((id) => ({ id, name: id, efforts: CLAUDE_EFFORTS }));
   if (client !== "codex") return cliModels(client, wait);
   if (codexModels && Date.now() - codexModels.at < 10 * 60_000) return codexModels.list;
   const asked = askCodex("model/list", {}, Math.max(wait, 40_000)).then((result) => {
     const data = Array.isArray(result?.data) ? result.data : [];
-    const found: ModelChoice[] = data.filter((one: any) => one && typeof one.model === "string" && !one.hidden).map((one: any) => ({ id: one.model, name: typeof one.displayName === "string" && one.displayName ? one.displayName : one.model }));
+    const found: ModelChoice[] = data.filter((one: any) => one && typeof one.model === "string" && !one.hidden).map((one: any) => ({
+      id: one.model, name: typeof one.displayName === "string" && one.displayName ? one.displayName : one.model,
+      ...effortsOf(one),
+    }));
     if (found.length) codexModels = { at: Date.now(), list: found };
     return found;
   });
@@ -921,6 +931,14 @@ export async function listModels(client: Client, wait = 8000): Promise<ModelChoi
       resolve(found); // (a promise answered already stays as it was answered)
     });
   });
+}
+
+/** How hard a model of Codex can be told to think, as its app server lists it, and how hard it thinks when not told. */
+function effortsOf(one: any): { efforts?: string[]; effort?: string } {
+  const named = (Array.isArray(one.supportedReasoningEfforts) ? one.supportedReasoningEfforts : [])
+    .map((each: any) => (typeof each === "string" ? each : each?.reasoningEffort)).filter((each: unknown): each is string => typeof each === "string" && /^[a-z]{1,16}$/.test(each));
+  if (!named.length) return {};
+  return { efforts: named, ...(typeof one.defaultReasoningEffort === "string" ? { effort: one.defaultReasoningEffort } : {}) };
 }
 
 /** The models Gemini CLI or the agy CLI lists when asked, a line each. */

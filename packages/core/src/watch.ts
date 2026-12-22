@@ -4,7 +4,7 @@
 //
 // Watching a folder does not tell of everything. macOS says that a file was written to when the file is closed, and
 // Codex keeps a thread's record open for as long as it has the thread loaded: nothing is heard of such a record
-// while it grows. So the records a screen knows are also looked at, once a second, for whether they have grown
+// while it grows. So the records a screen knows are also looked at, once a second, for whether they were written to
 // (grown, below). The watch still finds what the look cannot: a record that has just been made, a piece set to wait.
 import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import { join, sep } from "node:path";
@@ -70,20 +70,23 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
   };
 }
 
-/** Of these records, the ones whose size is not what it was at the last look. seen keeps the sizes between looks; a
- *  record looked at for the first time is only taken note of. A record that is gone is not said to have changed. */
-export function grown(paths: Iterable<string>, seen: Map<string, number>): string[] {
+/** Of these records, the ones written to since the last look: not the size they were, or not written when they
+ *  were. (A size alone does not tell: SQLite writes its write-ahead log over from the start once the log has been put
+ *  back into the database, and the log stays as long as it was.) seen keeps what was found between looks; a record
+ *  looked at for the first time is only taken note of. A record that is gone is not said to have changed. */
+export function grown(paths: Iterable<string>, seen: Map<string, number | string>): string[] {
   const out: string[] = [];
   for (const path of paths) {
-    let size: number;
+    let now: string;
     try {
-      size = statSync(path).size;
+      const found = statSync(path);
+      now = found.size + ":" + found.mtimeMs;
     } catch {
       continue;
     }
     const before = seen.get(path);
-    seen.set(path, size);
-    if (before !== undefined && before !== size) out.push(path);
+    seen.set(path, now);
+    if (before !== undefined && before !== now) out.push(path);
   }
   return out;
 }
@@ -93,21 +96,29 @@ export function grown(paths: Iterable<string>, seen: Map<string, number>): strin
  *  session that has just begun: it matters once, and if the next reading of the records does not hold it either, it
  *  is somebody else's and is passed over from then on. */
 export class Interest {
-  #foreign = new Set<string>();
+  /** The records that are somebody else's, and until when that is taken as known. */
+  #foreign = new Map<string, number>();
   #unsure = new Set<string>();
 
   /** known: the records of the sessions the screen has; null when nothing was read for it yet. */
-  matters(change: Changed, known: Set<string> | null): boolean {
+  matters(change: Changed, known: Set<string> | null, now = Date.now()): boolean {
     if (change.where !== "records" || !known || known.has(change.path)) return true;
-    if (this.#foreign.has(change.path)) return false;
+    if ((this.#foreign.get(change.path) ?? 0) > now) return false;
     this.#unsure.add(change.path);
     return true;
   }
 
-  /** The records were read again for this screen. */
-  settle(known: Set<string>): void {
-    for (const path of this.#unsure) if (!known.has(path)) this.#foreign.add(path);
+  /** The records were read again for this screen. A record of one session that is not the screen's stays somebody
+   *  else's. A database that holds the sessions of every project (Orca's, of every chat it runs) is another matter:
+   *  a write to it that was not the screen's says nothing of the next one, which may be a chat just begun in the
+   *  screen's project. So it is passed over for a short while only, and then looked at again. */
+  settle(known: Set<string>, now = Date.now()): void {
+    for (const path of this.#unsure) if (!known.has(path)) this.#foreign.set(path, SHARED.test(path) ? now + 10_000 : Infinity);
     this.#unsure.clear();
     if (this.#foreign.size > 5000) this.#foreign.clear(); // they are learnt again, one reading each
   }
 }
+
+/** Orca's database of every chat it runs, with its write-ahead log. (A conversation of the Gemini app or the agy CLI
+ *  has a database to itself: that is one session's record like any other.) */
+const SHARED = /agent-session-domain\.db(-wal)?$/;

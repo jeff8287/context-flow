@@ -1,8 +1,7 @@
-// The screen, laid out like a chat app: sessions in a sidebar, switched on and off there; the ones that are on drawn
-// on a map with what ties them; a session's talk opened from the map.
+// The screen, laid out like a chat app: the projects in a sidebar, each with its sessions under it, switched on and off
+// there; the ones that are on drawn on a map with what ties them; a session's talk opened from the list or the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
-import type { Folder, Folders } from "../../core/src/folders.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { comparisonView, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
 import { startComparisonPane } from "./comparison-pane.ts";
@@ -10,13 +9,18 @@ import { focusTerminal } from "./terminal-pane.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
-import { act, ago, buildGraph, call, CLIENT, colorOf, el, h, ICON, labelBasket, loadBasket, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, tops, type Span } from "./state.ts";
+import { isApart, openApart, showApart, syncAparts } from "./apart.ts";
+import { closeJump, jumpChanged, jumping, MAC, openJump, wireJump } from "./jump.ts";
+import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, labelBasket, loadBasket, many, net, orcaWords, owner, post, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
+import { arrange, atWork, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
 import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
-const GROUPS: [string, Session["activity"]][] = [["작업 중", "running"], ["답 기다림", "waiting"], ["이전", "idle"], ["보관됨", "archived"]];
+/** What the sessions behind a project's fold are listed under, once it is opened. */
+/** How many of the sessions behind a project's fold one press shows. */
+const PAGE = 12;
 const FIRST = 8; // how many sessions are on to begin with, at most
 /** What is asked of the server: the ids of the projects on the map, with commas between; or the id an exported record goes by. */
 let project = "";
@@ -78,81 +82,411 @@ function toggle(id: string) {
   render();
 }
 
-function row(session: Session, now: number): HTMLElement {
-  const on = state.on.has(session.id);
-  const shown = state.open === session.id || state.comparison?.beside === session.id;
+/** The sessions of a project that is not on the map, as the list last read them: by name and state alone. at: when
+ *  (0: not yet). reading: they are being read now. failed: why they could not be. */
+interface Other { sessions: Listed[]; at: number; reading?: Promise<void>; failed?: string }
+const others = new Map<string, Other>();
+/** How the list stands. shut: the projects on the map whose sessions are folded away. opened: the ones off it that
+ *  are looked into. more: of each, how many of the sessions behind its fold are listed. far: whether the projects behind the fold are
+ *  shown. kind: the state the list is narrowed to. */
+const tree = { shut: new Set<string>(), opened: new Set<string>(), more: new Map<string, number>(), far: false, kind: "all" as Kind };
+/** Whether the server answers for a project's sessions alone (/api/sessions). One from before that was asked of it
+ *  does not: it is asked for the whole map, and only the names are kept. */
+let heads = true;
+const DAY = 24 * 60 * 60_000;
+
+/** Read the sessions of a project that is not on the map, for the list. They are not asked for again until a while
+ *  after they were read (again: at once). The list and the box that goes anywhere are drawn again when they have come. */
+function readOther(id: string, again = false): Promise<void> {
+  if (state.bundle) return Promise.resolve(); // an exported record answers for itself alone
+  const had = others.get(id);
+  if (had?.reading) return had.reading;
+  if (had && !had.failed && !again && Date.now() - had.at < 20_000) return Promise.resolve();
+  const other: Other = had ?? { sessions: [], at: 0 };
+  others.set(id, other);
+  const where = "?project=" + encodeURIComponent(id);
+  other.reading = (async () => {
+    try {
+      let rows: Listed[] | null = null;
+      if (heads) {
+        try {
+          rows = (await call<{ sessions: Listed[] }>("/api/sessions" + where)).sessions;
+        } catch (error) {
+          if (net.down) throw error;
+        }
+      }
+      if (!rows) {
+        rows = (await call<Snapshot>("/api/snapshot" + where)).sessions.filter((session) => top(session) && !empty(session));
+        heads = false;
+      }
+      other.sessions = rows;
+      other.at = Date.now();
+      other.failed = undefined;
+    } catch (error) {
+      other.failed = (error as Error).message;
+    }
+    other.reading = undefined;
+    if (state.snap && !hands) drawSide();
+    jumpChanged();
+  })();
+  return other.reading;
+}
+
+/** The projects worked in lately that are not on the map are read ahead, one after another: the list can then say
+ *  which of them waits on the person, and the box that goes anywhere finds their sessions. */
+let warming = false;
+async function warm() {
+  if (warming || state.bundle || state.alone) return;
+  warming = true;
+  try {
+    const worked = (one: Project) => state.projectActivity[one.id] ?? 0;
+    const lately = state.projects.filter((one) => !one.hidden && !chosen.includes(one.id) && Date.now() - worked(one) < 2 * DAY).sort((a, b) => worked(b) - worked(a)).slice(0, 6);
+    for (const one of lately) await readOther(one.id);
+  } finally {
+    warming = false;
+  }
+}
+
+/** What there is to choose from is read again, and with it when each project was last worked in: a project the list
+ *  has read the sessions of, and that was worked in since, is read again (no oftener than once a minute). */
+async function lookAround() {
+  if (state.bundle || state.alone || !state.snap) return;
+  const got = await call<{ projects: Project[]; activity?: Record<string, number> }>("/api/projects").catch(() => null);
+  if (!got || state.bundle) return;
+  state.projects = got.projects;
+  state.projectActivity = got.activity ?? {};
+  const now = Date.now();
+  for (const [id, other] of others) {
+    if (chosen.includes(id) || other.reading) continue;
+    if ((state.projectActivity[id] ?? 0) > other.at && now - other.at > 60_000) void readOther(id, true);
+  }
+  if (!hands) drawSide();
+}
+
+/** Put a session of a project that is not on the map on it: the project beside what is there, and the session switched on. */
+async function putOn(projectId: string, session: string) {
+  if (!(await withProject(projectId, true)) || !state.sessions.has(session)) return;
+  state.on.add(owner(session)?.id ?? session);
+  render();
+}
+
+/** A session's row. Its box puts the session on the map or takes it off; the rest of the row opens its talk. far: the
+ *  project it is of, when that is not on the map: the project is put there first, beside what is there. */
+function row(session: Listed, now: number, far?: Project): HTMLElement {
+  const on = !far && state.on.has(session.id);
+  const shown = !far && (state.open === session.id || state.comparison?.beside === session.id || isApart(session.id));
   const made = h("div", "row " + session.activity + (on ? " on" : "") + (shown ? " open" : ""));
   made.dataset.id = session.id;
-  made.tabIndex = 0;
-  made.setAttribute("role", "checkbox");
-  made.setAttribute("aria-checked", String(on));
-  made.title = session.title + " · " + CLIENT[session.client] + (on ? " · 누르면 지도에서 뺍니다" : " · 누르면 지도에 올립니다");
   if (on) made.style.setProperty("--c", colorOf(session.id));
-  made.append(h("span", "sw " + session.client), h("span", "row-title", session.title));
-  // the task Orca ran it for, by the name the person gave the worktree there
-  if (session.orca) {
-    made.append(h("span", "row-task", session.orca.name));
-    made.title = "Orca 작업 " + orcaWords(session.orca) + " · " + made.title;
-  }
-  const of = many() ? projectOf(session.id) : undefined;
-  if (of) made.title = "프로젝트 " + projName(of) + " · " + made.title;
-  if (session.activity === "running") made.append(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"));
-  if (session.activity === "running" && session.needs) made.title += session.needs === "approval" ? " · 허용을 기다리는 중" : " · 답을 기다리는 중";
-  made.append(h("span", "row-age", ago(session.updatedAt, now)));
-  const chat = h("button", "row-chat icon");
-  chat.innerHTML = ICON.chat;
-  chat.title = "대화 열기";
-  chat.onclick = (event) => { event.stopPropagation(); act.openChat(session.id); };
-  made.append(chat);
-  made.onclick = () => toggle(session.id);
-  made.onkeydown = (event) => {
-    if (event.target !== made || (event.key !== " " && event.key !== "Enter")) return;
-    event.preventDefault();
-    toggle(session.id);
+  const box = h("button", "sw");
+  box.type = "button";
+  box.setAttribute("role", "checkbox");
+  box.setAttribute("aria-checked", String(on));
+  box.setAttribute("aria-label", session.title + (on ? " 지도에서 내리기" : " 지도에 올리기"));
+  box.title = on ? "지도에서 내리기" : far ? "‘" + projName(far) + "’ 프로젝트와 함께 지도에 올리기" : "지도에 올리기";
+  box.onclick = (event) => {
+    event.stopPropagation();
+    if (far) void putOn(far.id, session.id);
+    else toggle(session.id);
   };
-  made.onpointerenter = () => act.hover(session.id);
-  made.onpointerleave = () => act.hover(null);
+  // the name as the map's tile has it, on up to two lines; under it, in small: its client, what it is at, when it
+  // last moved, and the task Orca ran it for
+  const open = h("button", "row-open");
+  open.type = "button";
+  open.append(h("span", "row-title", session.title));
+  const meta = h("span", "row-meta");
+  const mark = h("i", "client-mark " + session.client);
+  meta.append(mark);
+  let says = session.title + " · " + CLIENT[session.client];
+  if (session.activity === "running") {
+    meta.append(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"), h("b", "row-state", session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : "작업 중"));
+    if (session.needs) says += session.needs === "approval" ? " · 허용을 기다리는 중" : " · 답을 기다리는 중";
+  } else if (session.activity === "waiting") meta.append(h("b", "row-state", "답 기다림"));
+  const moved = ago(session.updatedAt, now);
+  meta.append(h("span", "row-age", moved === "방금" ? moved : moved + " 전"));
+  if (session.orca) {
+    meta.append(h("span", "row-task", session.orca.name));
+    says = "Orca 작업 " + orcaWords(session.orca) + " · " + says;
+  }
+  open.append(meta);
+  open.title = says + " · 누르면 대화를 엽니다" + (far ? "" : " · " + (MAC ? "⌘" : "Ctrl") + "를 누른 채 누르면 따로 뜨는 창으로 엽니다");
+  const go = () => (far ? act.openElsewhere(far.id, session.id) : act.openChat(session.id));
+  open.onclick = (event) => {
+    event.stopPropagation();
+    if (far || !(event.metaKey || event.ctrlKey) || !openApart(session.id)) go();
+  };
+  made.onclick = go; // (a press on the row's own edge, beside the two)
+  made.append(box, open);
+  if (!far) {
+    made.onpointerenter = () => act.hover(session.id);
+    made.onpointerleave = () => act.hover(null);
+  }
   return made;
 }
 
+const CHIPS: [Exclude<Kind, "all">, string, string][] = [
+  ["mine", "내 차례", "허용이나 답을 기다리는 세션만 봅니다"],
+  ["work", "작업 중", "지금 작업 중인 세션만 봅니다"],
+  ["waiting", "답 기다림", "다음 말을 기다리는 세션만 봅니다"],
+];
+/** The states the list can be narrowed to, each with how many sessions the list knows of in it: the map's, and the
+ *  ones read of the projects that are not on it. A press narrows the list; another on the same one widens it again. */
+function drawChips() {
+  const box = el<HTMLElement>("chips");
+  box.textContent = "";
+  const beside = state.bundle ? [] : state.projects.filter((one) => !one.hidden && !chosen.includes(one.id)).flatMap((one) => others.get(one.id)?.sessions ?? []);
+  const known: Listed[] = [...tops(), ...beside];
+  for (const [kind, label, says] of CHIPS) {
+    const count = known.filter((session) => fits(session, kind)).length;
+    const on = tree.kind === kind;
+    const chip = h("button", "chip" + (on ? " on" : "") + (kind === "mine" && count ? " hot" : ""));
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", String(on));
+    chip.disabled = !count && !on;
+    chip.title = on ? "다시 누르면 모두 봅니다" : says;
+    chip.append(label, h("b", "", String(count)));
+    chip.onclick = () => { tree.kind = on ? "all" : kind; drawSide(); };
+    box.append(chip);
+  }
+}
+
+/** A project's line in the list. here: it is on the map. open: its sessions are listed under it. sessions: the ones
+ *  known of it (null: not read yet). A press on its name opens or folds it; ‘지도’ puts it on the map beside what is
+ *  there, or takes it off; ‘이것만’ shows it alone; the × takes it off the list. */
+function projectHead(one: Project, here: boolean, open: boolean, sessions: Listed[] | null): HTMLElement {
+  const made = h("div", "ph" + (here ? " on" : "") + (open ? " exp" : ""));
+  made.dataset.project = one.id;
+  if (!here && one.found) made.dataset.beside = "";
+  const fold = h("button", "ph-fold");
+  fold.type = "button";
+  fold.disabled = !here && Boolean(state.bundle); // (what is not on the map cannot be read while an exported record is)
+  fold.setAttribute("aria-expanded", String(open));
+  fold.title = one.roots.join("\n");
+  const caret = h("span", "ph-caret");
+  caret.innerHTML = CARET;
+  fold.append(caret, h("span", "ph-name", state.bundle && here ? one.name : projName(one)));
+  if (sessions) {
+    const need = sessions.filter(mine).length;
+    const work = sessions.filter(atWork).length;
+    if (need) {
+      const bang = h("span", "row-bang", String(need));
+      bang.title = "허용이나 답을 기다리는 세션 " + need + "개";
+      fold.append(bang);
+    }
+    if (work) {
+      const live = h("span", "row-live");
+      live.title = "작업 중인 세션 " + work + "개";
+      fold.append(live);
+    }
+    if (!open) fold.append(h("span", "ph-count", String(sessions.length)));
+  } else {
+    const worked = state.projectActivity[one.id];
+    if (worked) fold.append(h("span", "ph-count", ago(worked, Date.now())));
+  }
+  fold.onclick = () => {
+    if (here) {
+      if (!tree.shut.delete(one.id)) tree.shut.add(one.id);
+    } else if (!tree.opened.delete(one.id)) {
+      tree.opened.add(one.id);
+      void readOther(one.id);
+    }
+    drawSide();
+  };
+  made.append(fold);
+  if (state.alone) return made; // the record in the page is all there is
+  if (!state.bundle) {
+    if (!(here && chosen.length === 1)) {
+      const only = h("button", "ph-only", "이것만");
+      only.type = "button";
+      only.title = "이 프로젝트만 지도에 둡니다";
+      only.setAttribute("aria-label", one.name + " 프로젝트만 지도에 두기");
+      only.onclick = () => void show([one.id]);
+      made.append(only);
+    }
+    const drop = h("button", "ph-drop");
+    drop.type = "button";
+    drop.innerHTML = ICON.close;
+    drop.title = one.kept ? "목록에서 빼기. 이 화면에서 더한 프로젝트이고, 세션의 기록은 그대로입니다" : "목록에서 빼기. 이 목록에서만 빠지고 " + (inSidebar(one) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로입니다";
+    drop.setAttribute("aria-label", one.name + " 목록에서 빼기");
+    drop.onclick = () => void forget(one.id);
+    made.append(drop);
+  }
+  const map = h("button", "ph-map" + (here ? " on" : ""), "지도");
+  map.type = "button";
+  map.setAttribute("role", "switch");
+  map.setAttribute("aria-checked", String(here));
+  map.setAttribute("aria-label", one.name + (here ? " 지도에서 내리기" : " 지도에 올리기"));
+  map.disabled = here && (chosen.length < 2 || Boolean(state.bundle));
+  map.title = here ? (map.disabled ? "지금 지도에 있는 프로젝트입니다" : "지도에서 내리기") : state.bundle ? "이 프로젝트의 지도 보기" : "지금 지도에 함께 올리기";
+  map.onclick = () => void (state.bundle ? show([one.id]) : withProject(one.id, !here));
+  made.append(map);
+  return made;
+}
+
+/** A project's sessions under its line. far: the project, when it is not on the map. all: every one given is listed
+ *  (the list is narrowed to them). Otherwise the ones that stand before the fold, and behind it the rest: a page of
+ *  them (PAGE) with each press, the one that moved last first. */
+function projectBody(list: HTMLElement, one: Project, sessions: Listed[], now: number, far: Project | undefined, all: boolean) {
+  if (all) {
+    for (const session of ordered(sessions)) list.append(row(session, now, far));
+    return;
+  }
+  if (!sessions.length) {
+    list.append(h("div", "none sub", "아직 세션이 없습니다"));
+    return;
+  }
+  const kept = (id: string) => !far && (state.on.has(id) || state.open === id || state.comparison?.beside === id || isApart(id));
+  const { first, rest } = shownFirst(sessions, kept);
+  for (const session of first) list.append(row(session, now, far));
+  if (!rest.length) return;
+  // the rest, a page at a time: the line above them folds them away again, and so does the one below
+  const shown = Math.min(rest.length, tree.more.get(one.id) ?? 0);
+  const fold = (label: string, open: boolean, to: number) => {
+    const made = h("button", "rest-fold" + (open ? " open" : ""), label);
+    made.type = "button";
+    made.setAttribute("aria-expanded", String(open));
+    made.onclick = () => {
+      if (to) tree.more.set(one.id, to);
+      else tree.more.delete(one.id);
+      drawSide();
+    };
+    return made;
+  };
+  if (!shown) {
+    list.append(fold("이전 세션 " + rest.length + "개", false, Math.min(rest.length, PAGE)));
+    return;
+  }
+  const head = fold("이전 세션 " + rest.length + "개 · 접기", true, 0);
+  head.classList.add("head");
+  list.append(head);
+  for (const session of rest.slice(0, shown)) list.append(row(session, now, far));
+  const left = rest.length - shown;
+  if (left) list.append(fold(Math.min(left, PAGE) + "개 더 보기 · 남은 " + left + "개", false, shown + PAGE));
+  if (shown > 6) list.append(fold("접기", true, 0));
+}
+
+/** The list: the projects on the map, each with its sessions under it; then the projects that are not on it, which
+ *  are looked into where they stand (their sessions are read when one is opened) and put on the map from there. A
+ *  word typed, or a state chosen, narrows it to the sessions that fit, and to the projects the word names. */
 function drawSide() {
   const list = el<HTMLElement>("list");
   const keep = list.scrollTop;
   list.textContent = "";
+  drawChips();
   const now = state.snap!.madeAt;
   const query = state.query.trim().toLowerCase();
-  const all = tops().filter((session) => !query || session.title.toLowerCase().includes(query));
-  for (const [label, activity] of GROUPS) {
-    const mine = all.filter((session) => session.activity === activity).sort((a, b) => b.updatedAt - a.updatedAt);
-    if (!mine.length) continue;
-    const fold = activity === "archived" && !query;
-    const head = h("div", "group" + (fold ? " fold" : ""));
-    head.append(label + (state.bundle && activity === "running" ? " · 내보낼 때" : ""), h("b", "", String(mine.length)));
-    if (fold) {
-      head.append(h("span", "caret", state.archived ? "접기" : "펴기"));
-      head.onclick = () => { state.archived = !state.archived; drawSide(); };
-    }
-    list.append(head);
-    if (fold && !state.archived) continue;
-    if (!many()) {
-      for (const session of mine) list.append(row(session, now));
-      continue;
-    }
-    // with several projects on the map: the sessions of each together, under its name
-    for (const one of projectsOn()) {
-      const theirs = mine.filter((session) => session.projectId === one.id);
-      if (!theirs.length) continue;
-      list.append(h("div", "subgroup", projName(one)));
-      for (const session of theirs) list.append(row(session, now));
+  const typed = plain(state.query.trim());
+  const narrowed = Boolean(typed) || tree.kind !== "all";
+  const wanted = (session: Listed) => fits(session, tree.kind) && (!typed || plain(session.title).includes(typed));
+  /** Whether a project is itself what was typed (its name or folder has it): it is then listed as with nothing typed. */
+  const named = (one: Project) => Boolean(typed) && tree.kind === "all" && findable(one).includes(typed);
+  const label = (text: string, count: number) => {
+    const head = h("div", "group");
+    head.append(text, h("b", "", String(count)));
+    return head;
+  };
+  let shown = 0;
+  const all = tops();
+  // the projects on the map, in the order they were put there
+  for (const one of projectsOn()) {
+    const theirs = many() ? all.filter((session) => session.projectId === one.id) : all;
+    const found = narrowed ? theirs.filter(wanted) : theirs;
+    if (narrowed && !found.length && !named(one)) continue;
+    shown += 1;
+    const asItIs = narrowed && !found.length; // found by its own name: its sessions as they are
+    const open = narrowed || !tree.shut.has(one.id);
+    list.append(projectHead(one, true, open, theirs));
+    if (open) projectBody(list, one, asItIs ? theirs : found, now, undefined, narrowed && !asItIs);
+  }
+  if (!state.alone) {
+    const { near, far, gone, recent } = arrange(state.projects, state.bundle ? [] : chosen, state.projectActivity, Date.now());
+    const section = (one: Project) => {
+      const other = state.bundle ? undefined : others.get(one.id);
+      const read = other?.at ? other.sessions : null;
+      const found = read && narrowed ? read.filter(wanted) : read;
+      const asItIs = narrowed && !found?.length;
+      const open = !state.bundle && (tree.opened.has(one.id) || (narrowed && Boolean(found?.length)));
+      list.append(projectHead(one, false, open, read));
+      if (!open) return;
+      if (!read) list.append(h("div", "none sub", other?.failed ? "읽지 못했습니다: " + other.failed : "세션을 읽는 중…"));
+      else projectBody(list, one, asItIs ? read : found!, now, one, narrowed && !asItIs);
+    };
+    /** Listed in the order given: the ones found from the folders, which the sidebar does not have, under a line that says so. */
+    const inOrder = (part: Project[]) => {
+      let lined = false;
+      for (const one of part) {
+        if (one.found && !lined) {
+          list.append(h("div", "proj-sep proj-beside", "사이드바에 없는 폴더 · 최근에 일한 순"));
+          lined = true;
+        }
+        section(one);
+      }
+    };
+    const goneRow = (one: Project) => {
+      const made = h("div", "ph gone");
+      made.dataset.project = one.id;
+      const name = h("span", "ph-name", one.name);
+      name.title = one.roots.join("\n");
+      const back = h("button", "proj-back", "다시 넣기");
+      back.type = "button";
+      back.onclick = () => void unforget(one.id, null, false, false);
+      made.append(name, back);
+      return made;
+    };
+    if (narrowed) {
+      // every project the word names (the ones taken off the list too), and the ones read that have a session that fits
+      const hit = [...near, ...far, ...(typed && !state.bundle ? gone : [])].filter((one) => named(one) || (!state.bundle && (others.get(one.id)?.sessions ?? []).some(wanted)));
+      if (hit.length) list.append(label("다른 프로젝트", hit.length));
+      for (const one of hit) {
+        shown += 1;
+        if (one.hidden) list.append(goneRow(one));
+        else section(one);
+      }
+    } else {
+      if (near.length + far.length) list.append(label(recent ? "다른 프로젝트 · 최근에 일한 순" : "다른 프로젝트", near.length + far.length));
+      if (recent) for (const one of near) section(one);
+      else inOrder(near);
+      if (far.length) {
+        const fold = h("button", "proj-fold", "프로젝트 " + far.length + "개 더");
+        fold.type = "button";
+        fold.setAttribute("aria-expanded", String(tree.far));
+        fold.onclick = () => { tree.far = !tree.far; drawSide(); };
+        list.append(fold);
+        if (tree.far) inOrder(far);
+      }
+      if (gone.length && !state.bundle) {
+        const fold = h("button", "proj-fold", "목록에서 뺀 프로젝트 " + gone.length + "개");
+        fold.type = "button";
+        fold.setAttribute("aria-expanded", String(showGone));
+        fold.onclick = () => { showGone = !showGone; drawSide(); };
+        list.append(fold);
+        if (showGone) for (const one of gone) list.append(goneRow(one));
+      }
+      if (!state.bundle) {
+        const add = h("button", "proj-add");
+        add.type = "button";
+        add.innerHTML = ICON.plus;
+        add.append(h("span", "", "폴더를 프로젝트로 더하기…"));
+        add.title = "경로를 적어 폴더를 고릅니다. ~는 홈 폴더입니다";
+        add.onclick = (event) => { event.stopPropagation(); openJump("~/"); };
+        list.append(add);
+        if (foundFrom === "folders") list.append(h("p", "proj-note", "Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 프로젝트로 보입니다."));
+      }
+      if (bundles.size) list.append(h("div", "proj-sep", "내보낸 기록"));
+      for (const [id, bundle] of bundles) {
+        const made = h("button", "ph-bundle" + (state.bundle === bundle ? " on" : ""));
+        made.type = "button";
+        made.append(h("span", "proj-title", bundle.snapshot.project.name), h("span", "proj-path", stamp(bundle.madeAt) + "에 내보냄 · 읽기 전용"));
+        made.onclick = () => void showBundle(id);
+        list.append(made);
+      }
     }
   }
   // where the words were said, under the sessions whose names hold them
-  const listed = new Set(tops().map((session) => session.id));
+  const listed = new Set(all.map((session) => session.id));
   const hits = state.hitsFor === query ? state.hits.filter((hit) => listed.has(hit.sessionId)) : [];
   if (hits.length) {
-    const head = h("div", "group");
-    head.append("대화에서 찾은 곳", h("b", "", String(hits.length)));
-    list.append(head);
+    list.append(label("대화에서 찾은 곳", hits.length));
     for (const hit of hits) {
       const made = h("div", "hit");
       made.dataset.id = hit.sessionId;
@@ -166,11 +500,10 @@ function drawSide() {
       list.append(made);
     }
   }
-  if (!all.length && !hits.length) list.append(h("div", "none", query ? "찾는 세션이 없습니다" : "이 프로젝트에는 아직 세션이 없습니다"));
+  if (!shown && !hits.length) list.append(h("div", "none", typed ? "찾는 프로젝트나 세션이 없습니다" : tree.kind !== "all" ? "지금은 그런 세션이 없습니다" : "아직 세션이 없습니다"));
   list.scrollTop = keep;
-  const count = tops().length;
   el<HTMLElement>("foot").textContent = "";
-  const sum = h("span", "", "세션 " + count + "개 중 " + [...state.on].filter((id) => state.sessions.has(id)).length + "개 켬");
+  const sum = h("span", "", "세션 " + all.length + "개 중 " + [...state.on].filter((id) => state.sessions.has(id)).length + "개 켬" + (state.bundle && all.some((session) => session.activity === "running") ? " · 내보낼 때" : ""));
   const notes = state.snap!.notes;
   el<HTMLElement>("foot").append(sum);
   if (notes.length) {
@@ -317,6 +650,7 @@ function drawHubBar() {
 function render() {
   if (!state.snap) return; // nothing read yet (no session anywhere): there is no list or map to draw, and the pane draws itself
   syncComparison();
+  syncAparts();
   drawSide();
   drawIo();
   drawLegend();
@@ -339,6 +673,11 @@ function openChat(id: string, item?: string, span?: Span, atTop = false) {
   if (!state.sessions.has(id)) return;
   if (state.focus !== (owner(id)?.id ?? id)) state.focus = null; // the session looked at alone is looked at no more
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
+  // A session that has a window of its own over the map is shown there.
+  if (showApart({ id, item, span, atTop })) {
+    render();
+    return;
+  }
   // While two sessions are side by side, the left one stays pinned and every other session opens on the right.
   if (state.comparison && id !== state.comparison.pinned) {
     touchDock(id);
@@ -468,10 +807,8 @@ function showNone(looked: Looked[] | null) {
   // with no project, a new session is the first one, begun in a folder chosen in its window
   const can = STARTING.some((client) => state.clients[client]);
   for (const id of ["new-session", "new-float"]) el<HTMLButtonElement>(id).disabled = looked !== null && !can;
+  for (const id of ["find", "jump"]) el<HTMLButtonElement | HTMLInputElement>(id).disabled = looked !== null; // no project: nothing to find or go to
   if (looked === null) return;
-  const button = el<HTMLButtonElement>("project");
-  button.textContent = "프로젝트 없음";
-  button.disabled = true;
   const code = (text: string) => h("code", "", text);
   const where = h("ul");
   for (const one of looked) {
@@ -493,16 +830,11 @@ function showNone(looked: Looked[] | null) {
     elsewhere,
   );
 }
-/** Whether the projects taken off the list are shown at its foot. The git work trees near the home folder, offered to
- *  be put on the list (asked for when the list is first opened). What was typed in the list's box when the folders on
- *  offer were last looked for, and which asking that was. Which of the rows the arrow keys are on. */
+/** Whether the projects taken off the list are shown at its foot. */
 let showGone = false;
-let nearRepos: Folder[] | null = null;
-let offeredFor: string | null = null;
-let offering = 0;
-let picked = -1;
-/** Where the folders on offer are drawn, under the projects: kept from one drawing of the list to the next. */
-const offers = h("div", "proj-more");
+/** The list drawn again after what there is to choose from changed (a project put on it or taken off), once there is
+ *  a map to draw it beside. */
+const drawProjects = () => { if (state.snap) drawSide(); };
 
 /** Take a project off the list. One this screen put there (a folder put on the list here, or a session was begun in
  *  from here) goes: only the note of it, no record is touched. Any other (the Codex sidebar's, or one found from the
@@ -531,7 +863,7 @@ async function forget(id: string) {
   } catch (error) {
     return fail((error as Error).message);
   }
-  drawPicker();
+  drawProjects();
   // a press that was not meant can be undone for a while: from the card that says what was done
   const line = project.kept ? "세션의 기록은 그대로입니다." : (inSidebar(project) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로이고, 목록 아래 '뺀 프로젝트'에서 다시 넣을 수 있습니다.";
   const undo = { label: "되돌리기", run: () => void unforget(id, project.kept ? gone : null, on, alone) };
@@ -550,7 +882,7 @@ async function unforget(id: string, gone: { root: string; at: number }[] | null,
     return;
   }
   if (on && state.projects.some((one) => one.id === id)) await (alone ? show([id]) : withProject(id, true));
-  drawPicker();
+  drawProjects();
 }
 
 /** Put a folder on the list as a project, and show it: the project it is of already when there is one (put back on
@@ -560,8 +892,7 @@ async function addFolder(path: string) {
   try {
     got = await post<{ project: Project; known: boolean; projects: Project[] }>("/api/projects/add", { folder: path });
   } catch (error) {
-    offers.replaceChildren(h("p", "proj-note", (error as Error).message));
-    offeredFor = null; // the next thing typed looks again
+    card("폴더를 프로젝트로 더하지 못했습니다", (error as Error).message);
     return;
   }
   state.projects = got.projects;
@@ -574,227 +905,14 @@ async function addFolder(path: string) {
 const remember = () => { try { localStorage.setItem("cf-last", chosen.join(",")); } catch { /* storage may be shut off */ } };
 const remembered = () => { try { return localStorage.getItem("cf-last") ?? ""; } catch { return ""; } };
 
-/** Words as they are compared in the list's box. A Korean name read from a folder on macOS may have its letters taken
- *  apart (NFD) while the same name typed has them whole (NFC): both are made whole. */
-const plain = (text: string) => text.normalize("NFC").toLowerCase();
-/** What a project is found by in the list's box: its name, and its folders as they are and with the home folder as ~. */
-const findable = (one: Project) => plain([one.name, ...one.roots, ...one.roots.map((root) => root.replace(/^\/(?:Users|home)\/[^/]+/, "~"))].join("\n"));
-const folderName = (one: Folder) => one.path.split("/").pop() || one.shown;
-
-/** The button that says which projects are on the map, and the list they are chosen from. A press on a name shows
- *  that project alone; a press on the box before it puts it on the map beside what is there, or takes it off; a press
- *  on the × after it takes it off the list. The box at the top of the list narrows it, and finds folders to put on it. */
-function drawPicker() {
-  const button = el<HTMLButtonElement>("project");
-  const on = state.bundle ? [state.bundle.snapshot.project] : chosen.map((id) => state.projects.find((one) => one.id === id)).filter((one): one is Project => Boolean(one));
-  button.textContent = "";
-  button.append(h("span", "proj-name", on.map((one) => (state.bundle ? one.name : projName(one))).join(" + ") || "프로젝트"));
-  if (on.length > 1) button.append(h("b", "proj-count", String(on.length)));
-  if (!state.alone) {
-    const caret = h("span", "proj-caret");
-    caret.innerHTML = CARET;
-    button.append(caret);
-  }
-  button.title = on.map((one) => one.name + " · " + one.roots.join(", ")).join("\n");
-  button.disabled = state.alone; // the record in the page is all there is
-  const list = el<HTMLElement>("project-list");
-  list.textContent = "";
-  if (state.alone) return;
-  if (!state.bundle) list.append(h("div", "proj-hint", "이름을 누르면 그 프로젝트만 봅니다. 앞의 네모는 지금 지도에 함께 올리고, 뒤의 ×는 목록에서 뺍니다." + (foundFrom === "folders" ? " Codex 앱의 프로젝트가 없어서, 세션이 일한 폴더를 최근 순으로 보입니다." : "")));
-  if (!state.bundle && !touring()) {
-    const active = activeProjects(state.projects, 5);
-    if (active.length >= 2) {
-      const allBtn = h("button", "proj-active-btn");
-      allBtn.type = "button";
-      allBtn.textContent = "활성 프로젝트 한눈에 보기 (" + active.length + "개)";
-      allBtn.title = active.map((one) => one.name).join(", ");
-      allBtn.onclick = () => void show(active.map((one) => one.id));
-      list.append(allBtn);
-    }
-  }
-  // the ones on the map first, in the order they were put there; then the rest, as the Codex sidebar has them (or,
-  // found from the folders, the one worked in last first); then, under a line that says so, the ones found from the
-  // folders that the sidebar does not have, the one worked in last first; the ones taken off the list at its foot
-  const rest = state.bundle ? [] : state.projects.filter((one) => !chosen.includes(one.id) && !one.hidden);
-  const listed = state.bundle ? state.projects : [...on, ...rest.filter((one) => !one.found)];
-  const beside = rest.filter((one) => one.found);
-  const rowOf = (one: Project) => {
-    const here = !state.bundle && chosen.includes(one.id);
-    const row = h("div", "proj-row" + (here ? " on" : ""));
-    row.dataset.find = findable(one);
-    const box = h("button", "proj-with");
-    box.setAttribute("role", "checkbox");
-    box.setAttribute("aria-checked", String(here));
-    box.setAttribute("aria-label", one.name + (here ? " 지도에서 내리기" : " 지도에 함께 올리기"));
-    box.title = here ? (chosen.length > 1 ? "지도에서 내리기" : "지금 보는 프로젝트입니다") : "지도에 함께 올리기";
-    box.disabled = here && chosen.length < 2;
-    box.onclick = () => void (state.bundle ? show([one.id]) : withProject(one.id, !here));
-    const only = h("button", "proj-only");
-    only.dataset.pick = "";
-    only.append(h("span", "proj-title", one.name), h("span", "proj-path", shortPath(one.roots[0] ?? "")));
-    only.title = one.roots.join("\n");
-    only.onclick = () => void show([one.id]);
-    row.append(box, only);
-    if (!state.bundle) {
-      const drop = h("button", "proj-drop");
-      drop.type = "button";
-      drop.innerHTML = ICON.close;
-      drop.title = one.kept ? "목록에서 빼기. 이 화면에서 더한 프로젝트이고, 세션의 기록은 그대로입니다" : "목록에서 빼기. 이 목록에서만 빠지고 " + (inSidebar(one) ? "Codex 앱의 사이드바와 " : "") + "세션의 기록은 그대로입니다";
-      drop.setAttribute("aria-label", one.name + " 목록에서 빼기");
-      drop.onclick = () => void forget(one.id);
-      row.append(drop);
-    }
-    return row;
-  };
-  for (const one of listed) list.append(rowOf(one));
-  if (beside.length) list.append(h("div", "proj-sep proj-beside", "사이드바에 없는 폴더 · 최근에 일한 순"));
-  for (const one of beside) {
-    const row = rowOf(one);
-    row.dataset.beside = "";
-    list.append(row);
-  }
-  const gone = state.bundle ? [] : state.projects.filter((one) => one.hidden);
-  if (gone.length) {
-    const fold = h("button", "proj-fold", "목록에서 뺀 프로젝트 " + gone.length + "개");
-    fold.type = "button";
-    fold.setAttribute("aria-expanded", String(showGone));
-    fold.onclick = () => { showGone = !showGone; drawPicker(); };
-    list.append(fold);
-  }
-  for (const one of gone) {
-    const row = h("div", "proj-row gone");
-    row.dataset.find = findable(one);
-    row.dataset.gone = "";
-    const name = h("div", "proj-only");
-    name.append(h("span", "proj-title", one.name), h("span", "proj-path", shortPath(one.roots[0] ?? "")));
-    name.title = one.roots.join("\n");
-    const back = h("button", "proj-back", "다시 넣기");
-    back.type = "button";
-    back.dataset.pick = "";
-    back.onclick = () => void unforget(one.id, null, false, false);
-    row.append(name, back);
-    list.append(row);
-  }
-  if (!state.bundle) list.append(offers);
-  if (bundles.size) list.append(h("div", "proj-sep", "내보낸 기록"));
-  for (const [id, bundle] of bundles) {
-    const row = h("div", "proj-row" + (state.bundle === bundle ? " on" : ""));
-    const only = h("button", "proj-only");
-    only.dataset.pick = "";
-    only.append(h("span", "proj-title", bundle.snapshot.project.name), h("span", "proj-path", stamp(bundle.madeAt) + "에 내보냄 · 읽기 전용"));
-    only.onclick = () => void showBundle(id);
-    row.append(only);
-    list.append(row);
-  }
-  narrow();
-}
-
-/** The list narrowed to what is typed in its box: the projects whose name or folder has it (the ones taken off the
- *  list too), and the folders that may be put on it. */
-function narrow() {
-  const typed = plain(el<HTMLInputElement>("project-find").value.trim());
-  const list = el<HTMLElement>("project-list");
-  for (const row of list.querySelectorAll<HTMLElement>(".proj-row[data-find]")) row.hidden = typed ? !row.dataset.find!.includes(typed) : row.dataset.gone !== undefined && !showGone;
-  for (const part of list.querySelectorAll<HTMLElement>(".proj-hint, .proj-fold")) part.hidden = Boolean(typed);
-  // (the line over the ones found from the folders stays while any of them does)
-  const besideLine = list.querySelector<HTMLElement>(".proj-beside");
-  if (besideLine) besideLine.hidden = ![...list.querySelectorAll<HTMLElement>(".proj-row[data-beside]")].some((row) => !row.hidden);
-  void offer();
-  pick(0);
-}
-
-/** The folders that may be put on the list, for what is typed in its box. A way (~/… or /…): the folders in the folder
- *  it names that begin with what follows its last /, and that folder itself. A word: the git work trees near the home
- *  folder whose name or folder has it. Nothing: the way to begin. */
-async function offer() {
-  const find = el<HTMLInputElement>("project-find");
-  const typed = find.value.trim();
-  if (state.bundle || typed === offeredFor) return;
-  offeredFor = typed;
-  const asked = ++offering;
-  const rows: HTMLElement[] = [];
-  if (!typed) {
-    const begin = addRow("폴더를 프로젝트로 더하기…", "", () => { find.value = "~/"; narrow(); find.focus(); });
-    begin.title = "경로를 적어 폴더를 고릅니다. ~는 홈 폴더입니다";
-    rows.push(begin);
-  } else if (/^[~/]/.test(typed)) {
-    const cut = typed.lastIndexOf("/");
-    const start = plain(typed.slice(cut + 1));
-    let got: Folders;
-    try {
-      got = await call<Folders>("/api/folders?path=" + encodeURIComponent(cut < 0 ? typed : typed.slice(0, cut + 1)));
-    } catch (error) {
-      if (asked === offering) offers.replaceChildren(h("p", "proj-note", (error as Error).message));
-      return;
-    }
-    if (asked !== offering) return;
-    rows.push(h("div", "proj-sep", "폴더"));
-    if (!start) rows.push(addRow("이 폴더를 프로젝트로", got.shown, () => void addFolder(got.path)));
-    const inside = got.folders.filter((one) => plain(folderName(one)).startsWith(start)).slice(0, 50);
-    for (const one of inside) {
-      // a press goes into the folder (it is typed in the box); its own button puts it on the list
-      const row = h("div", "proj-row");
-      const into = h("button", "proj-into");
-      into.type = "button";
-      into.dataset.pick = "";
-      into.title = one.shown + " 안으로";
-      into.append(h("span", "proj-title", folderName(one)));
-      if (one.git) into.append(h("span", "proj-git", "git"));
-      into.onclick = () => { find.value = one.shown + "/"; narrow(); find.focus(); };
-      const add = h("button", "proj-back", "더하기");
-      add.type = "button";
-      add.title = one.shown + " 폴더를 프로젝트로 더합니다";
-      add.onclick = () => void addFolder(one.path);
-      row.append(into, add);
-      rows.push(row);
-    }
-    if (got.shut) rows.push(h("p", "proj-note", "이 폴더를 읽지 못했습니다. macOS에서는 서버를 띄운 앱(터미널이나 node)에 이 폴더를 볼 권한이 있어야 합니다."));
-    else if (!inside.length) rows.push(h("p", "proj-note", start ? "‘" + start + "’(으)로 시작하는 폴더가 없습니다." : "안에 폴더가 없습니다."));
-  } else {
-    // (the folders of projects on the list are not offered again)
-    const roots = new Set(state.projects.flatMap((one) => one.roots));
-    const word = plain(typed);
-    const near = (nearRepos ?? []).filter((one) => !roots.has(one.path) && plain(folderName(one) + "\n" + one.shown).includes(word));
-    if (near.length) rows.push(h("div", "proj-sep", "더할 수 있는 git 저장소"));
-    for (const one of near) rows.push(addRow(folderName(one), one.shown, () => void addFolder(one.path)));
-  }
-  offers.replaceChildren(...rows);
-  pick(Math.max(picked, 0));
-}
-
-/** A row offering a folder (or the way to one) to be put on the list. */
-function addRow(title: string, path: string, run: () => void): HTMLElement {
-  const row = h("button", "proj-add");
-  row.type = "button";
-  row.dataset.pick = "";
-  row.innerHTML = ICON.plus;
-  row.append(h("span", "proj-title", title));
-  if (path) {
-    row.append(h("span", "proj-path", path));
-    row.title = path + " 폴더를 프로젝트로 더합니다";
-  }
-  row.onclick = run;
-  return row;
-}
-
-/** Put the arrow keys' mark on one of the rows that can be chosen (counted round), and bring it into view. */
-function pick(index: number) {
-  const list = el<HTMLElement>("project-list");
-  for (const one of list.querySelectorAll(".picked")) one.classList.remove("picked");
-  const rows = [...list.querySelectorAll<HTMLElement>("[data-pick]")].filter((one) => one.offsetParent !== null);
-  picked = rows.length ? (index + rows.length) % rows.length : -1;
-  rows[picked]?.classList.add("picked");
-  rows[picked]?.scrollIntoView({ block: "nearest" });
-}
-
 /** Show these projects and nothing else, as when the screen is opened on them. */
 async function show(ids: string[]) {
-  el<HTMLElement>("project-menu").hidden = true;
+  closeJump(false);
   const before = { bundle: state.bundle, chosen };
   state.bundle = null;
   chosen = ids;
   address();
-  drawPicker();
+  drawProjects();
   try {
     await load(ids.join(","));
   } catch {
@@ -802,7 +920,7 @@ async function show(ids: string[]) {
     state.bundle = before.bundle;
     chosen = before.chosen;
     address();
-    drawPicker();
+    drawProjects();
   }
 }
 
@@ -810,9 +928,9 @@ async function show(ids: string[]) {
 async function showBundle(id: string) {
   const bundle = bundles.get(id);
   if (!bundle) return;
-  el<HTMLElement>("project-menu").hidden = true;
+  closeJump(false);
   state.bundle = bundle;
-  drawPicker();
+  drawProjects();
   await load(id); // answered by the bundle itself: no server is asked
 }
 
@@ -833,13 +951,13 @@ async function withProject(id: string, on: boolean): Promise<boolean> {
   const before = chosen;
   chosen = next;
   address();
-  drawPicker();
+  drawProjects();
   try {
     await load(next.join(","), "widen", on ? id : undefined);
   } catch {
     chosen = before; // it could not be read: the map stays as it was
     address();
-    drawPicker();
+    drawProjects();
     return false;
   }
   return true;
@@ -898,8 +1016,8 @@ let asked = 0; // counts the projects asked for: the answer for one asked for ea
 async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", added?: string) {
   const again = how === "again";
   const turn = again ? asked : ++asked;
-  // a project read for the first time can take some seconds: the button that names the projects says it is being read
-  const button = el<HTMLElement>("project");
+  // a project read for the first time can take some seconds: the head of the list says it is being read
+  const button = el<HTMLElement>("side");
   if (!again) button.classList.add("busy");
   let snap: Snapshot;
   try {
@@ -916,6 +1034,8 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
   state.snap = snap;
   state.sessions = new Map(snap.sessions.map((session) => [session.id, session]));
   state.graph = buildGraph(snap);
+  // (a project on the map is read with the map: what the list read of it while it was off is let go)
+  if (!state.bundle) for (const one of chosen) { others.delete(one); tree.opened.delete(one); }
   if (how === "widen") widen(added);
   if (how === "fresh") {
     endComparison(true);
@@ -930,6 +1050,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
     state.query = "";
     state.hits = [];
     state.hitsFor = "";
+    tree.kind = "all";
     el<HTMLInputElement>("find").value = "";
     el<HTMLElement>("chat").hidden = true;
     // an exported record opens the way it was when it was exported, the same for everyone who opens it
@@ -1114,6 +1235,7 @@ function theme(next?: "light" | "dark") {
   document.documentElement.dataset.theme = wanted ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   frame();
   syncComparison();
+  syncAparts();
 }
 /** The bar over the app's own window takes the colour of what lies under it. */
 function frame() {
@@ -1291,7 +1413,7 @@ function wireUpdate() {
   icon("refresh", ICON.refresh);
   icon("new-float", ICON.fresh);
   icon("tour", ICON.help);
-  el<HTMLElement>("new-session").innerHTML = ICON.fresh + "<span>새 세션</span>";
+  icon("new-session", ICON.fresh);
   el<HTMLElement>("new-session").onclick = openNew;
   el<HTMLElement>("new-float").onclick = openNew;
 
@@ -1316,54 +1438,34 @@ function wireUpdate() {
   el<HTMLElement>("tidy").innerHTML = ICON.tidy + "<span>자동 배치</span>";
   el<HTMLElement>("tidy").onclick = tidyMap;
 
-  // which projects are on the map
-  const picker = el<HTMLElement>("project-menu");
-  el<HTMLElement>("project").onclick = (event) => {
-    event.stopPropagation();
-    picker.hidden = !picker.hidden;
-    el<HTMLElement>("project").setAttribute("aria-expanded", String(!picker.hidden));
-    if (picker.hidden) return;
-    // it opens as it was first: the whole list, from its top, ready to be typed in
-    showGone = false;
-    offeredFor = null;
-    find.value = "";
-    drawPicker();
-    picker.scrollTop = 0;
-    find.focus();
-    if (!nearRepos && !state.bundle) {
-      void call<{ near?: Folder[] }>("/api/folders").then((got) => {
-        nearRepos = got.near ?? [];
-        offeredFor = null;
-        void offer();
-      }).catch(() => {});
-    }
-  };
-  picker.onclick = (event) => event.stopPropagation();
-  const find = el<HTMLInputElement>("project-find");
-  find.oninput = narrow;
-  find.onkeydown = (event) => {
-    if (event.isComposing) return; // a Korean word still being put together
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      pick(picked + (event.key === "ArrowDown" ? 1 : -1));
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      el<HTMLElement>("project-list").querySelector<HTMLElement>(".picked")?.click();
-    }
-  };
+  // the box that goes to any project or session
+  wireJump({
+    chosen: () => chosen,
+    others: () => others,
+    warm: () => void warm(),
+    show,
+    withProject,
+    addFolder,
+    putBack: (id) => unforget(id, null, false, false),
+    active: () => (touring() ? [] : activeProjects(state.projects, 5)),
+    bundles: () => bundles,
+    showBundle,
+    shortPath,
+    stamp,
+  });
 
   // exporting, and opening what was exported
   const menu = el<HTMLElement>("io-menu");
   const bells = el<HTMLElement>("notify-menu");
   const app = el<HTMLElement>("install-menu");
-  el<HTMLElement>("io").onclick = (event) => { event.stopPropagation(); picker.hidden = true; bells.hidden = true; app.hidden = true; menu.hidden = !menu.hidden; };
-  el<HTMLElement>("notify").onclick = (event) => { event.stopPropagation(); picker.hidden = true; menu.hidden = true; app.hidden = true; bells.hidden = !bells.hidden; };
+  el<HTMLElement>("io").onclick = (event) => { event.stopPropagation(); bells.hidden = true; app.hidden = true; menu.hidden = !menu.hidden; };
+  el<HTMLElement>("notify").onclick = (event) => { event.stopPropagation(); menu.hidden = true; app.hidden = true; bells.hidden = !bells.hidden; };
   bells.onclick = (event) => event.stopPropagation();
   wireBell();
-  wireApp(() => { menu.hidden = true; picker.hidden = true; bells.hidden = true; });
+  wireApp(() => { menu.hidden = true; bells.hidden = true; });
   wireUpdate();
   menu.onclick = (event) => event.stopPropagation();
-  document.addEventListener("click", () => { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; });
+  document.addEventListener("click", () => { menu.hidden = true; bells.hidden = true; app.hidden = true; });
   // whether the name of this machine's user is covered in what is exported, and which words besides: kept for the next time
   const mask = el<HTMLInputElement>("mask");
   const words = el<HTMLInputElement>("mask-words");
@@ -1421,7 +1523,10 @@ function wireUpdate() {
   el<HTMLElement>("fit").onclick = fitMap;
   el<HTMLElement>("zoom-in").onclick = () => stepZoom(1);
   el<HTMLElement>("zoom-out").onclick = () => stepZoom(-1);
-  el<HTMLElement>("refresh").onclick = () => void load(project, "again").catch(() => {});
+  el<HTMLElement>("refresh").onclick = () => {
+    void load(project, "again").catch(() => {});
+    for (const id of tree.opened) void readOther(id, true); // and the projects looked into where they stand in the list
+  };
   el<HTMLElement>("theme").onclick = () => theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
   // What there is to choose from, and what the address asks for: a project (its id, its name or a folder of it), or
@@ -1476,7 +1581,6 @@ function wireUpdate() {
     }
     showNone(null);
     chosen = first.map((one) => one.id);
-    drawPicker();
     await load(chosen.join(","));
     remember();
     if (opening && state.sessions.has(opening.id)) {
@@ -1507,12 +1611,14 @@ function wireUpdate() {
       window.setTimeout(resolve, began ? 1000 : 4000);
     });
   }
+  window.setTimeout(() => void warm(), 1500); // behind the first map: the projects worked in lately, for the list
   let timer = 0;
   window.addEventListener("resize", () => { clearTimeout(timer); timer = window.setTimeout(render, 120); });
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if ((event.target as Element | null)?.closest?.(".xterm")) return;
-    if (!menu.hidden || !picker.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; picker.hidden = true; bells.hidden = true; app.hidden = true; }
+    if (jumping()) closeJump();
+    else if (!menu.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; bells.hidden = true; app.hidden = true; }
     else if (state.comparison && state.trace?.shown) {
       state.trace = null;
       render();
@@ -1541,6 +1647,8 @@ function wireUpdate() {
   window.setInterval(() => {
     beat += 1;
     if (state.bundle) return; // an exported record does not change
+    // (every half minute while the page is in view: which projects there are, and which of them were worked in since)
+    if (beat % 5 === 2 && document.visibilityState === "visible" && !net.down) void lookAround();
     const busy = state.snap?.sessions.some((session) => session.activity === "running");
     // (and at every beat while the server does not answer, so that the screen is itself again soon after the server is)
     if (net.down || (document.visibilityState === "visible" && (beat % 5 === 0 || (!state.live && (state.snap?.waiting?.length || (busy && beat % 2 === 0)))))) void load(project, "again").catch(() => {});

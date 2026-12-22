@@ -5,6 +5,7 @@
 // split into sessions, and then this one. Each step says what to do and what it shows; what to use is ringed and the
 // rest of the screen dimmed a little. Nothing is locked: the map can be moved and zoomed and other tiles opened, and
 // the step looks at the screen as it is to say what to do next.
+import { JUMP_KEYS } from "./jump.ts";
 import { call, el, h, post } from "./state.ts";
 
 type Name = "topic" | "data" | "design" | "draftA" | "draftB" | "draftC" | "draftD" | "chatgpt";
@@ -169,7 +170,12 @@ function walk(story: Story, from: number): void {
   const carrying = () => document.body.classList.contains("carrying");
   /** The lines from draft A to the sessions the tour begins from it (a fork, and a new Codex session). */
   const madeFromA = () => [...document.querySelectorAll<HTMLElement>('#world .pill[data-a="' + ids.draftA + '"]')].filter((line) => !known.has(line.dataset.b ?? "")).length;
-  const onProject = () => (el<HTMLElement>("project").textContent ?? "").includes(story.project) && document.querySelectorAll("#world .tile").length >= known.size;
+  /** Whether the story's project is the one on the map, by itself, with its sessions on. */
+  const onProject = () => {
+    const on = [...document.querySelectorAll("#list .ph.on .ph-name")];
+    return on.length === 1 && (on[0].textContent ?? "").includes(story.project) && document.querySelectorAll("#world .tile").length >= known.size;
+  };
+  const jumpOpen = () => !el<HTMLElement>("jump-veil").hidden;
 
   /** Whether all of a place is in sight on the map. */
   function seen(box: Box | null): boolean {
@@ -252,24 +258,24 @@ function walk(story: Story, from: number): void {
     const box = boxOf(one(".lane-playhead"));
     return box ? { x: box.x - 9, y: box.y, w: box.w + 18, h: box.h } : null;
   }
-  const projectRow = () => [...document.querySelectorAll("#project-list .proj-row")].find((row) => (row.textContent ?? "").includes(story.project))?.querySelector(".proj-only");
+  const projectRow = () => [...document.querySelectorAll("#jump-list .jump-row.project")].find((row) => (row.textContent ?? "").includes(story.project));
   const look = (box: Box | null, label: string): Hint => ({ kind: "look", box, label });
 
   const steps: Step[] = [
     {
       say: "맥락 흐름 화면입니다",
-      why: "왼쪽은 세션 목록, 가운데는 세션 사이로 맥락이 움직인 길을 그린 지도입니다. 지도의 타일을 누르면 오른쪽에 그 세션의 대화창이 열리고, 지도 오른쪽 위 ‘시간 흐름’을 누르면 아래에 세션들이 언제 무엇을 했는지 펼쳐집니다. 지금은 둘러보기가 만든 예시 기록을 보고 있습니다.",
+      why: "왼쪽은 프로젝트와 그 세션의 목록, 가운데는 세션 사이로 맥락이 움직인 길을 그린 지도입니다. 지도의 타일을 누르면 오른쪽에 그 세션의 대화창이 열리고, 지도 오른쪽 위 ‘시간 흐름’을 누르면 아래에 세션들이 언제 무엇을 했는지 펼쳐집니다. 지금은 둘러보기가 만든 예시 기록을 보고 있습니다.",
       look: true, done: (step) => Boolean(step.seen), show: () => look(null, ""),
     },
     {
-      say: "왼쪽 위의 프로젝트 이름을 누르세요",
-      why: "맥락 흐름은 Codex, Claude Code, Gemini CLI가 남긴 기록을 작업 폴더(프로젝트)별로 모아 그립니다. 지금은 다른 프로젝트가 열려 있습니다.",
-      done: () => !el<HTMLElement>("project-menu").hidden || onProject(), show: () => press(boxOf(el("project")), "프로젝트 고르기"),
+      say: "왼쪽 위의 ‘" + JUMP_KEYS + "’ 단추를 누르세요",
+      why: "맥락 흐름은 Codex, Claude Code, Gemini CLI가 남긴 기록을 작업 폴더(프로젝트)별로 모아 그립니다. 지금은 다른 프로젝트가 지도에 있습니다. 이 단추(자판으로는 " + JUMP_KEYS + ")는 이름을 쳐서 어느 프로젝트나 세션으로든 바로 가는 칸을 엽니다. 왼쪽 목록에서 프로젝트 줄을 눌러 펴 보거나 ‘지도’ 단추로 함께 올릴 수도 있습니다.",
+      done: () => jumpOpen() || onProject(), show: () => press(boxOf(el("jump")), "바로 가기"),
     },
     {
       say: "‘" + story.project + "’ 프로젝트를 누르세요",
       why: "방금 Claude와 ChatGPT에서 일을 나눠 맡긴 프로젝트입니다. 세 앱에 흩어진 세션 여덟 개가 한 지도에 올라옵니다.",
-      done: onProject, show: () => (el<HTMLElement>("project-menu").hidden ? press(boxOf(el("project")), "프로젝트 고르기", "먼저 왼쪽 위의 프로젝트 이름을 누르세요") : press(boxOf(projectRow()), "누르기")),
+      done: onProject, show: () => (jumpOpen() ? press(boxOf(projectRow()), "누르기") : press(boxOf(el("jump")), "바로 가기", "먼저 왼쪽 위의 ‘" + JUMP_KEYS + "’ 단추를 누르세요")),
     },
     {
       say: "타일 하나가 세션 하나입니다",

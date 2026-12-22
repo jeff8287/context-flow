@@ -67,6 +67,10 @@ export interface Session {
   counts: { prompts: number; answers: number; changes: number };
 }
 
+/** A session as a list names it: what it is called and what it is doing, without what it said. The screen's list shows
+ *  the sessions of a project that is not on the map by these. */
+export type SessionHead = Pick<Session, "id" | "client" | "projectId" | "title" | "activity" | "needs" | "updatedAt" | "orca">;
+
 /** A worktree Orca made for a task: its folder, the name the person gave it (or Orca gave it after its branch), the
  *  comment and the branch Orca keeps for it, and the issues and pull requests linked to it, as the screen says them. Of
  *  a worktree removed since, only the folder and the name are known. */

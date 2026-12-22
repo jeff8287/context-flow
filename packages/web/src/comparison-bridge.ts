@@ -26,6 +26,8 @@ export interface ComparisonPane {
   disposeTerminal(id: string): void;
   view(): ComparisonViewState | undefined;
   basketChanged(): void;
+  /** The chat is folded out of sight: what was being spoken into its box is listened to no longer. */
+  hush(): void;
 }
 
 export interface ComparisonLink {

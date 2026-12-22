@@ -1,10 +1,12 @@
 // Floating, draggable, resizable, minimizable session window manager and bottom session dock.
 // Keeps the 2D multi-project map full-width behind floating windows, while automatically yielding to
 // right-docked mode during the guided tour, exported bundles, or narrow viewports.
+import { canApart, openApart, syncAparts } from "./apart.ts";
 import { act, CLIENT, el, h, ICON, many, owner, projName, state } from "./state.ts";
 import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
 import { dockSlot } from "./comparison-bridge.ts";
+import { stopDictation } from "./dictate.ts";
 import { closeBeside, disposeComparisonTerminal, focusBeside, focusComparison, hasComparisonTerminal, initComparison, syncComparison, toggleComparison } from "./comparison.ts";
 
 const MODE_KEY = "cf-chat-mode";
@@ -17,6 +19,7 @@ const MIN_H = 320;
 const WIN_ICON = {
   float: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2.5"/><rect x="7" y="7" width="8" height="7" rx="1.5" fill="var(--surface)"/></svg>',
   dock: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M12.5 3.5v13"/></svg>',
+  apart: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="10" rx="2"/><path d="M8 4h7a2 2 0 0 1 2 2v7"/></svg>',
   compare: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4" width="6" height="12" rx="1.5"/><rect x="11.5" y="4" width="6" height="12" rx="1.5"/></svg>',
   wide: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4h3.5v3.5M7.5 16H4v-3.5M16 4l-4.5 4.5M4 16l4.5-4.5"/></svg>',
   min: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 14h10"/></svg>',
@@ -220,6 +223,16 @@ export function syncWindowChrome(head: HTMLElement) {
     wrap.append(compare);
   }
 
+  if (canCompare && !state.comparison && !state.embedded && canApart()) {
+    const apart = h("button", "icon win-btn");
+    apart.type = "button";
+    apart.innerHTML = WIN_ICON.apart;
+    apart.title = "따로 뜨는 창으로 떼어 두기 (다른 세션을 함께 열 수 있습니다)";
+    apart.setAttribute("aria-label", apart.title);
+    apart.onclick = () => { if (state.open) openApart(state.open); };
+    wrap.append(apart);
+  }
+
   if (floating) {
     const wideBtn = h("button", "icon win-btn");
     wideBtn.type = "button";
@@ -272,8 +285,10 @@ export function toggleWide() {
 export function minimizeChat() {
   const pane = el<HTMLElement>("chat");
   if (pane.hidden) return;
+  stopDictation(); // (its box is out of sight: nothing is listened for behind it)
   state.minimized = true;
   syncWindowMode();
+  syncAparts(); // (windows stood side by side take the room it leaves)
   if (state.comparison?.beside && !state.comparison.besideMinimized) focusBeside();
 }
 
@@ -285,6 +300,7 @@ export function restoreChat(id = state.open) {
   state.minimized = false;
   focusComparison("pinned");
   syncWindowMode();
+  syncAparts();
   const pane = el<HTMLElement>("chat");
   if (state.tab === "terminal") focusTerminal(state.open);
   else {

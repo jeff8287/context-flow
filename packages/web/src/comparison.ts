@@ -3,6 +3,7 @@
 import type { Snapshot } from "../../core/src/model.ts";
 import { drawChat, refreshComparisonControls } from "./chat.ts";
 import { COMPARISON_QUERY, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
+import { connectApart } from "./apart.ts";
 import { startCarry, type Spec } from "./drag.ts";
 import { act, el, h, ICON, keepBasket, onBasketEdited, projName, state, top } from "./state.ts";
 import { touring } from "./tour.ts";
@@ -172,6 +173,7 @@ export function focusBeside() {
 export function minimizeBeside() {
   const pair = state.comparison;
   if (!pair?.beside) return;
+  companion?.hush(); // (its box is out of sight: nothing is listened for behind it)
   pair.besideMinimized = true;
   pair.focus = "pinned";
   syncComparison();
@@ -258,6 +260,8 @@ export function initComparison(dock: (slot: number) => void) {
     });
   });
   (window as ComparisonWindow).connectContextFlowPane = (source, pane) => {
+    const apart = connectApart(source, pane, dock); // a session's own window over the map
+    if (apart) return apart;
     if (source !== frame?.contentWindow) return undefined;
     companion = pane;
     sentSnapshot = null;
