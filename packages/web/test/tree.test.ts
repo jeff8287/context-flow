@@ -27,9 +27,13 @@ test("before a project's fold stand the sessions at work, the ones kept in sight
   // a fold that would hide one or two rows hides none, unless they were put away
   assert.deepEqual(ids(shownFirst([session("a", "idle", 1), session("b", "idle", 4), session("c", "idle", 3), session("d", "idle", 2)], () => false).rest), []);
   assert.deepEqual(ids(shownFirst([session("a", "waiting", 1), session("f", "archived", 9)], () => false).rest), ["f"]);
-  // every session at work is shown, however many
+  // every session at work is shown, however many, and the three that moved last with them
   const busy = Array.from({ length: 11 }, (_, at) => session("r" + at, "running", at));
-  assert.equal(shownFirst([...busy, ...waiting], () => false).first.length, 11);
+  assert.deepEqual(ids(shownFirst([...busy, ...waiting], () => false).first.slice(11)), ["w0", "w1", "w2"]);
+  // a map that fills the rows by itself does not put a talk just begun elsewhere behind the fold
+  const mapped = Array.from({ length: 8 }, (_, at) => session("m" + at, "waiting", at));
+  const begun = shownFirst([...mapped, session("begun", "waiting", 200), ...waiting], (id) => id.startsWith("m"));
+  assert.deepEqual([ids(begun.first).slice(0, 3), begun.first.length, ids(begun.rest).includes("begun")], [["begun", "w0", "w1"], 11, false]);
 });
 
 test("while the projects off the map are few they are listed as given; once they are many, the ones worked in lately first", () => {
