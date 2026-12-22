@@ -12,8 +12,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { geminiHome } from "./gemini.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
-import type { Item, Project, Session } from "./model.ts";
-import { ms, oneLine } from "./util.ts";
+import type { Item, Project, Session, Step } from "./model.ts";
+import { ms, oneLine, stepWords } from "./util.ts";
 import { ofProject } from "./worktrees.ts";
 
 export function antigravityHome(): string {
@@ -92,6 +92,8 @@ const whole = (value: number | Uint8Array | undefined) => (typeof value === "num
  *  was refused. One left asked by a client that died stays so, until its conversation is opened again (then it is 6). */
 const STEP = { userInput: 14, plannerResponse: 15, systemMessage: 101, toolCall: 132 } as const;
 const STATUS = { done: 3, asked: 9 } as const;
+/** How a call came out: done, called off, or failed (a refusal is told so too). Any other is under way. */
+const AGY_STATE: Record<number, Step["state"]> = { 3: "done", 6: "cut", 7: "failed" };
 /** FileEdit: kind 1 made the file, 3 changed it; each line of its diff says 1 inserted, 2 deleted, 3 unchanged. */
 const FILE_EDIT = "type.googleapis.com/exa.cortex.core.tools.FileEdit";
 const LINE_SIGN: Record<number, string> = { 1: "+", 2: "-", 3: " " };
@@ -228,6 +230,39 @@ function readConversation(home: string, summary: Summary, cwd: string, client: A
   } finally {
     db?.close();
   }
+}
+
+/** The steps of a conversation (the tools it called), by the turn they were taken in: the turn is known by its user
+ *  input, as in readConversation. A call says what was called in 5.4: its name in 5.4.2, what it was given in 5.4.3. */
+export function agySteps(id: string, home: string): { turns: Map<string, Step[]>; current: string | null } {
+  const turns = new Map<string, Step[]>();
+  let current: string | null = null;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(join(home, "conversations", id + ".db"), { readOnly: true });
+    for (const row of db.prepare("select idx, step_type, status, step_payload from steps where step_type in (?, ?) order by idx").iterate(STEP.userInput, STEP.toolCall) as Iterable<{ idx: number; step_type: number; status: number; step_payload: Uint8Array | null }>) {
+      if (!row.step_payload) continue;
+      try {
+        const own = text(pick(row.step_payload, 5, 35)) || id + "-" + row.idx;
+        if (row.step_type === STEP.userInput) {
+          current = own;
+          continue;
+        }
+        if (!current) continue;
+        let given: unknown = text(pick(row.step_payload, 5, 4, 3));
+        try {
+          given = JSON.parse(given as string);
+        } catch { /* it was given words */ }
+        const step: Step = { id: own, name: text(pick(row.step_payload, 5, 4, 2)).slice(0, 40) || "도구", what: stepWords(given), state: AGY_STATE[row.status] ?? "running", at: stepTime(row.step_payload) };
+        const list = turns.get(current);
+        if (list) list.push(step);
+        else turns.set(current, [step]);
+      } catch { /* a step of another make */ }
+    }
+  } catch { /* gone, or busy */ } finally {
+    db?.close();
+  }
+  return { turns, current };
 }
 
 /** Whether a conversation of the list is kept here, as steps or in the old encrypted form. */

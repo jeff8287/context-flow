@@ -39,6 +39,19 @@ export function oneLine(text: string, room: number): string {
   return flat.length <= room ? flat : flat.slice(0, room - 1) + "…";
 }
 
+// (what a step says of itself in words comes before the command it runs: it is what a person reads. In small letters:
+// the clients spell these each their own way, as command, CommandLine or TargetFile)
+const STEP_KEYS = ["description", "toolsummary", "command", "commandline", "cmd", "file_path", "path", "absolutepath", "targetfile", "pattern", "query", "url", "prompt", "skill", "subject"];
+
+/** What a step is about, in a line: what it says of itself or the file it is at, else the first words given to it. */
+export function stepWords(input: unknown): string {
+  if (typeof input === "string") return oneLine(input, 160);
+  if (!input || typeof input !== "object") return "";
+  const given = new Map(Object.entries(input as Record<string, unknown>).filter((one): one is [string, string] => typeof one[1] === "string" && one[1].trim() !== "").map(([key, value]) => [key.toLowerCase(), value]));
+  for (const key of STEP_KEYS) if (given.has(key)) return oneLine(given.get(key)!, 160);
+  return oneLine(given.values().next().value ?? "", 160);
+}
+
 /** Whether `path` is `root` or lies under it. */
 export function under(path: string, root: string): boolean {
   if (!path || !root) return false;

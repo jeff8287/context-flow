@@ -10,7 +10,7 @@
 // sent goes to a fork of that session as it stood before the request.
 // While the time drawer is open, the other sessions on it are listed folded over the talk, each with what it was
 // doing at the moment of the drawer's white line; one pressed is opened at that moment, and the one open folds away.
-import type { ClaudeClientStatus, Client, ConclusionView, FarLink, FollowUp, Item, Link, Project, Session, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
+import type { ClaudeClientStatus, Client, ConclusionView, FarLink, FollowUp, Item, Link, Project, Session, Step, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -35,7 +35,7 @@ type Said = Item & { more?: number };
 const TICK = String.fromCharCode(96);
 const FENCE = TICK + TICK + TICK;
 const LAST = 120; // how many items are laid out at first; the rest wait behind a button
-const STEP = { command: "명령", change: "변경", tool: "도구" } as const;
+const STEP = { command: "명령", change: "변경", tool: "도구", orca: "Orca" } as const;
 /** What the talk laid out now was laid out from. doing: what its session was at then (at work, waiting for leave):
  *  the talk says that at its foot, so it is laid out again when that changes with nothing new said. */
 let have: { id: string; count: number; updatedAt?: number; doing?: string } = { id: "", count: -1 };
@@ -1164,9 +1164,9 @@ function bubble(item: Said, who: "user" | "agent"): HTMLElement {
 }
 
 /** What the agent did between a request and its answer: folded, and filled in only when opened. */
-function work(items: Said[]): HTMLDetailsElement {
+function work(items: Said[], steps?: TurnSteps): HTMLDetailsElement {
   const box = h("details", "work");
-  box.dataset.items = items.map((item) => item.id).join(" ");
+  box.dataset.items = items.map((item) => item.id).join(" ") || "steps:" + (steps?.turn ?? "");
   const answers = items.filter((item) => item.kind === "answer").length;
   // a file the record says was made is named apart from one that was changed (only Gemini CLI's record says so)
   const changes = items.filter((item) => item.kind === "change");
@@ -1175,6 +1175,7 @@ function work(items: Said[]): HTMLDetailsElement {
   const changed = [...new Set(changes.map(fileName))].filter((name) => name && !made.includes(name));
   const listed = (names: string[]) => names.slice(0, 3).join(", ") + (names.length > 3 ? " 외 " + (names.length - 3) : "");
   const parts: string[] = [];
+  if (steps) parts.push("단계 " + steps.count + (steps.failed ? "(실패 " + steps.failed + ")" : ""));
   if (made.length) parts.push("만든 파일 " + listed(made));
   if (changed.length) parts.push("고친 파일 " + listed(changed));
   if (answers) parts.push("중간 말 " + answers);
@@ -1235,8 +1236,90 @@ function work(items: Said[]): HTMLDetailsElement {
       }
       box.append(row);
     }
+    if (steps) void putSteps(box, items, steps);
   });
   return box;
+}
+
+/** How many steps a turn took (the tools it ran), and how many failed. What they were is asked for when its fold is opened. */
+interface TurnSteps { session: string; turn: string; count: number; failed: number }
+/** The open talk's, by turn, as they came with it. The turn under way is not among them (doingBox tells it). */
+let talkSteps: { session: string; turns: Record<string, [number, number]> } = { session: "", turns: {} };
+/** The steps that were asked for, by turn and how many they were: a fold that was open is filled at once when the talk is laid out again. */
+const stepLists = new Map<string, Step[]>();
+/** The stretches of steps the reader opened. */
+const stepFolds = new Set<string>();
+
+/** The steps of a turn, for the first fold of it (told: the turns that have theirs). */
+function stepsFor(session: string, turn: string | null | undefined, told: Set<string>): TurnSteps | undefined {
+  const count = turn && talkSteps.session === session ? talkSteps.turns[turn] : undefined;
+  if (!turn || !count || told.has(turn)) return undefined;
+  told.add(turn);
+  return { session, turn, count: count[0], failed: count[1] };
+}
+
+const STEP_STATE = { running: "실행 중: ", failed: "실패: ", cut: "끝나기 전에 멈춤: ", done: "" } as const;
+function stepRow(step: Pick<Step, "name" | "what" | "state">): HTMLElement {
+  const row = h("li", step.state);
+  row.append(h("i", ""), h("b", "", step.name), h("span", "", step.what));
+  row.title = STEP_STATE[step.state] + step.name + " " + step.what;
+  return row;
+}
+
+/** Put a turn's steps into its opened fold, each stretch of them where it was taken: before what was said or changed
+ *  next. A long stretch is folded once more, with what it was made of on its line. */
+async function putSteps(box: HTMLDetailsElement, items: Said[], { session, turn, count }: TurnSteps) {
+  const key = session + " " + turn + " " + count;
+  let steps = stepLists.get(key);
+  if (!steps) {
+    const wait = h("div", "work-item steps-wait", "단계를 읽는 중");
+    box.append(wait);
+    try {
+      ({ steps } = await call<{ steps: Step[] }>("/api/steps?session=" + encodeURIComponent(session) + "&turn=" + encodeURIComponent(turn)));
+      stepLists.set(key, steps);
+      wait.remove();
+    } catch {
+      const again = h("button", "", "다시 읽기");
+      again.type = "button";
+      again.onclick = () => {
+        wait.remove();
+        void putSteps(box, items, { session, turn, count, failed: 0 });
+      };
+      wait.replaceChildren("단계를 읽지 못했습니다 ", again);
+      return;
+    }
+  }
+  const rows = [...box.querySelectorAll<HTMLElement>(":scope > .work-item[data-item]")];
+  let from = 0;
+  for (let at = 0; at <= items.length && from < steps.length; at += 1) {
+    let to = from;
+    while (to < steps.length && (at === items.length || steps[to].at <= items[at].at)) to += 1;
+    if (to === from) continue;
+    const some = steps.slice(from, to);
+    const list = h("ol", "doing-steps");
+    list.append(...some.map(stepRow));
+    const holder = h("div", "work-item work-steps");
+    if (some.length <= 5 || !items.length) {
+      if (some.length > 12) list.classList.add("whole");
+      holder.append(list);
+    } else {
+      const id = key + " " + from;
+      const fold = h("details", "step-fold");
+      const kinds = new Map<string, number>();
+      for (const step of some) kinds.set(step.name, (kinds.get(step.name) ?? 0) + 1);
+      const most = [...kinds].sort((one, other) => other[1] - one[1]);
+      const failed = some.filter((step) => step.state === "failed").length;
+      const line = h("summary", "");
+      line.append(h("b", "", "단계 " + some.length), most.slice(0, 4).map(([name, n]) => name + (n > 1 ? " " + n : "")).join(", ") + (most.length > 4 ? " 외 " + (most.length - 4) : "") + (failed ? " · 실패 " + failed : ""));
+      if (some.length > 12) list.classList.add("whole");
+      fold.append(line, list);
+      fold.open = stepFolds.has(id);
+      fold.addEventListener("toggle", () => { if (fold.open) stepFolds.add(id); else stepFolds.delete(id); });
+      holder.append(fold);
+    }
+    box.insertBefore(holder, rows[at] ?? null);
+    from = to;
+  }
 }
 
 /** Something said in a stretch that was taken back: its words, from which a piece can be kept like from any others.
@@ -1299,14 +1382,18 @@ function goneFold(session: Session, stretch: Left): HTMLDetailsElement {
     const inside = h("div", "gone-body");
     inside.append(h("p", "gone-note", (edited ? "Codex 앱에서 요청을 고쳐 다시 보내기 전에 오간 말입니다. " : "Claude Code에서 대화를 되감기 전에 오간 말입니다. ") + "지금 대화에는 들어 있지 않아서 에이전트는 이 말을 기억하지 못합니다. 쓸 만한 것은 조각으로 담아 다른 세션이나 이 세션에 다시 보낼 수 있습니다."));
     let pending: Said[] = [];
+    let turn: string | null = null;
+    const told = new Set<string>();
     const flush = () => {
-      if (pending.length) inside.append(work(pending));
+      const steps = stepsFor(session.id, pending[0]?.turnId ?? turn, told);
+      if (pending.length || steps) inside.append(work(pending, steps));
       pending = [];
     };
     for (const item of stretch.items) {
       if (item.kind === "prompt" || (item.kind === "answer" && item.final)) {
         flush();
         inside.append(was(item));
+        turn = item.turnId;
       } else pending.push(item);
     }
     flush();
@@ -1359,7 +1446,8 @@ function askLine(): HTMLElement {
   go.append(h("i", "", "요청"), h("span", ""));
   go.onclick = () => {
     const body = line.parentElement;
-    const at = line.dataset.at ? body?.querySelector<HTMLElement>(':scope > .msg.user[data-item="' + CSS.escape(line.dataset.at) + '"]') : null;
+    const at = line.dataset.at === "live" ? body?.querySelector<HTMLElement>(":scope > .turn-live > .msg.user")
+      : line.dataset.at ? body?.querySelector<HTMLElement>(':scope > .msg.user[data-item="' + CSS.escape(line.dataset.at) + '"]') : null;
     if (!body || !at) return;
     body.scrollTop += at.getBoundingClientRect().top - body.getBoundingClientRect().top - 10;
   };
@@ -1371,7 +1459,7 @@ function tellAsk(body: HTMLElement) {
   if (!line) return;
   const top = body.getBoundingClientRect().top;
   let above: HTMLElement | undefined;
-  for (const one of body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item]")) {
+  for (const one of body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item], :scope > .turn-live > .msg.user")) {
     const box = one.getBoundingClientRect();
     if (box.bottom < top + 6) {
       above = one;
@@ -1381,11 +1469,13 @@ function tellAsk(body: HTMLElement) {
     if (box.top < top + 36) above = undefined;
     break;
   }
-  const said = above ? texts.get(above.dataset.item!) : undefined;
-  const words = said ? flat(typedPart(said.text) || "(조각만 보냄)", 160) : "";
+  // (the request just sent is known by its box until the record holds it)
+  const said = above ? above.dataset.said ?? texts.get(above.dataset.item ?? "")?.text : undefined;
+  const words = said === undefined ? "" : flat(typedPart(said) || "(조각만 보냄)", 160);
+  const at = above?.dataset.item ?? "live";
   line.hidden = !words;
-  if (!words || line.dataset.at === above!.dataset.item) return;
-  line.dataset.at = above!.dataset.item;
+  if (!words || (line.dataset.at === at && line.querySelector("span")!.textContent === words)) return;
+  line.dataset.at = at;
   line.querySelector("span")!.textContent = words;
 }
 let askFrame = 0;
@@ -1451,9 +1541,10 @@ function keepView(body: HTMLElement): () => void {
 
 // ---------- what a session at work somewhere else is doing now ----------
 
-/** The steps of a turn that Orca runs, as the server reads them from Orca (orca-chat.ts readOrcaDoing). */
-interface Doing { at: number; steps: { id: string; name: string; what: string; state: "running" | "done" | "failed" }[]; count: number; said: string; asks?: string }
-/** What each session was last found doing. null: Orca does not run it now. */
+/** The steps of the turn under way, as the server reads them: from Orca when it runs the turn (orca-chat.ts
+ *  readOrcaDoing), which also knows what was said between them and what is asked; else from the client's record (steps.ts). */
+interface Doing { at: number; steps: Pick<Step, "id" | "name" | "what" | "state">[]; count: number; said: string; asks?: string }
+/** What each session was last found doing. null: no step of a turn under way is known. */
 const doings = new Map<string, Doing | null>();
 let doingTimer = 0;
 let doingFor = "";
@@ -1484,12 +1575,7 @@ function doingBox(id: string): HTMLElement {
       before.append(more);
       list.append(before);
     }
-    for (const step of doing.steps) {
-      const row = h("li", step.state);
-      row.append(h("i", ""), h("b", "", step.name), h("span", "", step.what));
-      row.title = (step.state === "running" ? "실행 중: " : step.state === "failed" ? "실패: " : "") + step.name + " " + step.what;
-      list.append(row);
-    }
+    list.append(...doing.steps.map(stepRow));
     box.append(list);
   }
   box.hidden = !box.childElementCount;
@@ -1544,7 +1630,7 @@ function watchDoing() {
       const before = JSON.stringify(doings.get(id) ?? null);
       doings.set(id, doing);
       if (JSON.stringify(doing) !== before) drawDoing(id);
-      if (!doing) wait = 4000; // not Orca's, or between two turns
+      if (!doing) wait = 2500; // no step taken yet, or between two turns
     } catch {
       wait = 6000; // an older server, or none
     }
@@ -1554,6 +1640,10 @@ function watchDoing() {
 }
 
 function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, focus?: string, span?: Span, atTop = false) {
+  // A turn that is followed here writes into a box of its own (follow), and so does a request that is being sent. The
+  // talk may be laid out again meanwhile (it was asked for before the turn was joined): the box goes back in at its
+  // end. Left out, the turn would go on unseen, and what it asks could not be answered.
+  const followed = live?.session === session.id || submitting.has(session.id) ? body.querySelector<HTMLElement>(":scope > .turn-live") : null;
   body.textContent = "";
   texts.clear();
   const lastPrompt = items.findLast((item) => item.kind === "prompt");
@@ -1607,8 +1697,10 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   let lastDay = "";
   let asked: Said | null = null;
   let answered: { asked: Said; at: HTMLElement } | null = null;
-  const flush = () => {
-    if (pending.length) body.append(work(pending));
+  const told = new Set<string>();
+  const flush = (turn = asked?.turnId) => {
+    const steps = stepsFor(session.id, pending[0]?.turnId ?? turn, told);
+    if (pending.length || steps) body.append(work(pending, steps));
     pending = [];
   };
   // what was said and then taken back, by the request it is shown before
@@ -1630,7 +1722,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
       asked = item;
       answered = null;
     } else if (item.kind === "answer" && item.final) {
-      flush();
+      flush(item.turnId);
       const made = bubble(item, "agent");
       if (forks(session.client) && !state.bundle) made.querySelector(".acts")?.prepend(forkButton(session, item));
       body.append(made);
@@ -1639,6 +1731,13 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   }
   flush();
   unfold(null);
+  const waits = awaited.get(session.id);
+  if (waits && inRecord(items, waits)) awaited.delete(session.id);
+  else if (waits) {
+    const box = h("div", "sent-wait");
+    box.append(sentBubble(waits.text, waits.at), h("div", "sent-note", "Orca 채팅에 보냈습니다"));
+    body.append(box);
+  }
   // the answer to the last request can be asked for once more: the same request, said to a fork
   if (answered && forks(session.client) && session.activity !== "running" && top(session) && !state.bundle) {
     const { asked: request, at } = answered;
@@ -1653,12 +1752,16 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     else busy.append(h("i", "pulse"), "작업 중");
     body.append(busy);
     if (live?.session !== session.id) {
-      body.append(doingBox(session.id)); // what it is doing, where Orca runs it (watchDoing)
+      body.append(doingBox(session.id)); // what it is doing (watchDoing)
       const steps = body.querySelector<HTMLElement>(":scope > .doing .doing-steps.whole");
       if (steps) steps.scrollTop = steps.scrollHeight; // (the newest step in sight; keepView puts a reader of the earlier ones back)
     }
   }
-  if (!items.length) body.append(h("div", "stamp none-yet", "아직 주고받은 말이 없습니다"));
+  if (followed) {
+    body.querySelectorAll(":scope > .live, :scope > .doing").forEach((node) => node.remove());
+    body.append(followed);
+    dropSaid(body, followed);
+  } else if (!items.length) body.append(h("div", "stamp none-yet", "아직 주고받은 말이 없습니다"));
   if (trouble.id === session.id) body.append(h("div", "turn-error", trouble.text));
   let target = focus ? body.querySelector<HTMLElement>('[data-item="' + CSS.escape(focus) + '"]') : null;
   if (focus && !target) {
@@ -1961,7 +2064,7 @@ function watchDrops() {
  *  open is not shut under the hand. */
 function drawModels(session: Session) {
   const foot = pane().querySelector<HTMLElement>(".composer .composer-foot");
-  const select = foot?.querySelector<HTMLSelectElement>(".model select");
+  const select = foot?.querySelector<HTMLSelectElement>(".model:not(.effort, .way) select");
   const effort = foot?.querySelector<HTMLSelectElement>(".effort select");
   if (!foot || !select || !effort) return;
   askModels(session.client, () => {
@@ -1993,8 +2096,13 @@ function drawModels(session: Session) {
   select.classList.toggle("set", Boolean(wantModel));
   select.parentElement!.hidden = !names.size;
   effort.parentElement!.hidden = !drawEfforts(effort, session.client, wantModel || session.model);
-  foot.hidden = !names.size && effort.parentElement!.hidden;
+  foot.hidden = !names.size && effort.parentElement!.hidden && !session.inOrca;
 }
+
+/** The sessions Orca holds that are to be spoken to from here all the same, not by way of Orca. */
+const sendOwn = new Set<string>();
+/** Whether what is said next to a session goes by way of Orca. A request said again goes to a fork, which is this tool's to make. */
+const throughOrca = (session: Session) => Boolean(session.inOrca) && !state.bundle && !sendOwn.has(session.id) && redo?.session !== session.id;
 
 /** Ask the server what a client offers, unless that is known (then: done is not called); a while after it was told
  *  there is none, it is asked again. done: called once the answer is in. */
@@ -2022,6 +2130,14 @@ function tune() {
   const box = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
   const go = pane().querySelector<HTMLButtonElement>(".composer .go");
   if (!box || !go) return; // a session spoken to only where it was opened has no box: what is attached can only wait for it
+  const byOrca = throughOrca(session);
+  const foot = pane().querySelector<HTMLElement>(".composer .composer-foot");
+  const way = foot?.querySelector<HTMLElement>(".way");
+  if (foot && way) {
+    foot.classList.toggle("by-orca", byOrca); // (the model and how hard it thinks are then Orca's to say)
+    way.hidden = !session.inOrca || again;
+    way.querySelector("select")!.value = byOrca ? "orca" : "own";
+  }
   const after = again && redo?.after;
   const held = forking === session.id || submitting.has(session.id);
   const busy = !again && (live?.session === session.id || session.activity === "running");
@@ -2036,7 +2152,7 @@ function tune() {
   const cancel = pane().querySelector<HTMLButtonElement>(".composer .redo-bar button");
   if (cancel) cancel.disabled = held;
   const sendLabel = after ? "새 세션으로 포크해서 보내기" : again ? "갈라서 새 세션으로 보내기" : busy ? "예약 전송" : "보내기";
-  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : busy ? "턴이 끝나면 보낼 말" : CLIENT[session.client] + " 세션에 이어서 쓰기";
+  box.placeholder = after ? "포크한 세션의 첫 말을 적어 주세요" : again ? "고친 요청을 적어 주세요" : busy ? "턴이 끝나면 보낼 말" : byOrca ? "Orca 채팅에 이어서 쓰기" : CLIENT[session.client] + " 세션에 이어서 쓰기";
   if (busy) go.textContent = sendLabel;
   else go.innerHTML = ICON.send;
   go.title = queued && !again ? "이 세션에 이미 예약한 메시지가 있습니다" : sendLabel;
@@ -2523,8 +2639,10 @@ function askCard(turn: string, event: Extract<TurnEvent, { t: "ask" }>): HTMLEle
 }
 
 /** What was sent, as it shows before the record is read again. */
-function sentBubble(text: string): HTMLElement {
+function sentBubble(text: string, at = Date.now()): HTMLElement {
   const mine = h("div", "msg user");
+  mine.dataset.said = text;
+  mine.dataset.at = String(at);
   const typed = typedPart(text);
   if (typed) {
     const words = h("div", "text");
@@ -2535,12 +2653,32 @@ function sentBubble(text: string): HTMLElement {
   return mine;
 }
 
+/** What was said to a session by way of Orca and is not in the session's record yet: Orca took it, and the turn is
+ *  Orca's, so no box of a turn followed here shows it any more. It stays in sight until the record has it. */
+const awaited = new Map<string, { text: string; at: number }>();
+/** Whether the record holds what was sent (or it was so long ago that it will not come: it was taken back in Orca). */
+const inRecord = (items: Said[], { text, at }: { text: string; at: number }) =>
+  Date.now() - at > 600_000 || items.some((item) => item.kind === "prompt" && item.at >= at - 2000 && item.text.includes(text.trim().slice(0, 80)));
+
+/** Take out of the talk what the box of the turn followed here tells by itself: its request, when the record holds it
+ *  already (the talk was opened, or laid out again, in the middle of the turn), and what came of it. */
+function dropSaid(body: HTMLElement, box: HTMLElement) {
+  const { said: text, at } = box.querySelector<HTMLElement>(":scope > .msg.user")?.dataset ?? {};
+  if (text === undefined) return;
+  const said = [...body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item]")].at(-1);
+  const kept = texts.get(said?.dataset.item ?? "");
+  // (the same words may have been said before: that request, and its answer, stay)
+  if (!said || kept?.text !== text || kept.at < Number(at) - 2000) return;
+  while (said.nextSibling && said.nextSibling !== box) said.nextSibling.remove();
+  said.remove();
+}
+
 /** Show a turn as it happens, from its first event: what was sent, the answer as it is written, what the agent does, what it asks leave for. */
 function follow(id: string, turn: string) {
   leave();
   const body = part("talk");
   if (!body) return;
-  body.querySelectorAll(".turn-live, .none-yet").forEach((node) => node.remove());
+  body.querySelectorAll(":scope > .turn-live, :scope > .none-yet, :scope > .live, :scope > .doing").forEach((node) => node.remove());
   const box = h("div", "turn-live");
   const wait = h("div", "live");
   const waitFor = h("span", "", "답하는 중");
@@ -2551,6 +2689,8 @@ function follow(id: string, turn: string) {
   let words: HTMLElement | null = null; // the message being written
   let raw = "";
   let steps: HTMLElement | null = null;
+  let asked = { text: "", at: 0 }; // what the turn was begun with
+  let byOrca: typeof asked | null = null; // the same, once Orca took it: the turn is then Orca's
   let frame = 0;
   const paint = () => {
     frame = 0;
@@ -2565,14 +2705,12 @@ function follow(id: string, turn: string) {
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 160;
     if (event.t !== "prompt" && event.t !== "done" && sent.turn === turn) sent.taken = true;
     if (event.t === "prompt") {
-      // The record may already hold this request (the talk was opened in the middle of the turn): show it once.
-      const said = [...body.querySelectorAll<HTMLElement>(":scope > .msg.user[data-item]")].reverse().find((one) => texts.get(one.dataset.item ?? "")?.text === event.text);
-      if (said) while (said.nextSibling && said.nextSibling !== box) said.nextSibling.remove();
-      said?.remove();
-      const mine = sentBubble(event.text);
+      const mine = sentBubble(event.text, event.at);
+      asked = { text: event.text, at: event.at ?? Date.now() };
       const shown = sent.turn === turn ? sentPictures(sent.files) : null; // the pictures just sent from here, while the record does not show them
       if (shown) mine.prepend(shown);
       put(mine);
+      dropSaid(body, box);
     } else if (event.t === "break") {
       settle();
       words = null;
@@ -2595,6 +2733,7 @@ function follow(id: string, turn: string) {
         steps = h("div", "steps");
         put(steps);
       }
+      if (event.kind === "orca") byOrca = asked;
       const line = h("div", "step");
       line.append(h("b", "", STEP[event.kind]), h("span", "", event.label));
       steps.append(line);
@@ -2631,6 +2770,7 @@ function follow(id: string, turn: string) {
           box.querySelector(".msg.user")?.remove();
         }
       }
+      if (event.ok && byOrca) awaited.set(id, byOrca);
       if (live?.turn === turn) live = null;
       have = { id: have.id, count: -1 }; // the record has grown: read it again
       tune();
@@ -2661,8 +2801,9 @@ async function submit(id: string) {
   const text = draft.trim();
   const along = state.basket.filter((piece) => state.attached.has(piece.id));
   const going = [...picked];
-  const model = wantModel;
-  const effort = effortNow(session.client, model || session.model);
+  const byOrca = throughOrca(session);
+  const model = byOrca ? "" : wantModel;
+  const effort = byOrca ? "" : effortNow(session.client, model || session.model);
   const project = state.snap!.project.id;
   if (!text && (going.length || !along.length)) return;
   stopDictation(); // (what is in the box goes now: what is said after that is not of it)
@@ -2691,7 +2832,7 @@ async function submit(id: string) {
   try {
     const pieces = along.map(wire);
     const files = await wireFiles(going);
-    const payload = { project, session: id, text, pieces, ...(files.length ? { files } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    const payload = { project, session: id, text, pieces, ...(files.length ? { files } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(session.inOrca && !byOrca ? { via: "own" } : {}) };
     let turn: string | undefined;
     if (reserve) {
       const { followUp } = await post<{ followUp: FollowUp }>("/api/follow-up", payload);
@@ -2773,7 +2914,9 @@ function drawFollowUp(id: string, queued: FollowUp | undefined) {
   const label = queued.status === "failed" ? "예약 전송 실패" : queued.status === "sending" ? "예약 메시지 보내는 중" : "턴 종료 후 전송";
   const attachments = [queued.pieces ? "조각 " + queued.pieces + "개" : "", queued.files ? "파일 " + queued.files + "개" : ""].filter(Boolean);
   const details = h("details", "");
-  details.append(h("summary", "", [label, ...attachments].join(" · ")));
+  const head = h("summary", "", [label, ...attachments].join(" · "));
+  if (queued.text) head.append(" ", h("span", "follow-up-said", flat(queued.text, 80))); // what waits is told while it is folded, too
+  details.append(head);
   if (queued.text) details.append(h("div", "follow-up-text", queued.text));
   if (queued.error) details.append(h("p", "turn-error", queued.error));
   if (queued.status === "failed") details.open = true;
@@ -2866,7 +3009,23 @@ function composer(form: HTMLFormElement, id: string) {
     effort.classList.toggle("set", Boolean(effort.value));
   };
   effortLabel.append(h("span", "", "추론"), effort);
-  foot.append(label, effortLabel);
+  // Orca holds this session as a chat: by way of Orca, or in a process of this tool's own
+  const wayLabel = h("label", "model way");
+  wayLabel.hidden = true;
+  const way = h("select", "");
+  for (const [value, words] of [["orca", "Orca 채팅"], ["own", "여기서 따로"]] as const) {
+    const option = h("option", "", words);
+    option.value = value;
+    way.append(option);
+  }
+  way.title = "Orca에 열려 있는 세션입니다. ‘Orca 채팅’으로 보내면 Orca 창에도 함께 뜨고, 모델과 추론, 허용은 Orca에서 정한 대로입니다. ‘여기서 따로’는 이 화면이 직접 이어 쓰며 모델과 추론을 고를 수 있지만, 보낸 말이 Orca 창에는 바로 뜨지 않습니다";
+  way.onchange = () => {
+    if (way.value === "own") sendOwn.add(id);
+    else sendOwn.delete(id);
+    tune();
+  };
+  wayLabel.append(h("span", "", "보낼 곳"), way);
+  foot.append(wayLabel, label, effortLabel);
   foot.hidden = true;
   // the words have the width of the box to themselves; what goes with them, and the sending, are in the row under
   row.append(box, clip, speak.mic, foot, later, stop, go);
@@ -3852,6 +4011,8 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     firstOf = { session: "", item: "" };
     unclipped.clear();
     wholes.clear();
+    stepLists.clear();
+    stepFolds.clear();
     const status = h("div", "comparison-status");
     status.setAttribute("role", "status");
     box.append(h("header", "chat-head"), h("div", "tabs"), h("div", "others"), h("div", "ties"), h("div", "talk"), h("div", "term-pane"), h("div", "ctx"), status);
@@ -3926,8 +4087,9 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   concluded = conclusionsOf(id);
   if (!same) body.replaceChildren(h("div", "stamp", "대화를 불러오는 중"));
   try {
-    const { items, gone } = await call<{ items: Said[]; gone?: Left[] }>("/api/talk?session=" + encodeURIComponent(id));
+    const { items, gone, steps } = await call<{ items: Said[]; gone?: Left[]; steps?: Record<string, [number, number]> }>("/api/talk?session=" + encodeURIComponent(id));
     if (state.open !== id) return;
+    talkSteps = { session: id, turns: steps ?? {} };
     left = gone ?? [];
     // a very long item comes cut short; when the stretch to be marked lies beyond the cut, the whole of it is read
     const wanted = focus && span ? items.find((item) => item.id === focus) ?? left.flatMap((one) => one.items).find((item) => item.id === focus) : undefined;

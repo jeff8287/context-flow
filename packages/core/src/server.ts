@@ -13,7 +13,7 @@ import { agyHome, antigravityHome } from "./antigravity.ts";
 import { geminiHome } from "./gemini.ts";
 import { HOME } from "./home.ts";
 import { claudeHome, stoodAfter, stoodBefore } from "./claude.ts";
-import { orcaChatDb, readOrcaDoing } from "./orca-chat.ts";
+import { orcaChatDb, orcaHeld, readOrcaDoing } from "./orca-chat.ts";
 import { claudeBlock, claudeStatus, installClaudePlugin } from "./claude-client.ts";
 import { codexHome, forkAfter, forkPoint, ownRecords } from "./codex.ts";
 import { askCodexOfHooks } from "./hooks.ts";
@@ -24,6 +24,7 @@ import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
 import type { Client, Conclusion, FollowUp, Place, Project, Session, SessionHead, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
+import { countSteps, doingOf, readSteps, stepsIn } from "./steps.ts";
 import { emptySession, mainSession } from "./session-colours.ts";
 import { findIn, goneOf, talkOf } from "./read.ts";
 import { addFolder, foldersNote, forgetKept, listed, lookAgain, projectActivity, projectFor, readProjects, shown } from "./projects.ts";
@@ -61,8 +62,8 @@ type Cut = { transfer: Transfer; block: { id: string; from: string; kind: string
 
 /** What a message from the screen brings besides its words and its pieces: the files (kept here, to be handed to the
  *  client or read by the agent), the model asked for and how hard it is to think. note: what the agent is told of the files that are not
- *  pictures, put after the words. Throws with the reason when the files are more or larger than is taken. */
-function alongOf(asked: Record<string, unknown>): { along: Along; note: string; count: number } {
+ *  pictures, put after the words. all: the same of every file, for a client that is handed words alone (Orca). Throws with the reason when the files are more or larger than is taken. */
+function alongOf(asked: Record<string, unknown>): { along: Along; note: string; all: string; count: number } {
   const { dir, saved } = saveUploads(asked.files);
   const model = typeof asked.model === "string" && /^[\w.:/@-]{1,100}$/.test(asked.model) ? asked.model : undefined;
   const effort = typeof asked.effort === "string" && /^[a-z]{1,16}$/.test(asked.effort) ? asked.effort : undefined;
@@ -70,6 +71,7 @@ function alongOf(asked: Record<string, unknown>): { along: Along; note: string; 
   return {
     along: { images: saved.filter((one) => one.image).map((one) => ({ path: one.path, type: one.type })), dirs: others.length && dir ? [dir] : [], ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
     note: filesNote(others.map((one) => one.path)),
+    all: filesNote(saved.map((one) => one.path)),
     count: saved.length,
   };
 }
@@ -146,6 +148,8 @@ interface Outbound {
   text: string;
   pieces: Cut[];
   more: ReturnType<typeof alongOf>;
+  /** Say it in a process of this tool's own, though Orca holds the session as a chat. */
+  own?: boolean;
 }
 
 interface Reserved {
@@ -278,6 +282,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     const now = Date.now();
     for (const [id, turn] of turns) if (turn.done && now - turn.endedAt > 600_000) turns.delete(id);
     const { more } = message;
+    const through = session.inOrca && !message.own ? orcaHeld().get(session.id) : undefined;
     const waited = takePending(session.id);
     const transfers = [
       ...waited.rows.map(({ block: _, ...row }) => row as Transfer),
@@ -285,10 +290,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     ];
     let turn: Turn;
     try {
-      turn = startTurn(session, withBlocks(message.text + more.note, [
+      turn = startTurn(session, withBlocks(message.text + (through ? more.all : more.note), [
         ...waited.rows.map((row) => row.block),
         ...message.pieces.map((piece) => pieceBlock(piece.block)),
-      ]), more.along);
+      ]), through ? { ...more.along, through } : more.along);
     } catch (error) {
       waited.back();
       throw error;
@@ -436,7 +441,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             const pieces = await cut(read, made, picked, { sessionId: session.id, where: place }, Date.now());
             if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
             const more = alongOf(asked);
-            const message: Outbound = { text, pieces, more };
+            const message: Outbound = { text, pieces, more, ...(asked.via === "own" ? { own: true } : {}) };
             if (reserve) {
               const entry = { id: randomUUID(), project: place.project, message };
               followUps.set(session.id, entry);
@@ -1043,7 +1048,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const id = url.searchParams.get("session") ?? "";
         for (const made of newestFirst()) {
           if (!made.snapshot.sessions.some((session) => session.id === id)) continue;
-          return send(200, { items: talkOf(made.bodies.values(), id), gone: goneOf(made.bodies.values(), id, made.gone.get(id)) });
+          // steps: how many steps each turn took; what they were is asked for when a turn is unfolded (/api/steps)
+          const session = made.snapshot.sessions.find((one) => one.id === id)!;
+          const steps = countSteps(await readSteps(session), session.activity === "running");
+          return send(200, { items: talkOf(made.bodies.values(), id), gone: goneOf(made.bodies.values(), id, made.gone.get(id)), steps });
         }
         return send(404, { error: "그런 세션이 없습니다" });
       }
@@ -1097,12 +1105,28 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         return send(200, { steps, left });
       }
       if (url.pathname === "/api/doing") {
-        // What a session at work somewhere else is doing now, for the talk that has it open: the steps of its turn as
-        // Orca notes them. Nothing of the map is read again for it. doing: null when Orca does not run it now.
+        // What a session at work somewhere else is doing now, for the talk that has it open: the steps of its turn, as
+        // Orca notes them when it runs the turn, else as the client's own record tells them (steps.ts). Nothing of the
+        // map is read again for it. doing: null when it is not at work, or has taken no step yet.
         if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면이나 키를 보인 프로그램만 묻습니다" });
         const id = url.searchParams.get("session") ?? "";
         if (!/^[\w.:-]{1,200}$/.test(id) || !newestFirst().some((made) => made.snapshot.sessions.some((session) => session.id === id))) return send(404, { error: "그런 세션이 없습니다" });
-        return send(200, { doing: readOrcaDoing(id, url.searchParams.has("more") ? 60 : 5) });
+        const most = url.searchParams.has("more") ? 60 : 5;
+        // (Orca knows more of a turn it runs: what the agent said between the steps, and what it waits to be allowed)
+        const doing = readOrcaDoing(id, most);
+        if (doing) return send(200, { doing });
+        const session = newestFirst().flatMap((made) => made.snapshot.sessions).find((one) => one.id === id)!;
+        return send(200, { doing: session.activity === "running" ? doingOf(await readSteps(session), most) : null });
+      }
+      if (url.pathname === "/api/steps") {
+        // The steps of one turn of a session: the tools it ran, from the client's own record (steps.ts).
+        if (request.headers["sec-fetch-site"] !== "same-origin" && !keyed(request)) return send(403, { error: "이 화면이나 키를 보인 프로그램만 묻습니다" });
+        const id = url.searchParams.get("session") ?? "";
+        const session = newestFirst().flatMap((made) => made.snapshot.sessions).find((one) => one.id === id);
+        if (!session) return send(404, { error: "그런 세션이 없습니다" });
+        const steps = await readSteps(session);
+        const turn = url.searchParams.get("turn") ?? "";
+        return send(200, { steps: stepsIn(steps, turn, session.activity === "running" && steps.current === turn) });
       }
       if (url.pathname === "/api/turn/active") {
         // The turn this tool is running in a session, if any: a screen opened in the middle of one joins it.

@@ -627,6 +627,7 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .doing-steps li i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--edge-strong); }
 .doing-steps li.running i { background: var(--c); animation: beat 1.4s ease-in-out infinite; }
 .doing-steps li.failed i { background: #D0453F; }
+.doing-steps li.cut i { background: none; border: 1.5px solid var(--edge-strong); }
 .doing-steps li b { flex: none; color: var(--ink); font-weight: 600; }
 .doing-steps li.done b { color: var(--muted); font-weight: 500; }
 .doing-steps li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11px; }
@@ -636,6 +637,12 @@ details.work { border: 1px solid var(--edge); border-radius: 10px; color: var(--
 details.work summary { display: flex; align-items: center; gap: 8px; padding: 7px 11px; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 details.work summary b { flex: none; color: var(--ink); font-weight: 600; }
 .work-item { padding: 8px 11px; border-top: 1px solid var(--edge); white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-steps { padding: 6px 11px; white-space: normal; }
+.steps-wait { color: var(--faint); }
+.steps-wait button { padding: 0; border: 0; background: none; color: var(--muted); font-size: inherit; text-decoration: underline; }
+details.step-fold summary { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+details.step-fold summary b { flex: none; color: var(--muted); font-weight: 600; }
+details.step-fold[open] summary { margin-bottom: 4px; }
 .work-item.change { font-family: var(--mono); font-size: 11.5px; }
 .work-path { margin-bottom: 4px; color: var(--ink); font-weight: 600; }
 /* a stretch of the talk that was said and then taken back: folded where it was said, and paler than the talk */
@@ -670,6 +677,9 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .follow-up { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border: 1px solid var(--edge); border-radius: 8px; color: var(--muted); font-size: 12px; }
 .follow-up details { min-width: 0; flex: 1; }
 .follow-up summary, .follow-up > button { cursor: pointer; }
+.follow-up summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.follow-up-said { margin-left: 6px; color: var(--ink); }
+.follow-up details[open] .follow-up-said { display: none; }
 .follow-up-text { max-height: 96px; padding-top: 5px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .follow-up > button { flex: none; padding: 0 2px; border: 0; background: transparent; text-decoration: underline; }
 .follow-up .turn-error { margin: 5px 0 0; }
@@ -723,6 +733,9 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
   .composer-row .later { padding-inline: 8px; }
 }
 .turn-live { display: flex; flex-direction: column; gap: 14px; }
+/* what was sent by way of Orca, until the record has it */
+.sent-wait { display: flex; flex-direction: column; gap: 4px; }
+.sent-wait .sent-note { align-self: flex-end; }
 .steps { display: flex; flex-direction: column; gap: 3px; padding: 7px 11px; border: 1px solid var(--edge); border-radius: 10px; color: var(--muted); font-size: 12px; }
 .step { display: flex; gap: 8px; min-width: 0; }
 .step b { flex: none; color: var(--faint); font-weight: 600; }
@@ -976,6 +989,7 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .composer-foot .model[hidden] { display: none; }
 .composer-foot select { flex: 0 1 auto; min-width: 44px; max-width: 150px; height: 24px; padding: 0 2px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; }
 .composer-foot .effort select { max-width: 104px; }
+.composer-foot.by-orca .model:not(.way) { display: none; }
 .composer .mic { flex: none; width: 28px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
 .composer .mic:hover { background: var(--hover); color: var(--ink); }
 .composer .mic svg { width: 17px; height: 17px; }

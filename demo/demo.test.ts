@@ -4,8 +4,9 @@
 // disturbed. (Not to the system's temporary folder: the tool takes files there for scratch notes, not shared work.)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Snapshot } from "../packages/core/src/model.ts";
@@ -13,7 +14,7 @@ import type { Snapshot } from "../packages/core/src/model.ts";
 const home = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), "home-test-"));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the agent this starts
 const { make, unfit } = await import("./make.ts");
-const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
+const { AGY_SESSION, FLOW, GEMINI_APP_SESSION, GEMINI_SESSION, MODEL, ORCA, OUTSIDE, OUTSIDE_SESSION, PROJECTS, ROOT, SESSIONS, rolloutPath, transcriptPath, useDemoHomes, useStandIns } = await import("./world.ts");
 const { serve } = await import("../packages/core/src/server.ts");
 const { pieceBlock } = await import("../packages/core/src/links.ts");
 const { noLive } = await import("../packages/core/src/live.ts");
@@ -891,5 +892,99 @@ test("a picture an answer names in its project's folder is served from there, an
     }
   } finally {
     await served.close();
+  }
+});
+
+test("a talk comes with how many steps each turn took, which are given for the turn asked for; those of a session at work, wherever it was opened, are told while it works; one that Orca holds is spoken to by way of Orca unless it is asked for apart", { skip }, async () => {
+  useDemoHomes();
+  await make(); // (as the story begins)
+  useStandIns();
+  const session = SESSIONS.tests; // a Claude Code session at rest
+  const project = PROJECTS[session.project].id;
+  // a stand-in for Orca, which holds that session as a chat
+  mkdirSync(ORCA, { recursive: true });
+  const calls = join(ORCA, "calls");
+  const program = join(ORCA, "orca.cjs");
+  const db = new DatabaseSync(join(ORCA, "agent-session-domain.db"));
+  db.exec("CREATE TABLE IF NOT EXISTS agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL, adopted_native_id TEXT)");
+  db.prepare("INSERT INTO agent_session_records VALUES ('chat-tests', '{}', ?)").run(session.id);
+  db.close();
+  writeFileSync(program, "#!" + process.execPath + "\nrequire('node:fs').appendFileSync(" + JSON.stringify(calls) + ", JSON.stringify(process.argv.slice(2)) + '\\n'); console.log(JSON.stringify({ ok: true, result: { places: [{ kind: 'chat' }] } }));\n");
+  chmodSync(program, 0o755);
+  const before = process.env.CONTEXT_FLOW_ORCA;
+  process.env.CONTEXT_FLOW_ORCA = program;
+  const served = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await served.ready);
+  const get = async (path: string, more: Record<string, string> = {}) => {
+    const got = await fetch(at + path, { headers: { "sec-fetch-site": "same-origin", ...more } });
+    return { status: got.status, body: (await got.json()) as any };
+  };
+  const post = async (path: string, payload: unknown) => {
+    const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(payload) });
+    return { status: got.status, body: (await got.json()) as Record<string, any> };
+  };
+  const agentCalls = () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map((one) => JSON.parse(one) as string[]) : []).filter((one) => one[0] === "agent");
+  const settled = async () => {
+    for (let tries = 0; tries < 60; tries += 1) {
+      if (!(await get("/api/turn/active?session=" + session.id)).body.turn) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.fail("the turn did not end");
+  };
+  try {
+    const shown = (await get("/api/snapshot?project=" + project)).body as Snapshot;
+    assert.deepEqual(shown.sessions.filter((one) => one.inOrca).map((one) => one.id), [session.id]);
+    // what each turn took, and what the steps of one were
+    const talk = (await get("/api/talk?session=" + session.id)).body as { items: { id: string; kind: string; turnId: string }[]; steps: Record<string, [number, number]> };
+    const [turn, [count, failed]] = Object.entries(talk.steps)[0];
+    assert.ok(talk.items.some((item) => item.turnId === turn));
+    const { steps } = (await get("/api/steps?session=" + session.id + "&turn=" + turn)).body as { steps: { name: string; state: string }[] };
+    assert.deepEqual([steps.length, steps.filter((step) => step.state === "failed").length], [count, failed]);
+    assert.ok(count > 0 && steps.every((step) => step.name && step.state !== "running"));
+    assert.deepEqual((await get("/api/steps?session=" + session.id + "&turn=none")).body, { steps: [] });
+    assert.equal((await get("/api/steps?session=none&turn=" + turn)).status, 404);
+    assert.equal((await get("/api/steps?session=" + session.id + "&turn=" + turn, { "sec-fetch-site": "cross-site" })).status, 403);
+    assert.equal((await get("/api/doing?session=" + session.id)).body.doing, null); // it rests
+
+    // one at work in a window of its own, which Orca does not run
+    const path = transcriptPath(PROJECTS[session.project].root, session.id);
+    const last = readFileSync(path, "utf8").trim().split("\n").map((one) => JSON.parse(one)).findLast((one) => one.type === "assistant");
+    const now = new Date().toISOString();
+    appendFileSync(path, [
+      { ...last, type: "user", uuid: "step-ask", parentUuid: last.uuid, timestamp: now, message: { role: "user", content: "한 번 더 돌려줘" } },
+      { ...last, uuid: "step-use", parentUuid: "step-ask", timestamp: now, message: { ...last.message, id: "m-use", stop_reason: "tool_use", content: [{ type: "tool_use", id: "use-1", name: "Bash", input: { command: "pytest -q", description: "테스트 돌리기" } }] } },
+    ].map((one) => JSON.stringify(one) + "\n").join(""));
+    await get("/api/snapshot?project=" + project);
+    const { doing } = (await get("/api/doing?session=" + session.id)).body as { doing: { count: number; steps: { what: string; state: string }[] } | null };
+    assert.deepEqual([doing?.count, doing?.steps.map((step) => [step.what, step.state])], [1, [["테스트 돌리기", "running"]]]);
+    assert.ok(!("step-ask" in (await get("/api/talk?session=" + session.id)).body.steps)); // (told as it goes, not as a turn that is over)
+    appendFileSync(path, [
+      { ...last, type: "user", uuid: "step-came", parentUuid: "step-use", timestamp: now, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "use-1", content: "3 passed" }] } },
+      { ...last, uuid: "step-said", parentUuid: "step-came", timestamp: now },
+    ].map((one) => JSON.stringify(one) + "\n").join(""));
+    await get("/api/snapshot?project=" + project);
+    assert.deepEqual((await get("/api/talk?session=" + session.id)).body.steps["step-ask"], [1, 0]);
+
+    // said to it from the screen: by way of Orca, files named in the words, and nothing is started here
+    const lines = () => readFileSync(path, "utf8").trim().split("\n").length;
+    const were = lines();
+    const files = [{ name: "dot.png", type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }];
+    const sent = await post("/api/send", { project, session: session.id, text: "Orca로 가는 말", files });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    await settled();
+    const [show, send] = agentCalls();
+    assert.deepEqual([show, send.slice(0, 3)], [["agent", "show", "chat-tests", "--json"], ["agent", "send", "chat-tests"]]);
+    assert.match(send[3], /^--text=Orca로 가는 말[^]*dot\.png/);
+    assert.equal(lines(), were);
+    // asked for apart: the client is started here, and Orca is told nothing
+    assert.equal((await post("/api/send", { project, session: session.id, text: "여기서 따로 하는 말", via: "own" })).status, 200);
+    await settled();
+    assert.equal(agentCalls().length, 2);
+    assert.ok(readFileSync(path, "utf8").includes("여기서 따로 하는 말"));
+  } finally {
+    await served.close();
+    if (before === undefined) delete process.env.CONTEXT_FLOW_ORCA;
+    else process.env.CONTEXT_FLOW_ORCA = before;
+    rmSync(ORCA, { recursive: true, force: true });
   }
 });

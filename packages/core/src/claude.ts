@@ -52,7 +52,7 @@ function patchText(result: any): string {
 
 /** What the user typed in a record of theirs. "" when the record is not a request: a tool's result, a note of the
  *  client's own, or the summary it wrote when it made the talk shorter. */
-function typedIn(record: any): string {
+export function typedIn(record: any): string {
   if (record?.type !== "user" || record.isMeta || record.isCompactSummary) return "";
   const content = record.message?.content;
   let text = "";
