@@ -24,19 +24,16 @@ export type Kind = "all" | "mine" | "work" | "waiting";
 export const fits = (session: Listed, kind: Kind) => kind === "all" || (kind === "mine" ? mine(session) : kind === "work" ? atWork(session) : session.activity === "waiting");
 
 /** Of a project's sessions, the ones the list shows before its fold is opened, and the rest. Every session at work
- *  is shown, and every one that is kept in sight (on the map, or its talk open); the ones that wait for the next
- *  thing said fill up to most rows, the one spoken to last first. A quiet project still shows the three it was last
- *  in. A fold that would hide one or two rows hides none. */
+ *  is shown, every one that is kept in sight (on the map, or its talk open), and the three that moved last: a talk
+ *  just begun in another program is not put behind the fold because the map is full. The ones that wait for the next
+ *  thing said fill up to most rows, the one spoken to last first. A fold that would hide one or two rows hides none. */
 export function shownFirst<T extends Listed>(sessions: T[], kept: (id: string) => boolean, most = 8): { first: T[]; rest: T[] } {
   const sorted = ordered(sessions);
   const first = new Set(sorted.filter((session) => session.activity === "running" || kept(session.id)));
+  for (const session of sessions.filter((one) => one.activity !== "archived").sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 3)) first.add(session);
   for (const session of sorted) {
     if (first.size >= most) break;
     if (session.activity === "waiting") first.add(session);
-  }
-  for (const session of sorted) {
-    if (first.size >= 3) break;
-    if (session.activity !== "archived") first.add(session);
   }
   const rest = sorted.filter((session) => !first.has(session));
   if (rest.length <= 2 && rest.every((session) => session.activity !== "archived")) return { first: sorted, rest: [] };
