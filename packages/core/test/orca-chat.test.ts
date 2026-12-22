@@ -1,6 +1,6 @@
 // Tests for reading Orca structured chat sessions (agent-session-domain.db) and continuing them via `orca agent`.
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { PIECE_MARK } from "../src/links.ts";
 import { settleActivity, noLive } from "../src/live.ts";
 import type { Project, Session, TurnEvent } from "../src/model.ts";
-import { orcaChatFolders, orcaChatFoldersOf, orcaChatPlace, readOrcaChatReply, readOrcaChatSessions, readOrcaDoing } from "../src/orca-chat.ts";
+import { orcaChatFolders, orcaChatFoldersOf, orcaChatPlace, orcaHeld, orcaSteps, readOrcaChatReply, readOrcaChatSessions, readOrcaDoing } from "../src/orca-chat.ts";
 import { canStart, listModels, startTurn } from "../src/talk.ts";
 
 function createTestDb(home: string): DatabaseSync {
@@ -241,7 +241,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 const [, , sub, cmd, arg1, arg2] = process.argv;
 if (sub === "agent" && cmd === "send") {
-  console.log(JSON.stringify({ ok: true, result: { requestId: "req-123", sessionId: arg1, acceptedText: arg2 } }));
+  console.log(JSON.stringify({ ok: true, result: { requestId: "req-123", sessionId: arg1, acceptedText: arg2.slice("--text=".length) } }));
   process.exit(0);
 }
 if (sub === "agent" && cmd === "wait" && arg1 === "req-123") {
@@ -370,6 +370,135 @@ test("readOrcaDoing tells the steps and last words of a turn Orca is running, by
     assert.equal(readOrcaDoing("orca-busy", 5, join(dir, "none")), null);
   } finally {
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the sessions of a client's own that Orca holds as chats are known by the client's id; one on another host is not of the records here", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cf-orca-held-"));
+  const db = createTestDb(join(dir, "orca"));
+  try {
+    const put = db.prepare("INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)");
+    const held = (native: string, host?: string) => JSON.stringify({ providerHandleChain: [{ handle: { sessionId: native } }], ...(host ? { location: { executionHostId: host } } : {}) });
+    put.run("chat-a", held("native-a", "local"));
+    put.run("chat-b", held("native-b"));
+    put.run("chat-c", held("native-c", "ssh:other"));
+    put.run("chat-d", JSON.stringify({ provider: "codex" })); // Orca's alone
+    assert.deepEqual([...orcaHeld(join(dir, "orca"))], [["native-a", "chat-a"], ["native-b", "chat-b"]]);
+    assert.equal(orcaHeld(join(dir, "none")).size, 0);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the steps of a chat only Orca keeps are of the turns its talk is read in", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cf-orca-steps-"));
+  const root = "/Users/example/orca-repo";
+  const home = join(dir, "orca");
+  const db = createTestDb(home);
+  const now = Date.now();
+  try {
+    db.prepare("INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)").run("chat-1", JSON.stringify({ sessionId: "chat-1", provider: "antigravity", location: { executionHostId: "local", workspaceId: "w::" + root }, updatedAt: now }));
+    db.prepare("INSERT INTO journal_chat_state(session_id, workspace_id, epoch) VALUES (?, ?, ?)").run("chat-1", "w::" + root, "ep");
+    const insert = db.prepare("INSERT INTO journal_items(session_id, epoch, item_id, ordinal, sequence, hidden, kind, message_role, prompt, assistant_prose, lifecycle_state, payload_json) VALUES ('chat-1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    const row = (id: string, at: number, kind: string, role: string | null, state: string | null, body: object, more: { hidden?: number; epoch?: string } = {}) =>
+      insert.run(more.epoch ?? "ep", id, at, at, more.hidden ?? 0, kind, role, role === "user" ? 1 : 0, role === "assistant" ? 1 : 0, state, JSON.stringify({ observedAt: now + at, body: { kind, ...body } }));
+    const words = (text: string) => ({ blocks: [{ type: "text", text }] });
+    row("old", 1, "tool-call", null, "completed", { name: "Bash", input: { command: "of an epoch before" } }, { epoch: "ep0" });
+    row("p1", 2, "message", "user", null, { role: "user", ...words("첫 요청") });
+    row("t1", 3, "turn", null, "completed", { state: "completed" });
+    row("s1", 4, "tool-call", null, "completed", { name: "view_file", input: { AbsolutePath: "/a.ts" } });
+    row("s2", 5, "tool-call", null, "failed", { name: "run_command", input: { CommandLine: "npm test" } });
+    row("hid", 6, "tool-call", null, "completed", { name: "Hidden", input: {} }, { hidden: 1 });
+    row("a1", 7, "message", "assistant", null, { role: "assistant", ...words("답") });
+    row("p2", 8, "message", "user", null, { role: "user", ...words("다음 요청") });
+    row("s3", 9, "tool-call", null, "running", { name: "run_command", input: { CommandLine: "npm start" } });
+    const steps = orcaSteps("chat-1", home);
+    const [talk] = readOrcaChatSessions(project(root), home).transcripts;
+    assert.ok(talk, "the talk is read");
+    const turns = talk.items.filter((item) => item.kind === "prompt").map((item) => item.turnId!);
+    assert.deepEqual([...steps.turns.keys()].filter((turn) => !talk.items.some((item) => item.turnId === turn)), []); // each has its place in the talk
+    assert.equal(steps.current, turns.at(-1));
+    const all = [...steps.turns.values()].flat();
+    assert.deepEqual(all.map((step) => [step.id, step.what, step.state]), [["s1", "/a.ts", "done"], ["s2", "npm test", "failed"], ["s3", "npm start", "running"]]);
+    assert.equal(all[0].at, now + 4);
+    assert.deepEqual(orcaSteps("nobody", home), { turns: new Map(), current: null });
+    assert.deepEqual(orcaSteps("chat-1", join(dir, "none")), { turns: new Map(), current: null });
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a session Orca holds is spoken to by way of Orca, once; when Orca has no such chat open the client itself is started, and when Orca refuses that is told and nothing else is tried", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cf-orca-through-"));
+  const home = join(dir, "orca");
+  const calls = join(dir, "calls");
+  const before = { home: process.env.CONTEXT_FLOW_ORCA_HOME, orca: process.env.CONTEXT_FLOW_ORCA, claude: process.env.CONTEXT_FLOW_CLAUDE };
+  const db = createTestDb(home);
+  db.prepare("INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)").run("chat-1", JSON.stringify({ providerHandleChain: [{ handle: { sessionId: "native-1" } }] }));
+  db.prepare("INSERT INTO journal_chat_state(session_id, workspace_id, epoch) VALUES ('chat-1', 'w', 'ep')").run();
+  // a turn Orca is running, so that it is seen to be at it
+  db.prepare("INSERT INTO journal_items(session_id, epoch, item_id, ordinal, sequence, kind, message_role, prompt, lifecycle_state, payload_json) VALUES ('chat-1', 'ep', 'p1', 1, 1, 'message', 'user', 1, NULL, '{}'), ('chat-1', 'ep', 't1', 2, 2, 'turn', NULL, 0, 'running', '{}'), ('chat-1', 'ep', 's1', 3, 3, 'tool-call', NULL, 0, 'running', '{\"body\":{\"name\":\"Bash\"}}')").run();
+  db.close();
+  const put = (name: string, body: string) => {
+    const path = join(dir, name);
+    writeFileSync(path, "#!" + process.execPath + "\n" + body);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  // the stand-in for Orca: MODE says how it is
+  const orca = put("orca.cjs", `
+    require("node:fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    const [, , , cmd] = process.argv;
+    const mode = process.env.CF_TEST_ORCA;
+    if (cmd === "show" && mode === "down") { console.error("Orca is not running"); process.exit(1); }
+    if (cmd === "show") console.log(JSON.stringify({ ok: true, result: { places: mode === "shut" ? [{ kind: "history" }] : [{ kind: "chat" }] } }));
+    if (cmd === "send" && mode === "refuses") { console.log(JSON.stringify({ ok: false, error: { message: "no seat" } })); process.exit(1); }
+    if (cmd === "send") console.log(JSON.stringify({ ok: true, result: { requestId: "r1" } }));
+  `);
+  const claude = put("claude.cjs", `
+    require("node:fs").appendFileSync(${JSON.stringify(calls)}, "claude\\n");
+    const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    require("node:readline").createInterface({ input: process.stdin }).once("line", () => { out({ type: "result", is_error: false }); });
+  `);
+  process.env.CONTEXT_FLOW_ORCA_HOME = home;
+  process.env.CONTEXT_FLOW_ORCA = orca;
+  process.env.CONTEXT_FLOW_CLAUDE = claude;
+  const session: Session = { id: "native-1", client: "claude", projectId: "p1", cwd: dir, title: "", model: null, startedAt: 1, updatedAt: 2, origin: "user", parentId: null, activity: "waiting", nowFile: null, inOrca: true, recordPath: null, counts: { prompts: 1, answers: 1, changes: 0 } };
+  const run = async (mode: string, through?: string) => {
+    process.env.CF_TEST_ORCA = mode;
+    rmSync(calls, { force: true });
+    const turn = startTurn(session, "--말로 시작하는 요청\n둘째 줄", through ? { through } : {});
+    const done = await new Promise<TurnEvent>((resolve) => turn.listen((event) => { if (event.t === "done") resolve(event); }));
+    return { done, events: turn.events, calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [] };
+  };
+  const show = JSON.stringify(["agent", "show", "chat-1", "--json"]);
+  const send = JSON.stringify(["agent", "send", "chat-1", "--text=--말로 시작하는 요청\n둘째 줄", "--json"]);
+  try {
+    const sent = await run("open", "chat-1");
+    assert.deepEqual([sent.done, sent.calls], [{ t: "done", ok: true }, [show, send]]);
+    assert.deepEqual(sent.events.map((event) => event.t), ["prompt", "step", "done"]);
+    assert.equal((sent.events[1] as { kind: string }).kind, "orca"); // (the screen keeps what was said in sight until the record has it)
+    assert.ok(Date.now() - (sent.events[0] as { at: number }).at < 60_000);
+    for (const mode of ["shut", "down"]) {
+      const own = await run(mode, "chat-1");
+      assert.deepEqual([own.done.t === "done" && own.done.ok, own.calls], [true, [show, "claude"]], mode);
+    }
+    const refused = await run("refuses", "chat-1");
+    assert.deepEqual(refused.calls, [show, send]);
+    assert.match((refused.done as { error?: string }).error ?? "", /Orca 채팅에 보내지 못했습니다.*Orca에서 이 채팅을 확인해 주세요.*no seat/); // (it did not say that nothing came of it)
+    assert.ok(!refused.events.some((event) => event.t === "step")); // not taken: the words go back in the box
+    assert.deepEqual((await run("open")).calls, ["claude"]); // asked for apart
+    process.env.CONTEXT_FLOW_ORCA = "off";
+    assert.deepEqual((await run("open", "chat-1")).calls, ["claude"]);
+  } finally {
+    for (const [name, value] of [["CONTEXT_FLOW_ORCA_HOME", before.home], ["CONTEXT_FLOW_ORCA", before.orca], ["CONTEXT_FLOW_CLAUDE", before.claude]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    delete process.env.CF_TEST_ORCA;
     rmSync(dir, { recursive: true, force: true });
   }
 });

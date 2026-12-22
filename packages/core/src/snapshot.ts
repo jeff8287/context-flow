@@ -16,7 +16,7 @@ import { readConclusions, readPending, readTransfers, type Pending } from "./sto
 import { oneLine, under } from "./util.ts";
 import { inRepository, placeFor, worktreeOf } from "./worktrees.ts";
 import { orcaHome, orcaOf, readOrca } from "./orca.ts";
-import { orcaChatPlace, readOrcaChatSessions } from "./orca-chat.ts";
+import { orcaChatPlace, orcaHeld, readOrcaChatSessions } from "./orca-chat.ts";
 
 export interface Built {
   snapshot: Snapshot;
@@ -215,7 +215,9 @@ export async function buildSnapshot(project: Project | Project[], assigned: Map<
     const tree = worktreeOf(session.cwd);
     return [session.id, tree && !whole.roots.some((root) => under(root, tree.tree)) ? tree : null];
   }));
+  const held = orcaHeld();
   for (const session of sessions) {
+    if (held.has(session.id)) session.inOrca = true;
     const tree = worktrees.get(session.id);
     if (tree) session.worktree = { name: tree.name, branch: tree.branch };
     // the worktree Orca made for a task, when it worked in one: its name, its comment, its links

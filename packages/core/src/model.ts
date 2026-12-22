@@ -63,6 +63,8 @@ export interface Session {
   worktree?: { name: string; branch: string | null };
   /** When it worked in a worktree Orca made for a task: what Orca knows of that worktree (orca.ts). */
   orca?: OrcaWorktree;
+  /** Orca holds this session as a chat of its own: what is said to it can go by way of Orca, and shows there too. */
+  inOrca?: true;
   recordPath: string | null;
   counts: { prompts: number; answers: number; changes: number };
 }
@@ -109,6 +111,17 @@ export interface Read {
   sessionId: string;
   at: number;
   path: string;
+}
+
+/** Something an agent did between a request and its answer: a tool it ran (steps.ts). It is no item: no piece is cut from
+ *  it, and the map does not know of it. what: what it was about (a command, a file), cut short. cut: its turn ended
+ *  before the record said how it came out. */
+export interface Step {
+  id: string;
+  name: string;
+  what: string;
+  state: "running" | "done" | "failed" | "cut";
+  at: number;
 }
 
 /** Where on a session a link starts or ends. */
@@ -302,13 +315,15 @@ export interface FollowUp {
 
 /** What happens in a turn carried on from this tool, as the screen is told of it. */
 export type TurnEvent =
-  | { t: "prompt"; text: string }
+  /** What was said to begin the turn, and when. */
+  | { t: "prompt"; text: string; at?: number }
   /** A piece of what the agent is saying. */
   | { t: "text"; d: string }
   /** The agent starts a new message. */
   | { t: "break" }
   /** Something the agent does between messages: a command, a change to a file, another tool. */
-  | { t: "step"; kind: "command" | "change" | "tool"; label: string }
+  /** orca: Orca took the request, and the turn is its own from here on. */
+  | { t: "step"; kind: "command" | "change" | "tool" | "orca"; label: string }
   /** The agent asks leave for something; it waits until the person answers. */
   | { t: "ask"; id: string; title: string; detail: string }
   | { t: "answered"; id: string; allow: boolean }

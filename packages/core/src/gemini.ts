@@ -4,9 +4,9 @@ import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { HOME } from "./home.ts";
 import { PIECE_MARK, withoutPieces } from "./links.ts";
-import type { Item, Project, Read, Session } from "./model.ts";
+import type { Item, Project, Read, Session, Step } from "./model.ts";
 import { geminiReads } from "./reads.ts";
-import { ms, oneLine } from "./util.ts";
+import { ms, oneLine, stepWords } from "./util.ts";
 import { ofProject, reachOf } from "./worktrees.ts";
 
 export function geminiHome(): string {
@@ -225,6 +225,33 @@ function parse(doc: Record<string, unknown>, cwd: string, path: string, mtime: n
     },
     items, open, reads,
   };
+}
+
+/** The steps of a conversation (the tools it called), by the turn they were taken in, as parse names the turns. */
+export function geminiSteps(path: string): { turns: Map<string, Step[]>; current: string | null } {
+  const turns = new Map<string, Step[]>();
+  let current: string | null = null;
+  try {
+    const doc = conversation(read(path), path);
+    for (const raw of list(doc?.messages)) {
+      const message = object(raw);
+      const key = string(message?.id);
+      if (!message || !key) continue;
+      if (message.type === "user") {
+        const parts = Array.isArray(message.content) ? message.content : [message.content];
+        if (!contentText(parts.filter((part) => !hooked(part))).startsWith("<session_context>")) current = key;
+      } else if (message.type === "gemini" && current) {
+        for (const rawCall of list(message.toolCalls)) {
+          const call = object(rawCall);
+          if (!call) continue;
+          const state: Step["state"] = call.status === "success" ? "done" : call.status === "error" ? "failed" : call.status === "cancelled" ? "cut" : "running";
+          const made: Step = { id: string(call.id), name: (string(call.displayName) || string(call.name) || "도구").slice(0, 40), what: stepWords(call.args), state, at: ms(call.timestamp) || ms(message.timestamp) };
+          turns.set(current, [...(turns.get(current) ?? []), made]);
+        }
+      }
+    }
+  } catch { /* gone, or being written */ }
+  return { turns, current };
 }
 
 // Gemini rewrites its JSON file, including on rewind. Item IDs come from the record, rather than positions.

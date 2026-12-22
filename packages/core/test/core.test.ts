@@ -806,7 +806,9 @@ test("a new session is begun by its own client, in the folder asked for, like a 
   assert.ok(!heard.args.includes("--resume"));
   assert.equal(heard.args[heard.args.indexOf("--model") + 1], "claude-test-1"); // the model of the session it runs like
   assert.deepEqual([heard.cwd, heard.said], [dir, "처음 할 말"]); // in the folder asked for, not in that session's
-  assert.deepEqual(claude.turn.events[0], { t: "prompt", text: "처음 할 말" });
+  const { at: began, ...begun } = claude.turn.events[0] as { t: "prompt"; text: string; at?: number };
+  assert.deepEqual(begun, { t: "prompt", text: "처음 할 말" });
+  assert.ok(Math.abs(Date.now() - began!) < 60_000); // (when it was said: the screen tells it apart from the same words said before)
 
   const record = join(dir, "like.jsonl");
   writeFileSync(record, line({ type: "turn_context", payload: { cwd: "/elsewhere", model: "model-like", approval_policy: "on-request", sandbox_policy: { type: "workspace-write" }, effort: "low" } }));

@@ -64,6 +64,8 @@ const talkSays = (words: string) => "(document.querySelector('#chat .talk')?.inn
 const tiles = () => page.eval<number>("document.querySelectorAll('#world .tile').length");
 const waiting = "[...document.querySelectorAll('#world .pill')].some((one) => one.textContent.includes('대기'))";
 const composer = "#chat .composer textarea";
+/** The box of the model a session is carried on with (the foot also has one for where to send, and one for how hard to think). */
+const modelBox = "#chat .composer-foot .model:not(.way, .effort) select";
 const closer = "#chat .chat-head [title=\"닫기\"]";
 
 // ---------- what a person does ----------
@@ -354,7 +356,7 @@ try {
   await page.wait("document.querySelectorAll('#chat .composer .files .file').length === 2", "붙인 그림과 파일이 입력칸에 없습니다");
   await write(composer, "이 좌석 배치 그림과 오류 로그를 보고 문서에 예시를 넣어줘");
   await page.wait("document.querySelector('#chat .composer-foot option[value=\"demo-codex-mini\"]') !== null", "모델 목록이 오지 않았습니다");
-  await page.eval("(() => { const choose = document.querySelector('#chat .composer-foot select'); choose.value = 'demo-codex-mini'; choose.dispatchEvent(new Event('change')); return true; })()");
+  await page.eval("(() => { const choose = document.querySelector(" + quoted(modelBox) + "); choose.value = 'demo-codex-mini'; choose.dispatchEvent(new Event('change')); return true; })()");
   await shot("25-attach-files");
   await send("함께 받은 그림 1개");
   await redo("[...document.querySelectorAll('#chat .talk > .msg.user[data-item]')].at(-1)");
@@ -400,7 +402,7 @@ try {
   await page.wait("document.querySelector('#chat .talk .work > summary')?.textContent.includes('만든 파일 seat-help.md')", "Gemini CLI가 만든 파일이 작업 과정에 없습니다");
   // it is carried on here, with the model the CLI is set to unless another is chosen; it is not said again or forked
   await page.wait("document.querySelector('#chat .composer textarea') !== null && !document.querySelector('#chat .redo, #chat .fork-end')", "Gemini CLI 대화에 입력칸이 없거나 고쳐 보내기가 보입니다");
-  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector('#chat .composer-foot select option')?.textContent === 'Gemini CLI 설정대로'", "Gemini CLI 세션의 모델 칸이 CLI의 설정을 말하지 않습니다");
+  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector(" + quoted(modelBox + " option") + ")?.textContent === 'Gemini CLI 설정대로'", "Gemini CLI 세션의 모델 칸이 CLI의 설정을 말하지 않습니다");
   await press("#lanes-toggle");
   await page.wait("document.querySelector(" + quoted(".lane" + geminiId + " .lane-sw.gemini") + ") !== null", "Gemini CLI의 시간 흐름 표식이 없습니다");
   await shot("37-gemini-history", 900);
@@ -452,7 +454,7 @@ try {
   await page.wait("document.querySelector(" + quoted(agyTile + " .tile-client.agy") + ") !== null", "agy CLI의 지도 표식이 없습니다");
   await press(agyTile);
   await page.wait(showing(AGY_SESSION.title) + " && document.querySelector('#chat .composer textarea') !== null && !document.querySelector('#chat .redo')", "agy CLI 대화에 입력칸이 없거나 고쳐 보내기가 보입니다");
-  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector('#chat .composer-foot select option')?.textContent === " + quoted(MODEL.agy), "agy CLI 세션의 모델이 입력칸 아래에 없습니다");
+  await page.wait("!document.querySelector('#chat .composer-foot').hidden && document.querySelector(" + quoted(modelBox + " option") + ")?.textContent === " + quoted(MODEL.agy), "agy CLI 세션의 모델이 입력칸 아래에 없습니다");
   await write(composer, "확인 메일에 예약 취소 방법을 한 줄 적어줘");
   await press("#chat .composer .go");
   await page.wait("document.querySelector('#chat .allow') !== null", "agy CLI 세션의 승인 카드가 뜨지 않았습니다", 20_000);

@@ -9,9 +9,9 @@ import { existsSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { withoutPieces } from "./links.ts";
-import type { Item, Project, Read, Session } from "./model.ts";
+import type { Item, Project, Read, Session, Step } from "./model.ts";
 import { orcaHome } from "./orca.ts";
-import { ms, oneLine, scratch, typed } from "./util.ts";
+import { ms, oneLine, scratch, stepWords, typed } from "./util.ts";
 import { ofProject } from "./worktrees.ts";
 
 export interface OrcaChatTranscript {
@@ -153,6 +153,65 @@ export function readOrcaChatReply(sessionId: string, home = orcaHome()): string 
   }
 }
 
+/** The chats Orca holds that are sessions of a client's own: the client's id of the session -> Orca's id of the chat.
+ *  Only chats of this computer: one on another host is no session of the records here. */
+export function orcaHeld(home = orcaHome()): Map<string, string> {
+  const found = new Map<string, string>();
+  const db = openReadOnly(orcaChatDb(home));
+  if (!db) return found;
+  try {
+    const rows = db.prepare("SELECT session_id, adopted_native_id, json_extract(record_json, '$.location.executionHostId') AS host FROM agent_session_records WHERE adopted_native_id IS NOT NULL").all() as { session_id: string; adopted_native_id: string; host: string | null }[];
+    for (const row of rows) if (!row.host || row.host === "local") found.set(row.adopted_native_id, row.session_id);
+  } catch { /* busy, or a database of another make */ } finally {
+    db.close();
+  }
+  return found;
+}
+
+const STEP_STATE: Record<string, Step["state"]> = { running: "running", pending: "running", failed: "failed" };
+
+/** The steps of a chat that only Orca keeps (client "orca"), by the turn they were taken in, as readOrcaChatSessions
+ *  names the turns. current: the turn of its last request. */
+export function orcaSteps(sessionId: string, home = orcaHome()): { turns: Map<string, Step[]>; current: string | null } {
+  const turns = new Map<string, Step[]>();
+  let current: string | null = null;
+  const db = openReadOnly(orcaChatDb(home));
+  if (!db) return { turns, current };
+  try {
+    const state = db.prepare("SELECT epoch FROM journal_chat_state WHERE session_id = ?").get(sessionId) as { epoch?: string } | undefined;
+    const rows = db.prepare(
+      "SELECT item_id, turn_id, kind, message_role, prompt, lifecycle_state, CASE WHEN kind = 'tool-call' THEN payload_json ELSE json_object('turnScope', json_extract(payload_json, '$.turnScope')) END AS payload_json FROM journal_items WHERE session_id = ? AND hidden = 0 AND kind IN ('turn', 'message', 'tool-call')" + (state?.epoch ? " AND epoch = ?" : "") + " ORDER BY sequence ASC, sequence_index ASC, ordinal ASC"
+    ).all(...(state?.epoch ? [sessionId, state.epoch] : [sessionId])) as { item_id: string; turn_id: string | null; kind: string; message_role: string | null; prompt: number; lifecycle_state: string | null; payload_json: string }[];
+    let at: string | null = null; // the turn as the reader of the talk counts it
+    for (const row of rows) {
+      let payload: any;
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        continue;
+      }
+      if (row.kind === "turn") {
+        at = row.turn_id ?? row.item_id;
+        continue;
+      }
+      const turn: string | null = row.turn_id ?? (typeof payload?.turnScope?.turnItemId === "string" ? payload.turnScope.turnItemId : null) ?? at;
+      if (row.kind === "message") {
+        if (row.prompt === 1 || row.message_role === "user") current = at = turn ?? row.item_id;
+        continue;
+      }
+      if (!turn) continue;
+      const body = payload?.body;
+      const step: Step = { id: row.item_id, name: String(body?.name ?? "도구").slice(0, 40), what: stepWords(body?.input), state: STEP_STATE[String(row.lifecycle_state ?? body?.state)] ?? "done", at: ms(payload?.observedAt) };
+      const list = turns.get(turn);
+      if (list) list.push(step);
+      else turns.set(turn, [step]);
+    }
+  } catch { /* busy, or a database of another make */ } finally {
+    db.close();
+  }
+  return { turns, current };
+}
+
 /** What a chat that Orca runs is doing now, from Orca's own record of its turn: the steps it took (the tools it ran)
  *  and the last thing it said. The client's own record holds only what was said and what was changed, so a turn that
  *  runs commands for a minute adds nothing to it; Orca notes each step as it begins and ends. */
@@ -167,19 +226,6 @@ export interface OrcaDoing {
   said: string;
   /** What the turn waits to be allowed, or to be answered, when it waits: Orca's own words for it. */
   asks?: string;
-}
-
-// (what a step says of itself in words comes before the command it runs: it is what a person reads)
-const STEP_KEYS = ["description", "command", "cmd", "file_path", "path", "pattern", "query", "url", "prompt", "skill", "subject"];
-
-/** What a step is about, in a line: what it says of itself or the file it is at, else the first words given to it. */
-function stepWords(input: unknown): string {
-  if (typeof input === "string") return oneLine(input, 160);
-  if (!input || typeof input !== "object") return "";
-  const given = input as Record<string, unknown>;
-  for (const key of STEP_KEYS) if (typeof given[key] === "string" && given[key]) return oneLine(given[key] as string, 160);
-  const first = Object.values(given).find((value) => typeof value === "string" && value);
-  return typeof first === "string" ? oneLine(first, 160) : "";
 }
 
 /** What the chat `sessionId` (Orca's id for it, or the id of the client's session Orca runs) is doing now. null: Orca

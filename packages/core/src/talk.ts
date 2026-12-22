@@ -16,7 +16,7 @@ import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { claudeLoginHelp, claudeMissing, claudePlugins, findClaude } from "./claude-client.ts";
 import { orcaProgram } from "./orca.ts";
-import { readOrcaChatReply } from "./orca-chat.ts";
+import { readOrcaChatReply, readOrcaDoing } from "./orca-chat.ts";
 import type { Client, Session, StartingClient, TurnEvent } from "./model.ts";
 import { forks, keepsModel, talks } from "./util.ts";
 
@@ -28,8 +28,10 @@ export interface Fresh { client: StartingClient; cwd: string; like: Session | nu
  *  is let read without asking (the other files that were sent along lie there). model: the model to answer with,
  *  when it is not to be the session's own; the session goes on with it afterwards. effort: how hard the model is to
  *  think about this request (Claude Code and Codex take one; the others name it in the model). title: an optional
- *  name for a new session. */
-export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; effort?: string; title?: string }
+ *  name for a new session. through: the chat Orca holds this session as (Orca's id for it): the request is said by way
+ *  of Orca, so that it shows there as well. The model and how hard it thinks are then what was chosen there, and
+ *  pictures go as files named in the words. */
+export interface Along { images?: { path: string; type: string }[]; dirs?: string[]; model?: string; effort?: string; title?: string; through?: string }
 
 /** How hard Claude Code can be told to think (claude --effort). */
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -732,7 +734,7 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
     });
   };
 
-  collect(["agent", "send", where.id, prompt, "--json"], (sendCode, sendOut, sendErr) => {
+  collect(["agent", "send", where.id, "--text=" + prompt, "--json"], (sendCode, sendOut, sendErr) => {
     let sendJson: any = null;
     try { sendJson = JSON.parse(sendOut); } catch { /* plain text error */ }
     if (sendCode !== 0 || sendJson?.ok === false) {
@@ -768,17 +770,76 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
   };
 }
 
+/** Say something to a session by way of the chat Orca holds it as. Two processes that carry on one session each keep
+ *  their own thread of it, and neither shows what was said to the other; said through Orca it is one talk, there and
+ *  here. The turn is Orca's: what is followed here is only that Orca took the request. What comes of it is read from
+ *  the records, as for any session at work somewhere else.
+ *  itself: how the session is carried on without Orca. It is taken when Orca has no such chat open (it is not running,
+ *  or the chat was closed), which is asked before anything is sent: a request is never said twice. */
+function runThroughOrca(chat: string, prompt: string, emit: Emit, itself: (emit: Emit) => Runner): Runner {
+  const bin = orcaProgram();
+  if (!bin) return itself(emit);
+  let runner: Runner | null = null; // once the session is carried on without Orca
+  let ended = false;
+  const finish = (ok: boolean, error?: string) => {
+    if (ended) return;
+    ended = true;
+    emit({ t: "done", ok, ...(error ? { error } : {}) });
+  };
+  const ask = (args: string[], wait: number) => new Promise<{ code: number | null; answer: any; words: string }>((resolve) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], timeout: wait });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => { out += String(chunk); });
+    child.stderr.on("data", (chunk) => { err = (err + String(chunk)).slice(-2000); });
+    child.on("error", (error) => resolve({ code: -1, answer: null, words: error.message }));
+    child.on("close", (code) => {
+      let answer: any = null;
+      try { answer = JSON.parse(out); } catch { /* not in the form asked for */ }
+      resolve({ code, answer, words: String(answer?.error?.message ?? (err.trim() || out.trim())).slice(0, 400) });
+    });
+  });
+  void (async () => {
+    const found = await ask(["agent", "show", chat, "--json"], 8000);
+    if (ended) return;
+    const places = found.answer?.result?.places;
+    if (found.code !== 0 || !Array.isArray(places) || !places.some((one: any) => one?.kind === "chat")) {
+      runner = itself(emit);
+      return;
+    }
+    // (--text=: words that begin with two dashes are else read as an option)
+    const sent = await ask(["agent", "send", chat, "--text=" + prompt, "--json"], 30_000);
+    if (sent.code !== 0 || sent.answer?.ok === false) {
+      // (Orca may have taken it all the same when it does not say that it did not: that is for the person to see there)
+      const surely = sent.answer?.error?.data?.effectsApplied === false;
+      return finish(false, "Orca 채팅에 보내지 못했습니다." + (surely ? "" : " 이미 들어갔을 수도 있으니 다시 보내기 전에 Orca에서 이 채팅을 확인해 주세요.") + (sent.words ? " " + sent.words : ""));
+    }
+    emit({ t: "step", kind: "orca", label: "채팅에 보냈습니다" });
+    // over once Orca is at it: from then on the records tell the rest
+    for (let tries = 0; tries < 12 && !ended && !readOrcaDoing(chat, 1); tries += 1) await new Promise((resolve) => setTimeout(resolve, 250));
+    finish(true);
+  })();
+  return {
+    answer: (id, allow) => runner?.answer(id, allow) ?? false,
+    stop: () => {
+      if (runner) return runner.stop();
+      finish(false, "보내기를 멈췄습니다. 이미 Orca에 들어갔을 수 있으니 Orca에서 확인해 주세요");
+    },
+  };
+}
+
 /** Start one turn in a session. The turn runs on whether or not anything listens. */
 export function startTurn(session: Session, prompt: string, along: Along = {}): Turn {
   if (!talks(session.client)) throw new Error("이 세션은 세션을 연 곳에서 이어서 말해 주세요");
   const client = session.client;
   const where = { id: session.id, fresh: false, cwd: session.cwd, recordPath: session.recordPath, model: session.model };
-  return begin(session.id, prompt, (emit) => {
+  const itself = (emit: Emit) => {
     if (client === "orca") return runOrca(where, prompt, emit);
     if (client === "codex") return runCodex(where, prompt, along, emit, () => {});
     if (client === "claude") return runClaude(where, prompt, along, emit);
     return runAcp(client, where, prompt, along, emit, () => {});
-  });
+  };
+  return begin(session.id, prompt, along.through && client !== "orca" ? (emit) => runThroughOrca(along.through!, prompt, emit, itself) : itself);
 }
 
 /** Begin a new session with a first request. ready: the new session's id, once the client has given it one; it fails
@@ -860,7 +921,7 @@ function begin(sessionId: string, prompt: string, run: (emit: Emit) => Runner): 
     }
     for (const hear of hearers) hear(event);
   };
-  emit({ t: "prompt", text: prompt });
+  emit({ t: "prompt", text: prompt, at: Date.now() });
   runner = run(emit);
   return turn;
 }
