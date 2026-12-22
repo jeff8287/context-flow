@@ -1,11 +1,13 @@
-import { attachComparisonPieces, closeChat, drawChat, refreshComparisonControls } from "./chat.ts";
+import { attachComparisonPieces, closeChat, drawChat, refreshComparisonControls, standTalk } from "./chat.ts";
 import { COMPARISON_QUERY, dockSlot, type ComparisonLink, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
+import { stopDictation } from "./dictate.ts";
 import { setCarryBridge, type Spec } from "./drag.ts";
 import { act, buildGraph, el, shareBasket, state } from "./state.ts";
 import { detachAllTerminals, disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 
 type TalkSelection = { item: string; start: number; text: string };
-type TalkPosition = Pick<ComparisonViewState, "scrollTop" | "atBottom"> & { selection?: TalkSelection };
+/** fresh: the talk was not read here before, and stands where a talk just opened does (chat.ts standTalk). */
+type TalkPosition = Pick<ComparisonViewState, "scrollTop" | "atBottom"> & { selection?: TalkSelection; fresh?: boolean };
 type SavedView = Pick<ComparisonViewState, "tab" | "attached"> & { talk: TalkPosition; contextTop: number };
 
 function readSelection(talk: HTMLElement): TalkSelection | undefined {
@@ -55,6 +57,10 @@ export function startComparisonPane(): boolean {
   }
 
   document.documentElement.classList.add("comparison-embedded");
+  // in a window of its own over the map (apart.ts) the window names the session, and the chat keeps to the talk
+  const asked = new URLSearchParams(location.search);
+  if (asked.get("apart") === "1") document.documentElement.classList.add("apart-embedded");
+  if (asked.get("theme") === "dark" || asked.get("theme") === "light") document.documentElement.dataset.theme = asked.get("theme")!; // before the first map comes
   state.embedded = true;
   const chat = el<HTMLElement>("chat");
   chat.tabIndex = -1;
@@ -94,10 +100,11 @@ export function startComparisonPane(): boolean {
     if (drawing || !state.open) return;
     const talk = part("talk");
     if (talkToRestore && talk?.clientHeight) {
-      const { scrollTop, atBottom, selection } = talkToRestore;
+      const { scrollTop, atBottom, selection, fresh } = talkToRestore;
       talkToRestore = undefined;
       if (selection && !readSelection(talk)) restoreSelection(talk, selection);
-      talk.scrollTop = atBottom && !selection ? talk.scrollHeight : scrollTop;
+      if (fresh) standTalk(talk);
+      else talk.scrollTop = atBottom && !selection ? talk.scrollHeight : scrollTop;
     }
     const context = part("ctx");
     if (contextToRestore !== undefined && context?.clientHeight) {
@@ -122,7 +129,9 @@ export function startComparisonPane(): boolean {
       if (drawing !== turn) return;
       drawing = undefined;
       if (state.open !== target.id) return;
-      if (previous && oldFirst !== part("talk")?.firstChild) talkToRestore ??= previous.talk;
+      // (a talk in view that was read again has kept its own place: chat.ts keepView. One that had no view then,
+      // folded or behind another tab, is put back where it was once it has one.)
+      if (previous && !oldTalk?.clientHeight && oldFirst !== part("talk")?.firstChild) talkToRestore ??= previous.talk;
       if (previous && oldContext?.clientHeight) contextToRestore ??= previous.contextTop;
       restoreViewports();
       if (refreshOwed) refreshView();
@@ -157,7 +166,7 @@ export function startComparisonPane(): boolean {
     if (switching) {
       state.open = target.id;
       state.attached = new Set(attachedInBasket(saved?.attached ?? []));
-      talkToRestore = saved?.talk ?? { scrollTop: 0, atBottom: true };
+      talkToRestore = saved?.talk ?? { scrollTop: 0, atBottom: true, fresh: true };
       contextToRestore = saved?.contextTop;
     }
     if (jumping) talkToRestore = undefined;
@@ -227,6 +236,7 @@ export function startComparisonPane(): boolean {
       if (pending) pendingDrop = { id: pending.id, specs };
       else if (state.open) attachComparisonPieces(specs);
     },
+    hush: stopDictation,
   };
 
   const connected = connect?.call(parent, window, controller);

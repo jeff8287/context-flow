@@ -823,6 +823,23 @@ test("a new session is begun by its own client, in the folder asked for, like a 
   assert.equal(got.turn.threadId, "thread-new");
   assert.deepEqual([got.turn.input[0].text, got.turn.effort], ["처음 할 말", "low"]);
 
+  // how hard to think, when it is said: Claude Code is started with it (one it knows), Codex is given it with the
+  // turn, in place of the one the session it runs like was last at
+  const keen = startNew({ client: "claude", cwd: dir, like: null }, "깊이 생각해줘", { effort: "high" });
+  await keen.ready;
+  await ended(keen.turn);
+  const keenArgs: string[] = told(keen.turn).args;
+  assert.equal(keenArgs[keenArgs.indexOf("--effort") + 1], "high");
+  const odd = startNew({ client: "claude", cwd: dir, like: null }, "깊이 생각해줘", { effort: "hardest" });
+  await odd.ready;
+  await ended(odd.turn);
+  assert.ok(!told(odd.turn).args.includes("--effort"));
+  assert.ok(!heard.args.includes("--effort")); // (and none when none is said)
+  const hard = startNew({ client: "codex", cwd: dir, like: session("old", { recordPath: record, cwd: "/elsewhere" }) }, "깊이 생각해줘", { effort: "xhigh" });
+  await hard.ready;
+  await ended(hard.turn);
+  assert.equal(told(hard.turn).turn.effort, "xhigh");
+
   // a session of the other client is nothing to go by: the client's own defaults
   const plain = startNew({ client: "codex", cwd: dir, like: session("old", { client: "claude", model: "claude-test-1", recordPath: record }) }, "처음 할 말");
   await plain.ready;
@@ -1262,6 +1279,14 @@ test("where the Codex app has no projects, the folders the sessions worked in st
       assert.ok(snap.notes.some((note) => note.startsWith("Codex 앱의 사이드바에 프로젝트가 없어서")));
       // a project is asked for by its folder or its name as well (the Codex thread there has no record to be read, and is left out)
       assert.deepEqual(((await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot).sessions.map((one) => one.id).sort(), ["in-deleted-worktree", "in-desktop", "in-repo", "in-tree", "in-web"]);
+      // the sessions of a project by name and state alone, for the list of a screen that has another project on its map
+      const whole = (await (await fetch(at + "/api/snapshot?project=" + encodeURIComponent(repo))).json()) as Snapshot;
+      const heads = (await (await fetch(at + "/api/sessions?project=" + encodeURIComponent(repo))).json()) as { madeAt: number; sessions: Record<string, unknown>[] };
+      const named = whole.sessions.filter((one) => one.origin !== "subagent" && one.origin !== "side" && one.counts.prompts + one.counts.answers + one.counts.changes > 0);
+      assert.ok(named.length > 0 && heads.madeAt > 0);
+      assert.deepEqual(heads.sessions.map((one) => [one.id, one.client, one.title, one.activity, one.updatedAt]), named.map((one) => [one.id, one.client, one.title, one.activity, one.updatedAt]));
+      assert.ok(heads.sessions.every((one) => Object.keys(one).every((key) => ["id", "client", "projectId", "title", "activity", "needs", "updatedAt", "orca"].includes(key))));
+      assert.equal((await fetch(at + "/api/sessions?project=none-such")).status, 404);
     } finally {
       await served.close();
     }
@@ -1702,6 +1727,18 @@ test("a screen is told of changes to the records of its own sessions, of a recor
   assert.equal(new Interest().matters(records("/records/any.jsonl"), null), true);
   assert.equal(interest.matters({ where: "flow", path: "/flow/pending/x/y.json" }, known), true);
   assert.equal(interest.matters({ where: "live", path: "/live/1.json" }, known), true);
+  // Orca's database holds the chats of every project: a write that was not the screen's says nothing of the next,
+  // which may be a chat just begun in the screen's project. It is passed over for a while only.
+  const orca = records("/orca/agent-session-domain.db-wal");
+  assert.equal(interest.matters(orca, known, 1000), true);
+  interest.settle(known, 1000);
+  assert.equal(interest.matters(orca, known, 5000), false);
+  assert.equal(interest.matters(orca, known, 12_000), true);
+  // (a conversation of the agy CLI has a database to itself: that one stays somebody else's)
+  const agy = records("/agy/conversations/abc.db-wal");
+  assert.equal(interest.matters(agy, known, 1000), true);
+  interest.settle(known, 12_000);
+  assert.equal(interest.matters(agy, known, 60_000), false);
 });
 
 test("a record that is kept open and added to is found to have grown by looking at it, since nothing tells of it", () => {
@@ -1712,7 +1749,7 @@ test("a record that is kept open and added to is found to have grown by looking 
   writeFileSync(still, "a line\n");
   const fd = openSync(held, "a"); // as Codex holds a thread's record: opened once, written to, not closed
   try {
-    const seen = new Map<string, number>();
+    const seen = new Map<string, number | string>();
     // the first look only takes note
     assert.deepEqual(grown([held, still, join(dir, "none.jsonl")], seen), []);
     writeSync(fd, "one more line\n");
@@ -1721,6 +1758,16 @@ test("a record that is kept open and added to is found to have grown by looking 
     writeSync(fd, "and another\n");
     writeFileSync(still, "a line\nmore\n");
     assert.deepEqual(grown([held, still], seen).sort(), [held, still].sort());
+    // written over where it stood, as long as it was (as SQLite writes its write-ahead log): the size says nothing,
+    // the time it was written at does
+    const log = join(dir, "log.db-wal");
+    writeFileSync(log, "frame one.");
+    utimesSync(log, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+    assert.deepEqual(grown([log], seen), []);
+    writeFileSync(log, "frame two.");
+    utimesSync(log, new Date(1_700_000_005_000), new Date(1_700_000_005_000));
+    assert.deepEqual(grown([log], seen), [log]);
+    assert.deepEqual(grown([log], seen), []);
     // a record that went away has not changed: there is nothing to read
     rmSync(still);
     assert.deepEqual(grown([held, still], seen), []);

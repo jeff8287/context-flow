@@ -11,7 +11,7 @@
 </head>
 <body>
 <div id="app">
-  <aside id="side" aria-label="세션 목록">
+  <aside id="side" aria-label="프로젝트와 세션 목록">
     <header class="side-head">
       <b class="brand">맥락 흐름</b>
       <button id="install" class="icon" title="앱으로 설치: Dock에 두고 주소창 없는 제 창으로 엽니다" aria-label="앱으로 설치" aria-haspopup="true" hidden></button>
@@ -40,25 +40,26 @@
       <button id="import" title="내보낸 묶음 파일(.json)을 이 화면에서 엽니다. 읽기만 합니다">묶음 파일 열기…</button>
       <input id="bundle-file" type="file" accept=".json,application/json" hidden>
     </div>
-    <button id="project" aria-haspopup="true" aria-expanded="false" aria-label="프로젝트 고르기"></button>
-    <div id="project-menu" hidden>
-      <div class="proj-find"><input id="project-find" type="search" placeholder="프로젝트 찾기, ~/로 폴더 더하기" aria-label="프로젝트 찾기, 또는 더할 폴더의 경로" autocomplete="off" spellcheck="false"></div>
-      <div id="project-list"></div>
-    </div>
     <div id="frozen" hidden></div>
-    <button id="new-session" title="이 프로젝트에 새 세션을 시작합니다. 담아 둔 조각을 붙여 시작할 수 있습니다"></button>
-    <input id="find" type="search" placeholder="세션 찾기" aria-label="세션 찾기">
-    <div class="side-tools">
-      <button id="only-active" title="작업 중인 세션과 거기 이어진 세션만 켭니다">작업 중인 것만</button>
-      <button id="all-off">모두 끄기</button>
+    <div class="side-find">
+      <input id="find" type="search" placeholder="프로젝트·세션 찾기" aria-label="목록에서 프로젝트와 세션 찾기" autocomplete="off" spellcheck="false">
+      <button id="jump" aria-haspopup="dialog" aria-label="프로젝트나 세션으로 바로 가기"></button>
+      <button id="new-session" class="icon" title="새 세션을 시작합니다. 담아 둔 조각을 붙여 시작할 수 있습니다" aria-label="새 세션"></button>
     </div>
-    <nav id="list" aria-label="세션"></nav>
-    <footer id="foot"></footer>
+    <div id="chips" role="group" aria-label="상태로 거르기"></div>
+    <nav id="list" aria-label="프로젝트와 세션"></nav>
+    <footer class="side-foot">
+      <span id="foot"></span>
+      <span class="foot-tools">
+        <button id="only-active" title="작업 중인 세션과 거기 이어진 세션만 지도에 켭니다. 처음 상태입니다">작업 중만</button>
+        <button id="all-off" title="지도를 비웁니다">모두 끄기</button>
+      </span>
+    </footer>
   </aside>
   <main id="main">
     <div id="stage">
       <div id="map"><div id="world"><svg id="links" aria-hidden="true"></svg></div></div>
-      <div id="empty" hidden>왼쪽 목록에서 세션을 누르면 여기에 올라옵니다</div>
+      <div id="empty" hidden>왼쪽 목록에서 세션 앞의 네모를 누르면 여기에 올라옵니다</div>
       <div id="none" hidden role="status"></div>
       <div class="float tl"><button id="side-toggle" class="icon" title="세션 목록 접기 또는 펴기" aria-label="세션 목록 접기 또는 펴기"></button><button id="new-float" class="icon" title="새 세션" aria-label="새 세션"></button><button id="tour" class="icon" title="둘러보기: 예시 프로젝트를 직접 눌러 보며 화면을 익힙니다" aria-label="둘러보기" hidden></button></div>
       <div id="hub-bar" hidden aria-label="멀티 프로젝트 관제"></div>
@@ -72,6 +73,13 @@
     <section id="drawer" hidden aria-label="시간 흐름"><svg id="lanes"></svg></section>
   </main>
   <aside id="chat" hidden aria-label="대화와 맥락"></aside>
+  <div id="jump-veil" hidden>
+    <div id="jump-box" role="dialog" aria-label="프로젝트나 세션으로 바로 가기">
+      <div class="jump-in"><span id="jump-lead"></span><input id="jump-find" type="text" role="combobox" aria-expanded="true" aria-controls="jump-list" aria-autocomplete="list" placeholder="프로젝트나 세션 이름, ~/로 폴더 더하기" aria-label="프로젝트나 세션 이름, 또는 더할 폴더의 경로" autocomplete="off" spellcheck="false"></div>
+      <div id="jump-list" role="listbox" aria-label="갈 곳"></div>
+      <div id="jump-hint"></div>
+    </div>
+  </div>
   <div id="pick" hidden><button id="pick-hold" title="누르면 고른 글을 조각으로 담아 둡니다. 끌어서 지도의 세션에 놓으면 그 세션에 붙고, 빈 곳에 놓으면 새 세션을 시작합니다">담기</button><button id="pick-trace" title="고른 글이 어디서 왔고 어디로 갔는지 따라갑니다">역추적</button><button id="pick-conclude" title="고른 글을 결론으로 표시합니다. 그 아래에 이 결론을 받은 세션과 받지 않은 세션이 나옵니다">결론</button></div>
 </div>
 <script type="module" src="/src/main.ts"></script>

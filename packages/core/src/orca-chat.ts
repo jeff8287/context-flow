@@ -43,7 +43,12 @@ function openReadOnly(dbPath: string): DatabaseSync | null {
   }
 }
 
-function workspacePathOf(record: any): string {
+/** A folder Orca opened without a worktree of its own is named "<folder>::workspace:<id>" there: the folder is where
+ *  the session worked, and its project is the folder's. */
+const FOLDER_WORKSPACE = /::workspace:[^/]*$/;
+
+/** Where Orca says a chat is, as Orca names the place (a worktree's path, or a folder workspace's name). */
+function placeOf(record: any): string {
   const loc = record?.location;
   if (loc?.executionHostId && loc.executionHostId !== "local") return "";
   const rawWs = typeof loc?.workspaceId === "string" ? loc.workspaceId : "";
@@ -54,6 +59,16 @@ function workspacePathOf(record: any): string {
   const direct = loc?.cwd ?? loc?.worktreePath ?? loc?.workingDirectory ?? loc?.workspacePath;
   return typeof direct === "string" ? direct : "";
 }
+
+/** The folder a chat worked in. */
+function workspacePathOf(record: any): string {
+  return placeOf(record).replace(FOLDER_WORKSPACE, "");
+}
+
+/** Session -> the place Orca names for it, when that is not the folder itself: Orca's own list of its worktrees
+ *  (orca.ts) knows a folder workspace by that name. */
+const places = new Map<string, string>();
+export const orcaChatPlace = (sessionId: string): string | undefined => places.get(sessionId);
 
 function blocksText(blocks: unknown): string {
   if (!Array.isArray(blocks)) return "";
@@ -138,6 +153,102 @@ export function readOrcaChatReply(sessionId: string, home = orcaHome()): string 
   }
 }
 
+/** What a chat that Orca runs is doing now, from Orca's own record of its turn: the steps it took (the tools it ran)
+ *  and the last thing it said. The client's own record holds only what was said and what was changed, so a turn that
+ *  runs commands for a minute adds nothing to it; Orca notes each step as it begins and ends. */
+export interface OrcaDoing {
+  /** When Orca noted the latest of what is told here (0: it does not say). */
+  at: number;
+  /** The last steps of the turn, the latest last. what: what the step is about (a command, a file), cut short. */
+  steps: { id: string; name: string; what: string; state: "running" | "done" | "failed" }[];
+  /** How many steps the turn has taken, with those not listed. */
+  count: number;
+  /** The last words of the turn so far (what the agent said between steps, or thought), cut short. */
+  said: string;
+  /** What the turn waits to be allowed, or to be answered, when it waits: Orca's own words for it. */
+  asks?: string;
+}
+
+// (what a step says of itself in words comes before the command it runs: it is what a person reads)
+const STEP_KEYS = ["description", "command", "cmd", "file_path", "path", "pattern", "query", "url", "prompt", "skill", "subject"];
+
+/** What a step is about, in a line: what it says of itself or the file it is at, else the first words given to it. */
+function stepWords(input: unknown): string {
+  if (typeof input === "string") return oneLine(input, 160);
+  if (!input || typeof input !== "object") return "";
+  const given = input as Record<string, unknown>;
+  for (const key of STEP_KEYS) if (typeof given[key] === "string" && given[key]) return oneLine(given[key] as string, 160);
+  const first = Object.values(given).find((value) => typeof value === "string" && value);
+  return typeof first === "string" ? oneLine(first, 160) : "";
+}
+
+/** What the chat `sessionId` (Orca's id for it, or the id of the client's session Orca runs) is doing now. null: Orca
+ *  does not know the chat, or its last turn is not under way. most: how many of the turn's last steps are told.
+ *  Read-only, and a few rows found by their place in the turn: asked once a second by a screen that has the chat
+ *  open. The turn is found by its own mark, the newest one: a request said while it runs (to steer it, or to wait
+ *  behind it) is no end of it, and a turn of many hundred steps is still found. */
+export function readOrcaDoing(sessionId: string, most = 5, home = orcaHome()): OrcaDoing | null {
+  const db = openReadOnly(orcaChatDb(home));
+  if (!db) return null;
+  try {
+    const found = db.prepare("SELECT session_id FROM agent_session_records WHERE session_id = ? OR adopted_native_id = ? LIMIT 1").get(sessionId, sessionId) as { session_id?: string } | undefined;
+    if (!found?.session_id) return null;
+    const state = db.prepare("SELECT epoch FROM journal_chat_state WHERE session_id = ?").get(found.session_id) as { epoch?: string } | undefined;
+    if (!state?.epoch) return null;
+    const turn = db.prepare(
+      "SELECT sequence, sequence_index, ordinal, lifecycle_state FROM journal_items WHERE session_id = ? AND epoch = ? AND hidden = 0 AND kind = 'turn' ORDER BY sequence DESC, sequence_index DESC, ordinal DESC LIMIT 1"
+    ).get(found.session_id, state.epoch) as { sequence: number; sequence_index: number; ordinal: number; lifecycle_state: string | null } | undefined;
+    if (!turn || (turn.lifecycle_state !== "running" && turn.lifecycle_state !== "pending")) return null;
+    const after = "session_id = ? AND epoch = ? AND hidden = 0 AND (sequence, sequence_index, ordinal) > (?, ?, ?)";
+    const from = [found.session_id, state.epoch, turn.sequence, turn.sequence_index, turn.ordinal];
+    const latest = "ORDER BY sequence DESC, sequence_index DESC, ordinal DESC";
+    const counted = db.prepare("SELECT COUNT(*) AS n FROM journal_items WHERE " + after + " AND kind = 'tool-call'").get(...from) as { n: number };
+    const rows = db.prepare("SELECT item_id, lifecycle_state, payload_json FROM journal_items WHERE " + after + " AND kind = 'tool-call' " + latest + " LIMIT ?")
+      .all(...from, Math.max(1, Math.min(80, Math.floor(most)))) as { item_id: string; lifecycle_state: string | null; payload_json: string }[];
+    let at = 0;
+    const steps: OrcaDoing["steps"] = [];
+    for (const row of rows) {
+      let payload: any;
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        continue;
+      }
+      const body = payload?.body;
+      at = Math.max(at, ms(payload?.observedAt));
+      const how = row.lifecycle_state ?? body?.state;
+      steps.unshift({ id: row.item_id, name: String(body?.name ?? "도구").slice(0, 40), what: stepWords(body?.input), state: how === "running" || how === "pending" ? "running" : how === "failed" ? "failed" : "done" });
+    }
+    let said = "";
+    const spoken = db.prepare("SELECT payload_json FROM journal_items WHERE " + after + " AND kind = 'message' AND message_role IN ('reasoning', 'assistant') " + latest + " LIMIT 1").get(...from) as { payload_json?: string } | undefined;
+    if (spoken?.payload_json) {
+      try {
+        const payload = JSON.parse(spoken.payload_json);
+        said = blocksText(payload?.body?.blocks).slice(0, 700);
+        at = Math.max(at, ms(payload?.observedAt));
+      } catch { /* a row that cannot be read says nothing */ }
+    }
+    // what it waits to be allowed or answered: the newest such row that is not settled (one that was settled after
+    // it does not hide it)
+    let asks = "";
+    const waits = db.prepare("SELECT lifecycle_state, payload_json FROM journal_items WHERE " + after + " AND kind IN ('approval', 'question') " + latest + " LIMIT 8").all(...from) as { lifecycle_state: string | null; payload_json: string }[];
+    for (const wait of waits) {
+      if (wait.lifecycle_state === "resolved" || wait.lifecycle_state === "cancelled") continue;
+      try {
+        const body = JSON.parse(wait.payload_json)?.body;
+        if (body?.resolution) continue;
+        asks = oneLine(String(body?.title ?? body?.question ?? body?.text ?? body?.prompt ?? ""), 200);
+        if (asks) break;
+      } catch { /* nothing to say of it */ }
+    }
+    return { at, steps, count: counted.n, said, ...(asks ? { asks } : {}) };
+  } catch {
+    return null; // busy, or a database of another make
+  } finally {
+    db.close();
+  }
+}
+
 /** Read Orca structured chat sessions working under `project`, deduplicating any native sessions in `existingIds`. */
 export function readOrcaChatSessions(
   project: Project,
@@ -179,6 +290,9 @@ export function readOrcaChatSessions(
 
       const cwd = workspacePathOf(parsed);
       if (!cwd || !ofProject(cwd, project)) continue;
+      const place = placeOf(parsed);
+      if (place !== cwd) places.set(rec.session_id, place);
+      else places.delete(rec.session_id);
 
       const chatState = epochStmt.get(rec.session_id) as { epoch?: string } | undefined;
       const rows = (chatState?.epoch ? itemsWithEpochStmt.all(rec.session_id, chatState.epoch) : itemsAllStmt.all(rec.session_id)) as {

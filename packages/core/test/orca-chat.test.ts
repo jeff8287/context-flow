@@ -8,7 +8,7 @@ import test from "node:test";
 import { PIECE_MARK } from "../src/links.ts";
 import { settleActivity, noLive } from "../src/live.ts";
 import type { Project, Session, TurnEvent } from "../src/model.ts";
-import { orcaChatFolders, orcaChatFoldersOf, readOrcaChatReply, readOrcaChatSessions } from "../src/orca-chat.ts";
+import { orcaChatFolders, orcaChatFoldersOf, orcaChatPlace, readOrcaChatReply, readOrcaChatSessions, readOrcaDoing } from "../src/orca-chat.ts";
 import { canStart, listModels, startTurn } from "../src/talk.ts";
 
 function createTestDb(home: string): DatabaseSync {
@@ -164,10 +164,30 @@ test("readOrcaChatSessions parses prompts, answers, diffs, reads, approval/quest
       body: { kind: "message", role: "user", blocks: [{ type: "text", text: "원격 채팅" }] },
     }));
 
+    // 5. A folder Orca opened without a worktree: Orca names the place "<folder>::workspace:<id>"
+    const named = `${root}::workspace:1f0c-77`;
+    insertRec.run("orca-folder", JSON.stringify({
+      sessionId: "orca-folder",
+      provider: "claude",
+      conversationName: "폴더 작업공간",
+      location: { executionHostId: "local", workspaceId: `ws-uuid::${named}` },
+      createdAt: now - 6_000,
+      updatedAt: now - 4_000,
+      lastTurn: { state: "settled", at: now - 4_000 },
+    }));
+    insertItem.run("orca-folder", "ep-f", "f1", 1, 1, 0, "message", "user", null, 1, 0, null, null, JSON.stringify({
+      observedAt: now - 6_000,
+      body: { kind: "message", role: "user", blocks: [{ type: "text", text: "폴더에서 한 요청" }] },
+    }));
+
     const existing = new Set(["native-codex-1"]);
     const res = readOrcaChatSessions(project(root), orcaDir, existing, now);
     assert.equal(res.notes.length, 0);
-    assert.equal(res.transcripts.length, 2);
+    assert.equal(res.transcripts.length, 3);
+    // the folder workspace's session worked in the folder, and is of its project; Orca's name for the place is kept beside
+    assert.equal(res.transcripts.find((t) => t.session.id === "orca-folder")!.session.cwd, root);
+    assert.equal(orcaChatPlace("orca-folder"), named);
+    assert.equal(orcaChatPlace("orca-chat-1"), undefined);
 
     const first = res.transcripts.find((t) => t.session.id === "orca-chat-1")!;
     assert.equal(first.session.client, "orca");
@@ -191,6 +211,7 @@ test("readOrcaChatSessions parses prompts, answers, diffs, reads, approval/quest
     // Folders & lookup helpers
     const folders = orcaChatFolders(orcaDir);
     assert.ok(folders.has(root));
+    assert.deepEqual([...folders.keys()].filter((folder) => folder.includes("::")), []);
     assert.deepEqual(orcaChatFoldersOf("orca-chat-1", orcaDir), [root]);
     assert.deepEqual(orcaChatFoldersOf("native-codex-1", orcaDir), [root]);
     assert.equal(readOrcaChatReply("orca-chat-1", orcaDir), "수정 완료했습니다.");
@@ -279,6 +300,76 @@ process.exit(1);
     else process.env.CONTEXT_FLOW_ORCA_HOME = prevHome;
     if (prevOrca === undefined) delete process.env.CONTEXT_FLOW_ORCA;
     else process.env.CONTEXT_FLOW_ORCA = prevOrca;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readOrcaDoing tells the steps and last words of a turn Orca is running, by Orca's id or the client's", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cf-orca-doing-"));
+  const orcaDir = join(dir, "orca");
+  const now = Date.now();
+  const db = createTestDb(orcaDir);
+  try {
+    const insertRec = db.prepare("INSERT INTO agent_session_records(session_id, record_json) VALUES (?, ?)");
+    const insertState = db.prepare("INSERT INTO journal_chat_state(session_id, workspace_id, epoch) VALUES (?, ?, ?)");
+    const insertItem = db.prepare(`
+      INSERT INTO journal_items(session_id, epoch, item_id, ordinal, sequence, hidden, kind, message_role, turn_id, prompt, assistant_prose, lifecycle_state, turn_completed_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const row = (session: string, id: string, at: number, kind: string, role: string | null, prompt: number, state: string | null, body: unknown, hidden = 0) =>
+      insertItem.run(session, "ep", id, at, at, hidden, kind, role, null, prompt, 0, state, null, JSON.stringify({ observedAt: now - 1000 + at, body }));
+
+    // a turn under way: an earlier turn that ended, then a request, the mark of its turn, words and steps
+    insertRec.run("orca-busy", JSON.stringify({ sessionId: "orca-busy", provider: "claude", providerHandleChain: [{ handle: { sessionId: "native-claude-9" } }] }));
+    insertState.run("orca-busy", "ws", "ep");
+    row("orca-busy", "p0", 1, "message", "user", 1, null, { kind: "message", role: "user", blocks: [{ type: "text", text: "앞선 요청" }] });
+    row("orca-busy", "t0", 2, "turn", null, 0, "completed", { kind: "turn", state: "completed" });
+    row("orca-busy", "old", 3, "tool-call", null, 0, "completed", { kind: "tool-call", name: "Bash", input: { command: "echo old" } });
+    row("orca-busy", "p1", 4, "message", "user", 1, null, { kind: "message", role: "user", blocks: [{ type: "text", text: "테스트 돌려줘" }] });
+    row("orca-busy", "t1", 5, "turn", null, 0, "running", { kind: "turn", state: "running" });
+    row("orca-busy", "s1", 6, "tool-call", null, 0, "completed", { kind: "tool-call", name: "Read", input: { file_path: "/repo/src/app.ts" } });
+    row("orca-busy", "m1", 7, "message", "reasoning", 0, "completed", { kind: "message", role: "reasoning", blocks: [{ type: "text", text: "먼저 테스트를\n돌려 봅니다." }] });
+    row("orca-busy", "s2", 8, "tool-call", null, 0, "failed", { kind: "tool-call", name: "Bash", input: { command: "npm run lint" } });
+    row("orca-busy", "gone", 9, "tool-call", null, 0, "running", { kind: "tool-call", name: "Hidden", input: {} }, 1);
+    row("orca-busy", "s3", 10, "tool-call", null, 0, "running", { kind: "tool-call", name: "Bash", input: { command: "npm test -- --watch=false", description: "Run the tests once" } });
+
+    for (const id of ["orca-busy", "native-claude-9"]) {
+      const doing = readOrcaDoing(id, 5, orcaDir);
+      assert.ok(doing, id);
+      assert.deepEqual(doing.steps.map((step) => [step.name, step.what, step.state]), [
+        ["Read", "/repo/src/app.ts", "done"],
+        ["Bash", "npm run lint", "failed"],
+        ["Bash", "Run the tests once", "running"], // what the step says of itself, before its command
+      ]);
+      assert.equal(doing.count, 3); // the step of the turn before is not of this one, the hidden row is not told
+      assert.equal(doing.said, "먼저 테스트를\n돌려 봅니다.");
+      assert.equal(doing.at, now - 1000 + 10);
+      assert.equal(doing.asks, undefined);
+    }
+    // only the last steps are told when the turn has more, and all of them are counted
+    const few = readOrcaDoing("orca-busy", 2, orcaDir)!;
+    assert.deepEqual([few.steps.map((step) => step.what), few.count], [["npm run lint", "Run the tests once"], 3]);
+    // a request said while the turn runs (to steer it) is no end of the turn: what follows it is of the turn too
+    row("orca-busy", "p2", 11, "message", "user", 1, null, { kind: "message", role: "user", blocks: [{ type: "text", text: "린트는 건너뛰어" }] });
+    row("orca-busy", "s4", 12, "tool-call", null, 0, "completed", { kind: "tool-call", name: "Edit", input: { file_path: "/repo/src/app.ts" } });
+    row("orca-busy", "a1", 13, "approval", null, 0, "pending", { kind: "approval", title: "Run: rm -rf dist" });
+    const steered = readOrcaDoing("orca-busy", 5, orcaDir)!;
+    assert.deepEqual([steered.count, steered.steps.at(-1)?.name, steered.asks], [4, "Edit", "Run: rm -rf dist"]);
+    // one that was asked later and is settled does not hide the one still waiting
+    row("orca-busy", "a2", 14, "approval", null, 0, "resolved", { kind: "approval", title: "Run: ls", resolution: "allowed" });
+    assert.equal(readOrcaDoing("orca-busy", 5, orcaDir)!.asks, "Run: rm -rf dist");
+
+    // a turn that has ended, a chat Orca does not know, and a home with no database: nothing is being done
+    insertRec.run("orca-rest", JSON.stringify({ sessionId: "orca-rest", provider: "codex" }));
+    insertState.run("orca-rest", "ws", "ep");
+    row("orca-rest", "p1", 1, "message", "user", 1, null, { kind: "message", role: "user", blocks: [{ type: "text", text: "요청" }] });
+    row("orca-rest", "t1", 2, "turn", null, 0, "completed", { kind: "turn", state: "completed" });
+    row("orca-rest", "s1", 3, "tool-call", null, 0, "completed", { kind: "tool-call", name: "Bash", input: { command: "ls" } });
+    assert.equal(readOrcaDoing("orca-rest", 5, orcaDir), null);
+    assert.equal(readOrcaDoing("nobody", 5, orcaDir), null);
+    assert.equal(readOrcaDoing("orca-busy", 5, join(dir, "none")), null);
+  } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
