@@ -299,13 +299,28 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   let finished = false;
   let stopped = false;
   let stderr = "";
+  let termTimer: ReturnType<typeof setTimeout> | undefined;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearKillTimers = () => {
+    clearTimeout(termTimer);
+    clearTimeout(killTimer);
+  };
   const finish = (ok: boolean, error?: string) => {
     if (finished) return;
     finished = true;
     const helped = error && /(?:please run \/login|not logged in|authentication failed|invalid (?:bearer|oauth) token|\b401\b.*(?:authentication|unauthorized))/i.test(error) ? claudeLoginHelp(claude) : error;
     emit({ t: "done", ok, ...(helped ? { error: helped } : {}) });
     if (child.stdin.writable) child.stdin.end();
-    setTimeout(() => child.kill(), 500);
+    if (child.exitCode === null && child.signalCode === null) {
+      termTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      }, 500);
+      termTimer.unref?.();
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, 3500);
+      killTimer.unref?.();
+    }
   };
   child.stderr.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-2000); });
   child.on("error", (error) => finish(false, notThere(error) ? claudeMissing : "Claude Code를 실행하지 못했습니다: " + error.message));
@@ -313,8 +328,9 @@ function runClaude(session: Where & { id: string }, prompt: string, along: Along
   // "close" comes once the output has been read to its end. A process Claude Code started can keep that output open
   // after Claude Code itself is gone: the turn is then ended a moment after Claude Code exited.
   let late: ReturnType<typeof setTimeout> | undefined;
-  child.on("exit", (code) => { late = setTimeout(() => ended(code), 1000); });
+  child.on("exit", (code) => { clearKillTimers(); late = setTimeout(() => ended(code), 1000); });
   child.on("close", (code) => {
+    clearKillTimers();
     clearTimeout(late);
     ended(code);
   });
