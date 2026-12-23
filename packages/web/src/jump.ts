@@ -126,7 +126,7 @@ function addSession({ session, project, here }: Known, now: number) {
   const tail: (HTMLElement | string)[] = [];
   if (session.hidden) tail.push("숨긴 세션");
   if (project) tail.push(h("span", "jump-of", projName(project)));
-  if (mine(session)) tail.push(h("span", "row-bang", "!"));
+  if (mine(session)) tail.push(h("span", "row-bang" + (session.failed && !(session.activity === "running" && session.needs) ? " bad" : ""), "!"));
   else if (session.activity === "running") tail.push(h("span", "row-live"));
   tail.push(mine(session) ? stateWord(session) : ago(session.updatedAt, now));
   add("session", h("span", "sw " + session.client), session.title, session.given ?? "", tail, () => (here || !project ? act.openChat(session.id) : act.openElsewhere(project.id, session.id)));

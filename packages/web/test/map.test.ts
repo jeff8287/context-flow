@@ -5,6 +5,7 @@ import type { ItemHead, Overlap, Session } from "../../core/src/model.ts";
 import { atOnceOf, noticeLine, noticesOf } from "../src/notice.ts";
 import { apartGroups, apartOf, clearOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Rect } from "../src/route.ts";
+import { sameBoxes } from "../src/same.ts";
 import type { Flow, Share } from "../src/state.ts";
 
 const session = (id: string, projectId = "p", more: Partial<Session> = {}): Session => ({
@@ -309,4 +310,42 @@ test("tiles let go together on top of others all go the same way, by the least t
   // nowhere within reach: they stay where they were let go
   const wall = Array.from({ length: 40 }, (_, x) => Array.from({ length: 40 }, (_, y) => ({ x: (x - 20) * 100, y: (y - 20) * 60 }))).flat();
   assert.deepEqual(clearOf([{ x: 0, y: 0 }], wall, step), { x: 0, y: 0 });
+});
+
+test("same-request frames stay one box when clear, and split so no non-member tile is ever enclosed", () => {
+  const pad = 7;
+  const col = (c: number) => c * (W + GX);
+  const row = (r: number) => r * (H + 24);
+  // contiguous members with a non-member off to the side stay one single frame
+  const cleanSpots = new Map<string, Spot>([
+    ["a", { x: col(0), y: row(0) }],
+    ["b", { x: col(0), y: row(1) }],
+    ["other", { x: col(1), y: row(0) }],
+  ]);
+  const one = sameBoxes(["a", "b"], cleanSpots, pad);
+  assert.equal(one.length, 1);
+  assert.deepEqual(one[0].ids.sort(), ["a", "b"]);
+  assert.equal(meet(one[0], { x: col(1), y: row(0), w: W, h: H }), false);
+
+  // separated members (diagonal across a non-member grid) never enclose non-members
+  const grid = new Map<string, Spot>([
+    ["m0", { x: col(0), y: row(1) }],
+    ["m1", { x: col(1), y: row(0) }],
+    ["n1", { x: col(1), y: row(1) }],
+    ["m2", { x: col(1), y: row(2) }],
+    ["m3", { x: col(2), y: row(0) }],
+    ["n2", { x: col(2), y: row(1) }],
+    ["n3", { x: col(2), y: row(2) }],
+  ]);
+  const boxes = sameBoxes(["m0", "m1", "m2", "m3"], grid, pad);
+  assert.equal(boxes.length, 3); // [m1, m3] merged along top row, [m0] alone, [m2] alone
+  assert.deepEqual(boxes.flatMap((box) => box.ids).sort(), ["m0", "m1", "m2", "m3"]);
+  for (const box of boxes) {
+    for (const non of ["n1", "n2", "n3"]) {
+      const spot = grid.get(non)!;
+      assert.equal(meet(box, { x: spot.x, y: spot.y, w: W, h: H }), false, non + " must not be enclosed");
+    }
+  }
+  // top-leftmost box comes first so the primary label sits at the top of the group
+  assert.deepEqual(boxes[0].ids.sort(), ["m1", "m3"]);
 });

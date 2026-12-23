@@ -1,7 +1,7 @@
 // What the screen says became of what was said: on the card that follows one thing said to several, on a card for each
 // session, in the list, and at the foot of the talk. The stand-ins fail when they are asked to (demo/agent.ts).
 import assert from "node:assert/strict";
-import { HOLDING, SAID, eventually, idOf, onScreen, project, projectId, row, titleOf, type Screen } from "./screen.ts";
+import { HOLDING, SAID, eventually, idOf, onScreen, project, projectId, row, tile, titleOf, type Screen } from "./screen.ts";
 
 const BOX = "#ask textarea";
 const REASON = "데모 에이전트의 한도에 닿았습니다";
@@ -255,4 +255,80 @@ onScreen("a reservation that failed is sent again in its place, also after the s
   await again("또 고친 말로 바로 실패해 주세요");
   await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 보내지 못함 1 · 답하지 못함 1"));
   await eventually(async () => assert.match(await screen.says("#chat .composer .reserved"), /또 고친 말로/));
+});
+
+onScreen("the batch card draws approval waits inside the row and colours only failed counts red", async (screen) => {
+  await screen.open("seat-api");
+  await sayTo(screen, "NOTES.md를 고쳐 주세요", "docs", "ci");
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 허용 기다림 2"));
+  const askBox = await screen.ask<{ border: string; fits: boolean }>(`(() => {
+    const btn = document.querySelector("#toasts .batch-list button");
+    const word = btn.querySelector("span.tone-ask");
+    return { border: getComputedStyle(word).borderTopWidth, fits: word.getBoundingClientRect().height <= btn.getBoundingClientRect().height };
+  })()`);
+  assert.deepEqual(askBox, { border: "0px", fits: true });
+  for (const name of ["docs", "ci"]) {
+    const { turn } = await screen.api("/api/turn/active?session=" + idOf(name));
+    await screen.api("/api/turn/stop", { turn });
+  }
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 멈춤 2"));
+  await screen.press("#toasts .batch-shut");
+
+  // partial failure on two fresh waiting sessions: only the failed part of the summary is red
+  await screen.breakOff("/api/send", `"session":"${idOf("tests")}"`);
+  await sayTo(screen, "하는 일을 알려 주세요", "tests", "cause");
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 보내지 못함 1 · 끝남 1"));
+  const spans = await screen.ask<{ text: string; color: string }[]>(`
+    [...document.querySelectorAll("#toasts .batch-how span")].map((one) => ({ text: one.textContent, color: getComputedStyle(one).color }))
+  `);
+  assert.equal(spans.length, 2);
+  assert.equal(spans[0].text, "보내지 못함 1");
+  assert.equal(spans[0].color, "rgb(208, 69, 63)");
+  assert.equal(spans[1].text, "끝남 1");
+  assert.notEqual(spans[1].color, "rgb(208, 69, 63)");
+});
+
+onScreen("a failed tile matches the row's red mark and stays marked when zoomed far out", async (screen) => {
+  await screen.open("seat-api");
+  await screen.bringOut("docs");
+  await elsewhere(screen, "docs", "도중에 실패해 주세요");
+  await eventually(async () => assert.match(await stateIn(screen, "docs"), /답하지 못함/));
+  // wait until the snapshot reflects that the turn stopped so the tile is unfilled and its text turns red too
+  await eventually(async () => assert.equal(await screen.isThere(tile("docs") + ".failed:not(.running)"), true));
+  const colours = await screen.ask<{ rowBg: string; tileBg: string; tileWord: string }>(`(() => ({
+    rowBg: getComputedStyle(document.querySelector(${JSON.stringify(row("docs") + " .row-bang.bad")})).backgroundColor,
+    tileBg: getComputedStyle(document.querySelector(${JSON.stringify(tile("docs") + " .bang.bad")})).backgroundColor,
+    tileWord: getComputedStyle(document.querySelector(${JSON.stringify(tile("docs") + " .tile-status span.bad")})).color,
+  }))()`);
+  assert.equal(colours.tileBg, colours.rowBg);
+  assert.equal(colours.tileWord, "rgb(208, 69, 63)");
+  // zoom out below FAR (0.75): the corner warning badge becomes visible even though .tile-meta hides
+  await screen.press("#zoom-out");
+  await screen.press("#zoom-out");
+  await eventually(async () => assert.equal(await screen.ask("document.getElementById('world').dataset.level"), "far"));
+  const far = await screen.ask<{ display: string; width: number }>(`(() => {
+    const el = document.querySelector(${JSON.stringify(tile("docs") + " .tile-far-bad")});
+    return { display: getComputedStyle(el).display, width: el.getBoundingClientRect().width };
+  })()`);
+  assert.notEqual(far.display, "none");
+  assert.ok(far.width > 0);
+});
+
+onScreen("a reserved message shows on the row and tile, and can be cancelled from the session menu", async (screen) => {
+  await screen.open("seat-api");
+  await elsewhere(screen, "docs", "NOTES.md를 고쳐 주세요");
+  await eventually(async () => assert.match(await stateIn(screen, "docs"), /허용 기다림/));
+  await screen.api("/api/follow-up", { project: projectId("seat-api"), session: idOf("docs"), text: "그다음에 할 말" });
+  await eventually(async () => assert.equal(await screen.says(row("docs") + " .row-reserved"), "예약"));
+  await eventually(async () => assert.equal(await screen.says(tile("docs") + " .chipx.reserved"), "예약"));
+  await screen.menuOf(row("docs") + " .row-open");
+  const opened = await screen.menu();
+  assert.ok(opened?.rows.includes("예약한 말 보기"), opened?.rows.join(", "));
+  assert.ok(opened?.rows.includes("예약 취소"), opened?.rows.join(", "));
+  await screen.choose("예약 취소");
+  await eventually(async () => assert.match(await screen.newestCard(), /예약을 취소했습니다/));
+  await eventually(async () => assert.equal(await screen.isThere(row("docs") + " .row-reserved"), false));
+  await eventually(async () => assert.equal(await screen.isThere(tile("docs") + " .chipx.reserved"), false));
+  const { turn } = await screen.api("/api/turn/active?session=" + idOf("docs"));
+  if (turn) await screen.api("/api/turn/stop", { turn });
 });

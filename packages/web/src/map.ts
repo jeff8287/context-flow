@@ -24,7 +24,8 @@ import { isApart, openApart } from "./apart.ts";
 import { menuPress } from "./menu.ts";
 import { meets, partOf, pickMore } from "./pick.ts";
 import { clearPicked, isPicked, markPicked, pressed, setPicked } from "./picks.ts";
-import { act, ago, branchWords, CLIENT, colorOf, el, failedWord, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
+import { sameBoxes } from "./same.ts";
+import { act, ago, branchWords, CLIENT, clock, colorOf, el, failedWord, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, waitingFor, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -139,6 +140,16 @@ export function focusMap(id: string | null) {
   world.classList.toggle("focus", lit.size > 1); // a session nothing ties has nothing to point at: leave the rest as it is
 }
 
+/** Light up the frames and tiles of one same-request group while the pointer is on its label. */
+function focusSame(sameKey: string, memberIds: string[]) {
+  const world = el<HTMLElement>("world");
+  world.querySelectorAll(".lit").forEach((node) => node.classList.remove("lit"));
+  const lit = new Set(memberIds.filter((id) => state.on.has(id)));
+  world.querySelectorAll<HTMLElement>(".tile").forEach((node) => node.classList.toggle("lit", lit.has(node.dataset.id!)));
+  world.querySelectorAll<HTMLElement>(".same, .same-name").forEach((node) => node.classList.toggle("lit", node.dataset.same === sameKey));
+  world.classList.toggle("focus", lit.size > 0);
+}
+
 let resting = 0;
 export function hidePeek() {
   clearTimeout(resting);
@@ -170,6 +181,12 @@ function peek(session: Session, tile: HTMLElement) {
     if (session.failed) {
       const row = h("div", "peek-row");
       row.append(h("i", "", failedWord(session.failed)), session.failed.error ?? "");
+      card.append(row);
+    }
+    const reserved = waitingFor(session.id);
+    if (reserved) {
+      const row = h("div", "peek-row");
+      row.append(h("i", "", "예약됨"), clock(reserved.said) + "에 예약 · 턴이 끝나면 보냅니다 (대화를 열면 말이 보입니다)");
       card.append(row);
     }
     if (session.activity === "running" && (session.needs || quietFor(session, state.snap!.madeAt) >= 2)) {
@@ -358,8 +375,10 @@ export function drawMap() {
   const shares = state.graph.shares.filter((share) => ids.has(share.a) && ids.has(share.b));
   // Sessions given the same request stand together, as sessions that changed the same file do (place.ts). Nothing
   // went from one to another, so no line is drawn between them: a frame goes round them below.
-  const same = state.graph.same.map((one) => ({ ...one, members: one.members.filter((member) => ids.has(member.sessionId)) })).filter((one) => one.members.length > 1);
-  const together: Share[] = [...shares, ...same.flatMap((one) => one.members.slice(1).map((member) => ({ a: one.members[0].sessionId, b: member.sessionId, files: [], now: [] })))];
+  const same = state.graph.same
+    .map((one, idx) => ({ one, idx, members: one.members.filter((member) => ids.has(member.sessionId)), off: one.members.filter((member) => !ids.has(member.sessionId) && !state.sessions.get(member.sessionId)?.hidden) }))
+    .filter((entry) => entry.members.length > 1);
+  const together: Share[] = [...shares, ...same.flatMap((entry) => entry.members.slice(1).map((member) => ({ a: entry.members[0].sessionId, b: member.sessionId, files: [], now: [] })))];
   // where and when each session worked: the sessions nothing ties stand by these
   const roots = projectsOn().flatMap((one) => one.roots);
   const apart = apartOf(sessions, state.snap?.items ?? [], roots);
@@ -392,13 +411,26 @@ export function drawMap() {
   placed = spots;
   lastFrames = new Map(frames);
   el<HTMLElement>("tidy").hidden = ![...pins.keys()].some((id) => ids.has(id));
-  // the frame round each set of sessions given the same request: of each project's on its own, when several are on the map
-  const sameFrames = same.flatMap((one) => [...d3.group(one.members, (member) => zoneOf.get(member.sessionId)).values()].filter((part) => part.length > 1).map((part) => {
-    const corners = part.map((member) => spots.get(member.sessionId)!);
-    const x = Math.min(...corners.map((spot) => spot.x)) - SAME_PAD;
-    const y = Math.min(...corners.map((spot) => spot.y)) - SAME_PAD;
-    return { one, part, x, y, w: Math.max(...corners.map((spot) => spot.x)) + W + SAME_PAD - x, h: Math.max(...corners.map((spot) => spot.y)) + H + SAME_PAD - y };
-  }));
+  // the frame round each set of sessions given the same request: of each project's on its own, when several are on the map;
+  // never enclosing a tile that did not receive the request (same.ts)
+  const sameFrames = same.flatMap(({ one, idx, members, off }) => {
+    const byZone = [...d3.group(members, (member) => zoneOf.get(member.sessionId)).values()];
+    const memberById = new Map(members.map((member) => [member.sessionId, member]));
+    const boxes = byZone.flatMap((part) => sameBoxes(part.map((member) => member.sessionId), spots, SAME_PAD))
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+    return boxes.map((box, at) => ({
+      one,
+      idx,
+      allOn: members,
+      off,
+      part: box.ids.map((id) => memberById.get(id)!),
+      primary: at === 0,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+    }));
+  });
   // Of the sessions nothing ties, in each project's part of the map: a frame round each folder they worked in, when
   // there is more than one, and a band under each run of them at work at the same time.
   const around = (ids: string[], pad: number): Frame => {
@@ -493,7 +525,10 @@ export function drawMap() {
   const open = (x: number, y: number, room: { w: number; h: number }) => !taken.some((box) => Math.abs(box.x - x) < (box.w + room.w) / 2 + 4 && Math.abs(box.y - y) < (box.h + room.h) / 2 + 1);
   // the name on the edge of each frame of the same request has one place only: no other label is put on it
   const sameNames = sameFrames.map((frame) => {
-    const label = "같은 요청 · " + short(frame.one.excerpt, 22);
+    const away = frame.off.length;
+    const label = frame.primary
+      ? "같은 요청 · " + short(frame.one.excerpt, away ? 20 : 22) + (away ? " · 지도 밖 " + away : "")
+      : "= 같은 요청";
     const room = { w: (label.length * 10.5 + 16) / zoomed, h: 18 / zoomed };
     taken.push({ x: frame.x + 14 / zoomed + room.w / 2, y: frame.y, ...room });
     return { frame, label };
@@ -861,17 +896,26 @@ export function drawMap() {
   // Sessions given the same request: a frame round their tiles, with the beginning of the request on its upper edge.
   // A press on the name opens the request in the first of them; the pane steps on from there to the others' answers.
   for (const { frame, label } of sameNames) {
+    const key = String(frame.idx);
     const ring = h("div", "same");
+    ring.dataset.same = key;
     ring.style.left = frame.x + "px";
     ring.style.top = frame.y + "px";
     ring.style.width = frame.w + "px";
     ring.style.height = frame.h + "px";
     const first = frame.part[0];
-    const named = h("button", "same-name", label);
+    const named = h("button", "same-name" + (frame.primary ? "" : " part"), label);
     named.type = "button";
+    named.dataset.same = key;
+    named.dataset.sameIdx = key;
     named.style.left = frame.x + 14 / zoomed + "px";
     named.style.top = frame.y + "px";
-    named.title = "같은 요청을 세션 " + frame.part.length + "개에 30분 안에 보냈습니다: " + frame.part.map((member) => "‘" + name(member.sessionId) + "’").join(", ") + "\n“" + frame.one.excerpt + (frame.one.chars > frame.one.excerpt.length ? "…" : "") + "”\n누르면 첫 세션의 그 요청이 열리고, 대화창에서 ‹ › 로 다른 세션의 답을 넘겨 봅니다";
+    const total = frame.allOn.length + frame.off.length;
+    const allNames = [...frame.allOn, ...frame.off].map((member) => "‘" + name(member.sessionId) + "’").join(", ");
+    named.title = "같은 요청을 세션 " + total + "개에 30분 안에 보냈습니다" + (frame.off.length ? " (지도 밖 " + frame.off.length + "개)" : "") + ": " + allNames + "\n“" + frame.one.excerpt + (frame.one.chars > frame.one.excerpt.length ? "…" : "") + "”\n누르면 이 세션의 그 요청이 열리고, 대화창에서 ‹ › 로 다른 세션의 답을 넘겨 봅니다";
+    const onIds = frame.allOn.map((member) => member.sessionId);
+    named.onpointerenter = () => focusSame(key, onIds);
+    named.onpointerleave = () => focusMap(null);
     named.onclick = () => act.openChat(first.sessionId, first.itemId);
     world.append(ring, named);
   }
@@ -997,9 +1041,12 @@ export function drawMap() {
       status.append(h("i", "bang", "!"), h("span", "", stateWord(session) + (quiet >= 2 ? " · " + quiet + "분째" : "")));
     } else if (session.failed) {
       // the last thing said to it from here came to nothing: nor does that pass by itself
-      tile.classList.add("needs");
+      tile.classList.add("failed");
       tile.title = failedWord(session.failed) + ": " + session.failed.error;
-      status.append(h("i", "bang", "!"), h("span", "", (session.activity === "running" ? "작업 중 · " : "") + failedWord(session.failed)));
+      status.append(h("i", "bang bad", "!"), h("span", "bad", (session.activity === "running" ? "작업 중 · " : "") + failedWord(session.failed)));
+      const farBang = h("i", "tile-far-bad", "!");
+      farBang.setAttribute("aria-hidden", "true");
+      tile.append(farBang);
     } else if (session.activity === "running") status.append(h("i", "pulse"), h("span", "", "작업 중" + (quiet >= 2 ? " · " + quiet + "분째 조용" : session.nowFile ? " · " + session.nowFile.split("/").pop() : "")));
     else if (session.activity === "waiting") status.append(h("i", "wait-dot"), h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));
@@ -1025,6 +1072,14 @@ export function drawMap() {
       chip.innerHTML = ICON.file;
       if (files.length > 1) chip.append(String(files.length));
       chip.title = "다른 세션도 지금 고치고 있는 파일: " + files.join(", ") + " (" + changing.map((share) => "‘" + (state.sessions.get(share.a === session.id ? share.b : share.a)?.title ?? "") + "’").join(", ") + ")";
+      marks.append(chip);
+    }
+    const reserved = waitingFor(session.id);
+    if (reserved) {
+      const chip = h("span", "chipx reserved");
+      chip.innerHTML = ICON.clock;
+      chip.append("예약");
+      chip.title = "턴이 끝나면 보낼 말이 예약되어 있습니다 (" + clock(reserved.said) + ") · 대화를 열면 말이 보입니다";
       marks.append(chip);
     }
     const kids = state.graph.kids.get(session.id)?.length ?? 0;

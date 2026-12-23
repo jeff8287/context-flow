@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Sent, SentNow, SessionHead } from "../../core/src/model.ts";
 import { noticeLine, noticesOf, noticesOfSent } from "../src/notice.ts";
-import { hear, standing, summary, type One } from "../src/said.ts";
+import { hear, standing, summary, summaryParts, type One } from "../src/said.ts";
 import { atWork, fits, mine, ordered, shownFirst } from "../src/tree.ts";
 
 const sent = (session: string, state: Sent["state"], more: Partial<Sent> = {}): Sent => ({ id: "of " + session, session, project: "p", projectName: "P", title: "title of " + session, client: "codex", said: 4000, from: 4000, at: 5000, state, ...more });
@@ -75,6 +75,11 @@ test("only what the session did not act on is offered to be said again", () => {
   // a server that says nothing of the kind: that it was sent is all there is to say
   assert.deepEqual(standing({ session: head("a", "waiting"), project: "p", id: "x" }, false), { word: "보냄", tone: "good", over: true });
   assert.equal(summary([{ word: "끝남", tone: "good" }, { word: "예약함", tone: "" }, { word: "끝남", tone: "good" }]), "끝남 2 · 예약함 1");
+  assert.deepEqual(
+    summaryParts([{ word: "끝남", tone: "good" }, { word: "보내지 못함", tone: "bad" }, { word: "끝남", tone: "good" }]),
+    [{ text: "보내지 못함 1", bad: true }, { text: "끝남 2", bad: false }],
+  );
+  assert.equal(summary([{ word: "끝남", tone: "good" }, { word: "답하지 못함", tone: "bad" }]), "답하지 못함 1 · 끝남 1");
 });
 
 test("that a session is not told of says nothing by itself: only another server knows no more of a turn under way", () => {

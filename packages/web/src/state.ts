@@ -19,6 +19,8 @@ export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "
 /** What went wrong with the last thing said to a session from here, in a word: what was reserved could not be sent, or
  *  what was sent was not answered. */
 export const failedWord = (failed: Sent) => (failed.reserved ? "예약 실패" : "답하지 못함");
+/** A message reserved for this session, waiting for its turn to end (from what the server tells all screens). */
+export const waitingFor = (sessionId: string): Sent | undefined => (state.bundle ? undefined : state.sent?.sent.find((one) => one.session === sessionId && one.state === "waiting"));
 /** A session's state in a word: what it is at or, while it is at work, what it waits on the person for. */
 export const stateWord = (session: Pick<Session, "activity" | "needs" | "failed">) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : session.failed ? failedWord(session.failed) : STATUS[session.activity]);
 /** For how many minutes a session at work has written nothing: a long command, or a wait nobody has noticed. */
@@ -146,6 +148,8 @@ export const act = {
   scrub: (_at: number) => {},
   /** The white line of the time drawer stands at another moment, however it got there. */
   moment: (_at: number) => {},
+  /** What the time drawer shows has changed, so the legend can match it. */
+  legend: () => {},
   /** Read the project's records again, keeping what is on and what is open. */
   refresh: async () => {},
   /** A first session was begun in a folder from the empty screen: open the map of its project, and its talk, once its record is read. */
@@ -356,6 +360,7 @@ export const ICON = {
   tidy: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="3.5" width="5" height="5" rx="1.3"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.3"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.3"/><rect x="11.5" y="11.5" width="5" height="5" rx="1.3"/></svg>',
   fresh: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5H6A2.5 2.5 0 0 0 3.5 6v8A2.5 2.5 0 0 0 6 16.5h8a2.5 2.5 0 0 0 2.5-2.5v-4"/><path d="M14.5 3v5M12 5.5h5"/></svg>',
   time: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h9M3 10h14M3 14h6"/><circle cx="14.5" cy="6" r="1.4"/><circle cx="11.5" cy="14" r="1.4"/></svg>',
+  clock: '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="5.3"/><path d="M7 4.2V7l2.1 1.4"/></svg>',
   folder: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 6a1.5 1.5 0 0 1 1.5-1.5h3.2l1.8 2h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/></svg>',
   search: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="9" r="5.2"/><path d="M13 13l3.6 3.6"/></svg>',
   help: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M7.9 8a2.1 2.1 0 1 1 3 1.9c-.6.3-.9.8-.9 1.4v.4"/><circle cx="10" cy="14" r=".4" fill="currentColor"/></svg>',
