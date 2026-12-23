@@ -14,7 +14,9 @@
 // - Two sessions are at work together when a turn of each was at work at the same time, and near in time when a turn
 //   of one ended at most 30 minutes before a turn of the other began (the window links.ts keeps touches of a file in).
 // - Lines are the map's: a fork, a session another made, a copy (recorded); a piece sent or handed on (recorded); a
-//   paste (found). A subagent is a mark on its tile, not a line.
+//   file one session changed that another read after (read, core/src/reads.ts: a file every session reads is no
+//   line); a paste (found). A subagent is a mark on its tile, not a line. The first count (#122, 2026-12-09) was
+//   made before the map had the lines of files read: what it called "no line" is noLine and onlyRead together here.
 // - A file is the same in two sessions when its path within their git work trees is the same and the work trees are
 //   of one repository, or when its whole path is the same (a session whose folder is gone has only that). The map
 //   compares whole paths only, so a file in two worktrees is two files there.
@@ -57,6 +59,9 @@ const kept = new Map<string, Kept>();
 const lines: { kind: LinkKind; from: string; to: string }[] = [];
 /** What the readers could not read, as they said it, with the numbers in it added up (a number stands as N). */
 const unread = new Map<string, number>();
+/** How many files every session reads, over the projects: reading one of them makes no line (reads.ts). Its name is
+ *  in the note that says so, and is not kept. */
+let commonFiles = 0;
 for (const project of projects) {
   const { snapshot, bodies } = await buildSnapshot(project, assigned, now, transfers, [], noLive);
   for (const link of snapshot.links) lines.push({ kind: link.kind, from: link.from.sessionId, to: link.to.sessionId });
@@ -64,6 +69,7 @@ for (const project of projects) {
     const pattern = note.replace(/\d+/g, "N");
     unread.set(pattern, (unread.get(pattern) ?? 0) + Number(/\d+/.exec(note)?.[0] ?? 0));
   }
+  for (const note of snapshot.notes) commonFiles += Number(/^여러 세션이 늘 읽는 파일 (\d+)개/.exec(note)?.[1] ?? 0);
   const turns = turnsBySession(snapshot.items);
   const said = new Map(snapshot.items.map((item) => [item.id, item.at]));
   for (const session of snapshot.sessions) {
@@ -189,18 +195,23 @@ for (const [id, one] of kept) {
 // ---------- lines, and sessions at work together ----------
 
 const pairKey = (a: string, b: string) => (a < b ? a + " " + b : b + " " + a);
-const LINE_GROUP: Partial<Record<LinkKind, string>> = { fork: "made", spawn: "made", import: "made", handoff: "sent", transfer: "sent", paste: "pasted" };
-/** The lines each tile has to another, by kind of line; and the pairs of tiles a piece or a paste went between. */
+const LINE_GROUP: Partial<Record<LinkKind, string>> = { fork: "made", spawn: "made", import: "made", handoff: "sent", transfer: "sent", read: "read", paste: "pasted" };
+/** The lines each tile has to another, by kind of line; the pairs of tiles a piece or a paste went between; and the
+ *  pairs of which one read a file after the other changed it, each way it went (the one that changed it first). */
 const lineKinds = new Map<string, Set<string>>();
 const carried = new Set<string>();
+const readWays = new Map<string, number>();
 for (const line of lines) {
   const group = LINE_GROUP[line.kind];
   const from = tileOf(line.from);
   const to = tileOf(line.to);
   if (!group || from === to || !tiles.has(from) || !tiles.has(to)) continue;
   for (const id of [from, to]) lineKinds.set(id, new Set([...(lineKinds.get(id) ?? []), group]));
-  if (group !== "made") carried.add(pairKey(from, to));
+  if (group === "read") readWays.set(from + " " + to, (readWays.get(from + " " + to) ?? 0) + 1);
+  else if (group !== "made") carried.add(pairKey(from, to));
 }
+const readPairs = new Set([...readWays.keys()].map((way) => pairKey(...(way.split(" ") as [string, string]))));
+const readBothWays = (a: string, b: string) => readWays.has(a + " " + b) && readWays.has(b + " " + a);
 
 /** The pairs of tiles busy at once, each busy stretch widened by pad on both sides: pad 0 gives the sessions at work
  *  together, NEAR / 2 those near in time. */
@@ -262,10 +273,15 @@ function between(key: string) {
   const [a, b] = key.split(" ").map((id) => tiles.get(id)!);
   const family = familyOf(a.id) === familyOf(b.id);
   const carriedBetween = carried.has(key);
+  const read = readPairs.has(key);
   return {
     family,
     carried: carriedBetween,
-    noLine: !family && !carriedBetween,
+    read,
+    readBothWays: readBothWays(a.id, b.id),
+    /** A file read is the only line between them. */
+    onlyRead: read && !family && !carriedBetween,
+    noLine: !family && !carriedBetween && !read,
     sameFile: shares(a.files, b.files),
     sameFileNear: fileNear(a, b),
     sameFileWholePath: shares(a.paths, b.paths),
@@ -281,6 +297,9 @@ function describePairs(keys: string[]) {
     pairs: keys.length,
     family: count((one) => one.family),
     carried: count((one) => one.carried),
+    read: count((one) => one.read),
+    readBothWays: count((one) => one.readBothWays),
+    onlyRead: count((one) => one.onlyRead),
     noLine: lineless.length,
     sameFile: count((one) => one.sameFile),
     sameFileNear: count((one) => one.sameFileNear),
@@ -290,6 +309,8 @@ function describePairs(keys: string[]) {
     noLineSameFile: lineless.filter((one) => one.sameFile).length,
     noLineSameRequest: lineless.filter((one) => one.sameRequest).length,
     noLineOtherWorktree: lineless.filter((one) => one.where === "other worktree").length,
+    /** Nothing the map could show of the two together: no line, no file both changed, no request both were given. */
+    nothing: lineless.filter((one) => !one.sameFile && !one.sameRequest).length,
   };
 }
 
@@ -339,6 +360,8 @@ const result = {
     made: all.filter((tile) => lineKinds.get(tile.id)?.has("made")).length,
     sent: all.filter((tile) => lineKinds.get(tile.id)?.has("sent")).length,
     pasted: all.filter((tile) => lineKinds.get(tile.id)?.has("pasted")).length,
+    read: all.filter((tile) => lineKinds.get(tile.id)?.has("read")).length,
+    onlyRead: all.filter((tile) => lineKinds.get(tile.id)?.size === 1 && lineKinds.get(tile.id)!.has("read")).length,
     withNoLine: all.filter((tile) => !lineKinds.has(tile.id)).length,
     withNoLineNorSameFile: all.filter((tile) => !lineKinds.has(tile.id) && !withSameFileWholePath.has(tile.id)).length,
     withNoLineByClient: count(all.filter((tile) => !lineKinds.has(tile.id)), (tile) => tile.client),
@@ -354,6 +377,14 @@ const result = {
     personMinutesByCountInProject: minutes(personSummed),
     personSessionsWithPartnerInProject: partnered(personTogetherHere).size,
     personSessionsNearAnotherInProject: partnered(personNearHere).size,
+  },
+  reads: {
+    lines: [...readWays.values()].reduce((sum, n) => sum + n, 0),
+    pairs: readPairs.size,
+    pairsBothWays: [...readPairs].filter((key) => readBothWays(...(key.split(" ") as [string, string]))).length,
+    pairsTogether: [...readPairs].filter((key) => together.has(key)).length,
+    pairsNear: [...readPairs].filter((key) => near.has(key)).length,
+    commonFiles,
   },
   pairsTogether: describePairs(togetherHere),
   pairsNear: describePairs(nearHere),
@@ -371,7 +402,7 @@ const result = {
     pairsNear: nearHere.filter((key) => tiles.get(key.split(" ")[0])!.project === id).length,
     minutesByCount: minutes(perProject.get(id)!),
   })),
-  pairIds: { together: togetherHere, near: nearHere },
+  pairIds: { together: togetherHere, near: nearHere, read: [...readPairs] },
 };
 
 if (outFile) writeFileSync(outFile, JSON.stringify(result, null, 1) + "\n");
@@ -384,8 +415,8 @@ console.log([
   "지도에서 어떤 선에도 닿지 않는 세션: " + share(result.lines.withNoLine, all.length) + ", 같은 파일 점선까지 없는 세션: " + share(result.lines.withNoLineNorSameFile, all.length),
   "같은 프로젝트에서 다른 세션과 같은 때 작업한 세션: " + share(togetherHereSet.size, all.length) + ", 30분 안에 번갈아 작업한 세션: " + share(nearHereSet.size, all.length),
   "턴이 돈 시간 가운데 둘 이상이 함께 돈 시간(프로젝트 안): " + share(together2, busyAll) + " 분",
-  "같은 때 작업한 쌍 " + result.pairsTogether.pairs + "개 가운데 선이 없는 쌍 " + share(result.pairsTogether.noLine, result.pairsTogether.pairs),
-  "30분 안 쌍 " + result.pairsNear.pairs + "개 가운데 선이 없는 쌍 " + share(result.pairsNear.noLine, result.pairsNear.pairs),
+  "같은 때 작업한 쌍 " + result.pairsTogether.pairs + "개 가운데 선이 없는 쌍 " + share(result.pairsTogether.noLine, result.pairsTogether.pairs) + ", 한쪽이 고친 파일을 다른 쪽이 읽은 쌍 " + share(result.pairsTogether.read, result.pairsTogether.pairs),
+  "30분 안 쌍 " + result.pairsNear.pairs + "개 가운데 선이 없는 쌍 " + share(result.pairsNear.noLine, result.pairsNear.pairs) + ", 한쪽이 고친 파일을 다른 쪽이 읽은 쌍 " + share(result.pairsNear.read, result.pairsNear.pairs),
   "읽는 데 " + Math.round(result.readMs / 1000) + "초" + (outFile ? ", 결과: " + outFile : ""),
 ].join("\n"));
 process.exit(0);
