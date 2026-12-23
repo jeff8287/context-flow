@@ -70,9 +70,22 @@ export function standing(one: One, told: boolean): Standing {
   return { ...SAYS[at], ...(error ? { why: error } : {}) };
 }
 
+export interface SummaryPart { text: string; bad: boolean }
+
+/** How many of them stand how, each state as its own piece, failures first. */
+export function summaryParts(all: Standing[]): SummaryPart[] {
+  const count = new Map<string, { n: number; bad: boolean }>();
+  for (const one of all) {
+    const entry = count.get(one.word) ?? { n: 0, bad: false };
+    entry.n += 1;
+    if (one.tone === "bad") entry.bad = true;
+    count.set(one.word, entry);
+  }
+  const parts = [...count].map(([word, { n, bad }]): SummaryPart => ({ text: word + " " + n, bad }));
+  return [...parts.filter((part) => part.bad), ...parts.filter((part) => !part.bad)];
+}
+
 /** How many of them stand how, in a line. */
 export function summary(all: Standing[]): string {
-  const count = new Map<string, number>();
-  for (const one of all) count.set(one.word, (count.get(one.word) ?? 0) + 1);
-  return [...count].map(([word, times]) => word + " " + times).join(" · ");
+  return summaryParts(all).map((part) => part.text).join(" · ");
 }

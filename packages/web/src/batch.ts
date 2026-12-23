@@ -1,7 +1,7 @@
 // The same thing said to several sessions, from the press to the end of it: a card that lists who it went to and what
 // became of it with each. The sessions may be of projects that are not on the map, and what waits for a turn to end may
 // go much later: what is known of them is what the server says became of what was said (core sent.ts).
-import { hear, standing, summary, type One, type Standing } from "./said.ts";
+import { hear, standing, summaryParts, type One, type Standing } from "./said.ts";
 import { act, colorOf, el, h, state } from "./state.ts";
 
 interface Batch {
@@ -105,7 +105,7 @@ function made(): Parts {
   const head = h("button", "batch-head");
   head.type = "button";
   const title = h("b");
-  const how = h("span");
+  const how = h("span", "batch-how");
   head.append(title, how);
   const close = h("button", "batch-shut", "×");
   close.type = "button";
@@ -144,9 +144,18 @@ function draw(batch: Batch) {
   if (bad > batch.bad) batch.open = true; // what went wrong is not left folded
   batch.bad = bad;
   put(parts.title, "세션 " + all.length + "개에 보낸 말");
-  put(parts.how, summary(stands));
+  const pieces = summaryParts(stands);
+  const howKey = JSON.stringify(pieces);
+  if (parts.how.dataset.view !== howKey) {
+    parts.how.dataset.view = howKey;
+    const nodes: (HTMLElement | string)[] = [];
+    pieces.forEach((part, index) => {
+      if (index) nodes.push(" · ");
+      nodes.push(h("span", part.bad ? "tone-bad" : "", part.text));
+    });
+    parts.how.replaceChildren(...nodes);
+  }
   put(parts.says, parts.title.textContent + ": " + parts.how.textContent);
-  parts.how.className = bad ? "bad" : "";
   parts.head.setAttribute("aria-expanded", String(batch.open));
   parts.list.hidden = !batch.open;
   for (const [one, { line }] of lines) if (!all.includes(one)) { line.remove(); lines.delete(one); }
@@ -160,9 +169,9 @@ function draw(batch: Batch) {
     }
     if (state.on.has(one.session.id)) row.line.style.setProperty("--c", colorOf(one.session.id));
     else row.line.style.removeProperty("--c");
-    row.word.className = tone;
+    row.word.className = tone ? "tone-" + tone : "";
     put(row.word, word);
-    row.why.className = tone;
+    row.why.className = tone ? "tone-" + tone : "";
     row.why.hidden = !why;
     put(row.why, why ?? "");
   });

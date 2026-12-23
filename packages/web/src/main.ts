@@ -3,11 +3,11 @@
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Pin, Project, SentNow, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import { hearBatches, inBatch } from "./batch.ts";
-import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, lookAtFailure, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
+import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, lookAtFailure, othersAt, scrubTo, seen as sessionSeen, syncFollowUp } from "./chat.ts";
 import { besideNow, comparisonView, compareAgain, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
 import { startComparisonPane } from "./comparison-pane.ts";
 import { focusTerminal } from "./terminal-pane.ts";
-import { drawLanes, readAt as readLanes } from "./lanes.ts";
+import { drawLanes, laneLegend, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, noticesOfSent, type Notice } from "./notice.ts";
 import { isApart, openApart, showApart, standAgain, standing, syncAparts } from "./apart.ts";
@@ -16,7 +16,7 @@ import { asking, closeAsk } from "./ask.ts";
 import { drawPickBar, wireMenus, type Marked } from "./menus.ts";
 import { addPicked, clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
 import { readShown, shownAgain, talksLeft, type Shown, type Talks } from "./shown.ts";
-import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, failedWord, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
+import { act, ago, buildGraph, call, CLIENT, clock, colorOf, el, empty, h, ICON, everyTop, failedWord, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, waitingFor, type Span } from "./state.ts";
 import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
 import { hearUntaken } from "./untaken.ts";
@@ -235,6 +235,15 @@ function row(session: Listed, now: number, far?: Project, of?: Project): HTMLEle
     meta.append(h("span", "row-bang bad", "!"), h("b", "row-state bad", failedWord(session.failed)));
     says += " · " + failedWord(session.failed) + ": " + session.failed.error;
   } else if (session.activity === "waiting") meta.append(h("b", "row-state", "답 기다림"));
+  const reserved = waitingFor(session.id);
+  if (reserved) {
+    const badge = h("span", "row-reserved");
+    badge.innerHTML = ICON.clock;
+    badge.append("예약");
+    badge.title = "턴이 끝나면 보낼 말이 예약되어 있습니다 (" + clock(reserved.said) + ") · 대화를 열면 말이 보입니다";
+    meta.append(badge);
+    says += " · 예약됨 (" + clock(reserved.said) + ")";
+  }
   const moved = ago(session.updatedAt, now);
   meta.append(h("span", "row-age", moved === "방금" ? moved : moved + " 전"));
   if (session.hidden) meta.append(h("span", "row-task", "숨김"));
@@ -641,7 +650,21 @@ function drawLegend() {
       ? '<span><svg width="24" height="12"><rect x="1" y="1" width="22" height="10" rx="4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>같은 요청</span>'
       : "") +
     // the shape at the end of a session's line says its client: the ones on the map
-    (Object.keys(CLIENT) as Client[]).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("");
+    (Object.keys(CLIENT) as Client[]).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("") +
+    // while the time drawer is open, explain only the marks currently drawn inside it
+    (() => {
+      if (!state.lanes) return "";
+      const leg = laneLegend();
+      const items = [
+        leg.prompt ? '<span class="lane-leg"><svg width="8" height="12"><path d="M4 1 V11" stroke="currentColor" stroke-width="1.8"/></svg>요청</span>' : "",
+        leg.answer ? '<span class="lane-leg"><svg width="10" height="10"><circle cx="5" cy="5" r="3.4" fill="var(--surface)" stroke="currentColor" stroke-width="1.8"/></svg>답</span>' : "",
+        leg.change ? '<span class="lane-leg"><svg width="10" height="10"><rect x="2.5" y="2.5" width="5" height="5" fill="var(--surface)" stroke="currentColor" stroke-width="1.2"/></svg>변경</span>' : "",
+        leg.move ? '<span class="lane-leg"><svg width="12" height="12"><path d="M6 1 l5 5 l-5 5 l-5 -5 z" fill="var(--surface)" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>오간 자리</span>' : "",
+        leg.split ? '<span class="lane-leg"><svg width="12" height="12"><path d="M6 1 l5 5 l-5 5 l-5 -5 z" fill="currentColor"/></svg>갈라진 자리</span>' : "",
+        leg.fold ? '<span class="lane-leg"><svg width="8" height="12"><path d="M4 1 V11" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2"/></svg>접힌 쉼</span>' : "",
+      ].filter(Boolean);
+      return items.length ? '<span class="leg-sep" aria-hidden="true"></span>' + items.join("") : "";
+    })();
 }
 
 /** The sessions the export menu was opened for, when it was opened for the ones picked and not for what is on the map. */
@@ -766,12 +789,12 @@ function render() {
   syncAparts();
   drawSide();
   drawIo();
-  drawLegend();
   drawHubBar();
   drawWinDock();
   el<HTMLElement>("drawer").hidden = !state.lanes;
   el<HTMLElement>("lanes-toggle").classList.toggle("on", state.lanes);
   if (state.lanes) drawLanes();
+  drawLegend();
   drawOthers(); // the sessions of the drawer, listed over the talk while it is open
   drawMap(); // last: it fits itself to the room the sidebar, the drawer and the talk leave
   drawPickBar();
@@ -1328,6 +1351,8 @@ function listen() {
 let sentAt = 0;
 /** Of these the person is to see that what was last said to them from here came to nothing. */
 const failures = () => (state.sent?.sent ?? []).filter((one) => one.state === "failed" && !one.seen);
+/** Reservations waiting for a turn to end: shown on rows and tiles everywhere. */
+const waitings = () => (state.sent?.sent ?? []).filter((one) => one.state === "waiting");
 /** What the server says became of what was said from here: what is new in it that the person is to be told of. The first
  *  time nothing is: the rows and tiles say what stands. */
 function takeSent(got: SentNow): Notice[] {
@@ -1364,13 +1389,15 @@ function layFailures() {
 function sentElsewhere(got: SentNow) {
   if (hands) return void window.setTimeout(() => sentElsewhere(got), 300);
   if (state.bundle) return; // (an exported record is read: it is taken with the next reading of the clients' own)
-  const was = JSON.stringify(failures());
+  const was = JSON.stringify([failures(), waitings()]);
+  const hadWait = JSON.stringify(waitings());
   const news = takeSent(got);
-  if (JSON.stringify(failures()) !== was) {
+  if (JSON.stringify([failures(), waitings()]) !== was) {
     layFailures();
     render();
     jumpChanged();
   }
+  if (JSON.stringify(waitings()) !== hadWait && state.open) syncFollowUp(state.open);
   if (state.open) lookAtFailure(state.open);
   announce(news);
 }
@@ -1672,6 +1699,7 @@ function wireUpdate() {
   act.reading = readLanes;
   act.scrub = scrubTo;
   act.moment = othersAt;
+  act.legend = drawLegend;
   act.openEdge = openEdge;
   act.openTrace = (piece, text) => void openTrace(piece, text);
   act.openNew = openNew;
@@ -1961,12 +1989,14 @@ function wireUpdate() {
   let timer = 0;
   window.addEventListener("resize", () => { clearTimeout(timer); timer = window.setTimeout(render, 120); });
   window.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    if ((event.target as Element | null)?.closest?.(".xterm")) return;
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+    const target = event.target as Element | null;
+    if (target?.closest?.(".xterm")) return;
     if (asking()) closeAsk();
     else if (jumping()) closeJump();
     else if (!menu.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; bells.hidden = true; app.hidden = true; drawIo(); }
-    else if (clearPicked()) return; // (what is picked is let go before a talk is folded)
+    else if (target?.closest?.("#find")) return; // search field keeps its own Escape to clear query without dropping picked sessions or folding a talk
+    else if (!target?.closest?.("input, textarea, select, [contenteditable]") && clearPicked()) return; // (what is picked is let go before a talk is folded, unless typing in a field)
     else if (state.comparison && state.trace?.shown) {
       state.trace = null;
       render();

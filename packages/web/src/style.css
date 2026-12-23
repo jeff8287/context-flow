@@ -103,7 +103,7 @@ button { cursor: pointer; }
 .chip:disabled { opacity: .5; cursor: default; }
 .chip.hot { color: var(--ink); }
 .chip.hot b { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--ink); color: var(--side); font-size: 10.5px; line-height: 16px; text-align: center; }
-.chip.on { border-color: var(--ink); background: var(--ink); color: var(--surface); }
+.chip.on, .chip.on:hover:not(:disabled) { border-color: var(--ink); background: var(--ink); color: var(--surface); }
 .chip.on b { background: none; color: inherit; }
 #list { flex: 1; min-height: 0; margin: 0 -6px; padding: 0 6px 12px; overflow-y: auto; }
 .group { display: flex; align-items: center; gap: 6px; margin: 14px 8px 4px; color: var(--faint); font-size: 11.5px; font-weight: 600; }
@@ -125,7 +125,7 @@ button { cursor: pointer; }
 .ph-count { flex: none; color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .ph-map { flex: none; height: 22px; padding: 0 8px; border: 1px solid var(--edge-strong); border-radius: 7px; background: none; color: var(--faint); font-size: 11px; font-weight: 600; }
 .ph-map:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
-.ph-map.on { border-color: var(--ink); background: var(--ink); color: var(--surface); }
+.ph-map.on, .ph-map.on:hover:not(:disabled) { border-color: var(--ink); background: var(--ink); color: var(--surface); }
 .ph-map:disabled { cursor: default; }
 .ph-only, .ph-drop { flex: none; display: none; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); }
 .ph-only { padding: 0 5px; font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -191,6 +191,9 @@ button.sw:hover { border-color: var(--ink); }
 .row-meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 .row-meta .client-mark { width: 11px; height: 11px; color: var(--muted); }
 .row-state { color: var(--ink); font-weight: 650; }
+/* a message reserved for this session, waiting for its turn to end */
+.row-reserved { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border: 1px solid var(--edge-strong); border-radius: 6px; color: var(--ink); font-size: 10.5px; font-weight: 600; line-height: 15px; }
+.row-reserved svg { width: 10px; height: 10px; }
 /* the task Orca ran the session for: gives the title room first */
 .row-task { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: var(--hover); color: var(--muted); font-size: 11px; }
 .row.on .row-title { font-weight: 600; }
@@ -268,6 +271,7 @@ button.sw:hover { border-color: var(--ink); }
 #legend { gap: 14px; padding: 5px 10px; border: 1px solid var(--edge); border-radius: 9px; background: color-mix(in srgb, var(--surface) 90%, transparent); color: var(--muted); font-size: 11.5px; pointer-events: none; }
 #legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 #legend span.now { color: #D0453F; }
+#legend .leg-sep { width: 1px; height: 12px; background: var(--edge-strong); }
 
 #peek { position: absolute; z-index: 4; width: 280px; padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--edge-strong); border-top: 3px solid var(--c); border-radius: 12px;
   background: var(--surface); box-shadow: var(--lift); font-size: 12.5px; line-height: 1.45; pointer-events: none; }
@@ -281,9 +285,13 @@ button.sw:hover { border-color: var(--ink); }
 .zone { position: absolute; z-index: -1; border: calc(1.5px / var(--k)) dashed var(--edge-strong); border-radius: 22px; background: color-mix(in srgb, var(--surface) 45%, transparent); pointer-events: none; }
 .zone-name { position: absolute; transform: translateY(-50%); white-space: nowrap; pointer-events: none; padding: 0 calc(8px / var(--k)); border-radius: calc(8px / var(--k)); background: var(--board); color: var(--muted); font-size: calc(12px / var(--k)); font-weight: 700; line-height: 1.5; letter-spacing: -.01em; }
 /* sessions given the same request: a plain frame round their tiles, and the beginning of the request on its edge */
-.same { position: absolute; z-index: 0; border: calc(1.5px / var(--k)) solid color-mix(in srgb, var(--ink) 30%, transparent); border-radius: 18px; pointer-events: none; }
-.same-name { position: absolute; z-index: 1; transform: translateY(-50%); max-width: none; white-space: nowrap; padding: 0 calc(7px / var(--k)); border: 0; border-radius: calc(8px / var(--k)); background: var(--board); color: var(--ink); font: inherit; font-size: calc(11px / var(--k)); font-weight: 650; line-height: 1.6; cursor: pointer; }
+.same { position: absolute; z-index: 0; border: calc(1.5px / var(--k)) solid color-mix(in srgb, var(--ink) 30%, transparent); border-radius: 18px; pointer-events: none; transition: opacity .15s ease, border-color .15s ease; }
+.same.lit { border-color: color-mix(in srgb, var(--ink) 70%, transparent); }
+.same-name { position: absolute; z-index: 1; transform: translateY(-50%); max-width: none; white-space: nowrap; padding: 0 calc(7px / var(--k)); border: 0; border-radius: calc(8px / var(--k)); background: var(--board); color: var(--ink); font: inherit; font-size: calc(11px / var(--k)); font-weight: 650; line-height: 1.6; cursor: pointer; transition: opacity .15s ease; }
+.same-name.part { color: var(--muted); font-weight: 600; }
 .same-name:hover { text-decoration: underline; }
+.same-name.asked { box-shadow: inset 0 0 0 calc(1.5px / var(--k)) var(--edge-strong); }
+#world.focus .same:not(.lit), #world.focus .same-name:not(.lit) { opacity: .2; }
 /* the sessions nothing ties: a frame for each folder they worked in, and a band under those at work at the same time */
 .apart { position: absolute; z-index: 0; border: calc(1px / var(--k)) dashed var(--edge-strong); border-radius: 18px; pointer-events: none; }
 .apart-name { position: absolute; z-index: 1; transform: translateY(-50%); white-space: nowrap; padding: 0 calc(7px / var(--k)); border-radius: calc(8px / var(--k)); background: var(--board); color: var(--muted); font-size: calc(11px / var(--k)); font-weight: 650; line-height: 1.6; cursor: default; }
@@ -320,6 +328,7 @@ button.sw:hover { border-color: var(--ink); }
 .chipx svg { width: 12px; height: 12px; }
 .chipx.reach:hover { outline: 1px solid currentColor; }
 .chipx.now { padding: 0 2px; background: var(--surface); color: #D0453F; } /* on a filled tile too: its own ground, so the colour of a warning reads */
+.chipx.reserved { gap: 3px; }
 /* a session that has only a conclusion another has since taken the place of */
 .chipx.stale { padding: 0 4px; background: var(--surface); color: #A3660A; font-size: 10.5px; font-weight: 650; cursor: pointer; }
 .chipx.stale:hover { outline: 1px solid currentColor; }
@@ -341,9 +350,12 @@ button.sw:hover { border-color: var(--ink); }
 /* at work, but stopped until the person allows something or answers: a mark that does not move, and a ring that does not breathe */
 .bang { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--ink); color: var(--surface); font-style: normal; font-size: 10.5px; font-weight: 800; line-height: 1; }
 .tile .bang { width: calc(14px / var(--k)); height: calc(14px / var(--k)); background: var(--on-session); color: var(--c); font-size: calc(10.5px / var(--k)); }
+.tile .bang.bad { background: #D0453F; color: #FFFFFF; box-shadow: 0 0 0 calc(1.5px / var(--k)) var(--surface); }
+.tile:not(.running) .tile-status span.bad { color: #D0453F; font-weight: 650; }
 .tile.running.needs { animation: none; box-shadow: var(--lift), 0 0 0 3px var(--board), 0 0 0 6px var(--c); }
 /* what it waits for is said in full */
-.tile.needs .tile-status { flex: none; }
+.tile.needs .tile-status, .tile.failed .tile-status { flex: none; }
+.tile-far-bad { display: none; }
 .live .bang { background: var(--c); color: var(--on-session); }
 .row-bang { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--ink); color: var(--side); font-size: 10.5px; font-weight: 800; line-height: 1; }
 .row-bang.bad { background: #D0453F; color: #FFFFFF; }
@@ -394,7 +406,8 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .lane-none { fill: var(--faint); font-size: 12.5px; }
 .lane-axis { fill: var(--faint); font-size: 10.5px; }
 .lane-axis.day { fill: var(--muted); font-weight: 600; }
-.lane-fold { stroke: var(--edge-strong); stroke-dasharray: 2 3; }
+.lane-fold { stroke: var(--edge-strong); stroke-dasharray: 2 3; pointer-events: none; }
+.lane-fold-hit { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; cursor: help; }
 .lane-hit { fill: transparent; }
 .lane.hot .lane-hit { fill: var(--hover); }
 .lane-sw { fill: var(--c); }
@@ -407,6 +420,8 @@ path.press { fill: none; stroke: transparent; stroke-width: 18; pointer-events: 
 .lane-mark.change { fill: var(--surface); stroke: var(--muted); stroke-width: 1.1; }
 .lane-mark:hover { stroke: var(--ink); stroke-width: 2.4; }
 .lane-flow path { fill: none; stroke: var(--c); stroke-width: 2.2; }
+.lane-flow.found path:not(.head) { stroke-dasharray: 5 3.5; stroke-linecap: butt; }
+.lane-flow.read path:not(.head) { stroke-dasharray: 10 2.5; stroke-linecap: butt; }
 .lane-flow .head { fill: var(--c); stroke: none; }
 .lane-tick { stroke: var(--edge-strong); }
 .lane-axis.start { fill: var(--muted); }
@@ -916,6 +931,8 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .tile-counts { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* from far off: the sessions by name and state, and the lines. A line's label shows while the pointer is on a session at one of its ends. */
 #world[data-level="far"] .tile { justify-content: center; padding: 7px 9px 7px 13px; }
+#world[data-level="far"] .tile.failed { padding-right: calc(24px / var(--k)); }
+#world[data-level="far"] .tile.failed .tile-far-bad { position: absolute; top: calc(5px / var(--k)); right: calc(5px / var(--k)); display: inline-grid; place-items: center; width: calc(15px / var(--k)); height: calc(15px / var(--k)); border-radius: 50%; background: #D0453F; color: #FFFFFF; box-shadow: 0 0 0 calc(1.5px / var(--k)) var(--surface); font-style: normal; font-size: calc(10.5px / var(--k)); font-weight: 800; line-height: 1; }
 #world[data-level="far"] .tile-title { font-weight: 650; }
 #world[data-level="far"] .tile-meta { display: none; }
 #world[data-level="far"] .pill { display: none; }
@@ -995,14 +1012,16 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 .toast.batch { gap: 6px; padding: 9px 10px 10px; border-left-width: 1px; }
 .toast .batch-head { position: static; display: grid; gap: 2px; width: auto; height: auto; padding: 0 24px 0 3px; border-radius: 6px; color: var(--ink); font-size: 12.5px; line-height: 1.4; text-align: left; }
 .toast .batch-head:hover { background: transparent; }
-.toast .bad { color: #D0453F; font-weight: 550; }
+.toast .bad, .toast .tone-bad { color: #D0453F; font-weight: 550; }
+.toast .batch-how span { display: inline; overflow: visible; color: inherit; }
+.toast .batch-how span.tone-bad { color: #D0453F; font-weight: 550; }
 .batch-list { display: flex; flex-direction: column; gap: 1px; max-height: min(320px, 45vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .toast .batch-list button { position: static; display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 5px; border-radius: 6px; color: var(--ink); font-size: 12.5px; text-align: left; }
 .batch-list .client-mark { color: var(--c, var(--muted)); }
 .batch-list b { flex: 1; min-width: 0; }
 .batch-list button span { display: block; flex: none; font-size: 11.5px; }
-.batch-list button span.go, .batch-list button span.good { color: var(--muted); }
-.batch-list button span.ask { color: var(--ink); font-weight: 650; }
+.batch-list button span.tone-go, .batch-list button span.tone-good { color: var(--muted); }
+.batch-list button span.tone-ask { color: var(--ink); font-weight: 650; }
 .batch-list p { margin: 0 5px 5px 25px; color: var(--muted); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
 .toast.batch .toast-act { margin: 2px 0 0 3px; }
 .batch-says { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

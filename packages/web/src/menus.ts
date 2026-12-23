@@ -8,12 +8,12 @@
 import { closeApart, canApart, apartCount, isApart, MOST_APART, openApart, spreadAparts } from "./apart.ts";
 import { ask, asking } from "./ask.ts";
 import { startBatch } from "./batch.ts";
-import { forkEnd, giveTo, saidElsewhere, sayTo, summarize, toGive } from "./chat.ts";
+import { clearFollowUp, forkEnd, giveTo, saidElsewhere, sayTo, summarize, toGive } from "./chat.ts";
 import { endComparison, toggleComparison } from "./comparison.ts";
 import { fitMap, hidePeek, tidyMap } from "./map.ts";
 import { browsersOwn, copyText, openMenu, placeOfMenu, type Choice, type Group } from "./menu.ts";
 import { addPicked, clearPicked, pickOnly } from "./picks.ts";
-import { act, CLIENT, colorOf, el, h, ICON, MAC, net, owner, post, projectOf, projectsOn, projName, state, stateWord } from "./state.ts";
+import { act, CLIENT, colorOf, el, h, ICON, MAC, net, owner, post, projectOf, projectsOn, projName, state, stateWord, waitingFor } from "./state.ts";
 import type { One } from "./said.ts";
 import { resumePreview } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
@@ -353,6 +353,18 @@ async function sendAll(all: To[], text: string) {
   window.setTimeout(() => void act.refresh(), 2500);
 }
 
+async function cancelReserved(id: string, reserved: Sent) {
+  try {
+    const { ok } = await post<{ ok: boolean }>("/api/follow-up/cancel", { session: id, id: reserved.id });
+    if (ok) {
+      clearFollowUp(id, reserved.id);
+      act.tell("예약을 취소했습니다", quoted(named(id)) + "에 예약해 둔 말을 거두었습니다.");
+    } else act.tell("이미 보내는 중이거나 취소된 예약입니다", "대화를 열어 확인해 주세요.");
+  } catch (error) {
+    act.tell("예약을 취소하지 못했습니다", (error as Error).message);
+  }
+}
+
 // ---------- the menus ----------
 
 function sessionMenu(id: string): { title: string; groups: Group[] } | null {
@@ -368,6 +380,7 @@ function sessionMenu(id: string): { title: string; groups: Group[] } | null {
   const resumes = session.client !== "agy" && resumePreview({ ...session, cwd: cwd ?? "" }).cli !== null;
   const place = { session: id, project: far ?? projectOf(id)?.id, ...(cwd ? { cwd } : {}) };
   const beside = state.open && !far && !reads() && (owner(state.open)?.id ?? state.open) !== id && state.comparison?.beside !== id ? state.open : null;
+  const reserved = reads() ? undefined : waitingFor(id);
   return {
     title: session.title,
     groups: [
@@ -376,6 +389,10 @@ function sessionMenu(id: string): { title: string; groups: Group[] } | null {
         !reads() && { label: isApart(id) ? "따로 뜬 창으로 가기" : "따로 뜨는 창으로 열기", key: WINDOW_KEY, why: narrow ?? full, run: () => void windows([id]) },
         beside !== null && { label: "지금 대화와 나란히 보기", why: pairs(), run: () => void compare(state.comparison?.pinned ?? beside, id) },
       ],
+      reserved ? [
+        { label: "예약한 말 보기", run: () => void open(id) },
+        { label: "예약 취소", run: () => void cancelReserved(id, reserved) },
+      ] : [],
       [
         on ? { label: "지도에서 내리기", run: () => takeOff([id]) } : { label: "지도에 올리기", run: () => void putOn([id]) },
         on && { label: "지도에서 찾기", run: () => act.panToSession(id) },
@@ -506,6 +523,34 @@ function lineMenu(from: string, to: string[]): { title: string; groups: Group[] 
   };
 }
 
+/** The menu of a same-request frame's label on the map. */
+function sameMenu(idx: number): { title: string; groups: Group[] } | null {
+  const one = state.graph.same[idx];
+  if (!one) return null;
+  const all = one.members.map((member) => member.sessionId).filter((id) => state.on.has(id) || !state.sessions.get(id)?.hidden);
+  const on = all.filter((id) => state.on.has(id));
+  const off = all.filter((id) => !state.on.has(id));
+  const first = one.members.find((member) => state.on.has(member.sessionId)) ?? one.members[0];
+  if (!first) return null;
+  return {
+    title: "같은 요청 · " + short(one.excerpt, 24),
+    groups: [
+      [
+        { label: "첫 요청 열기", run: () => act.openChat(first.sessionId, first.itemId) },
+        off.length > 0 && { label: "지도 밖 세션 " + off.length + "개 올리기", run: () => void putOn(off) },
+      ],
+      [
+        on.length > 0 && { label: "받은 세션 " + on.length + "개 고르기", run: () => pickOnly(on) },
+        { label: "이 세션들만 지도에 남기기", run: () => void onlyThese(all) },
+      ],
+      !reads() && on.length >= 2 ? [
+        { label: on.length > MOST_APART ? "앞의 " + MOST_APART + "개를 창으로 열기" : "창으로 함께 열기", why: !canApart() ? "화면이 좁아 띄울 수 없습니다" : undefined, run: () => void windows(on.slice(0, MOST_APART)) },
+        on.length === 2 && { label: "둘을 나란히 보기", why: pairs(), run: () => void compare(on[0], on[1]) },
+      ] : [],
+    ],
+  };
+}
+
 function mapMenu(): { title: string; groups: Group[] } {
   const on = [...state.on].filter((id) => state.sessions.has(id));
   return {
@@ -545,6 +590,8 @@ function menuOf(target: Element): { made: { title: string; groups: Group[] } | n
   if (zone) return { made: projectMenu(zone.dataset.project!, true) };
   const line = node<SVGElement>("path.press")?.closest<SVGElement>("[data-a]") ?? node<HTMLElement>(".pill[data-a]");
   if (line) return { made: lineMenu(line.dataset.a!, (line.dataset.b ?? "").split(" ").filter(Boolean)) };
+  const same = node<HTMLElement>(".same-name[data-same-idx]");
+  if (same) return { made: sameMenu(Number(same.dataset.sameIdx)), mark: same };
   if (node("#map")) return { made: mapMenu() };
   return null;
 }

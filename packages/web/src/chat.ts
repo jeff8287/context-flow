@@ -3364,6 +3364,19 @@ function waitsBox(form: HTMLFormElement, session: Session) {
   form.onsubmit = (event) => event.preventDefault();
 }
 
+/** Drop a reservation that was cancelled from outside this pane (such as the session's right-click menu). */
+export function clearFollowUp(id: string, followUpId?: string) {
+  const held = followUps.get(id);
+  if (!held || (followUpId && held.id !== followUpId)) return;
+  followUps.delete(id);
+  if (state.open === id) tune();
+}
+
+/** Re-read the open session's active turn and reservation when the server says reservations changed. */
+export function syncFollowUp(id: string) {
+  if (state.open === id) void rejoin(id);
+}
+
 /** Learn what this server queued or started for this session, including from another window. */
 async function rejoin(id: string) {
   const session = state.sessions.get(id);

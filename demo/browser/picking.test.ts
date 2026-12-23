@@ -170,3 +170,37 @@ onScreen("the tip of a row says which keys pick it and which opens a window", as
   const [pick, window] = process.platform === "darwin" ? ["⌘나 Shift를 누른 채", "⌥을 누른 채"] : ["Ctrl이나 Shift를 누른 채", "Alt를 누른 채"];
   assert.ok(tip.includes(pick) && tip.includes(window), tip);
 });
+
+onScreen("an active status chip keeps readable text while hovered in both light and dark themes", async (screen) => {
+  await screen.open("seat-api");
+  for (const dark of [false, true]) {
+    if (dark) await screen.press("#theme");
+    await screen.press("#chips .chip", { saying: "답 기다림" });
+    await screen.hover("#chips .chip.on");
+    const colours = await screen.ask<{ color: string; bg: string }>("(() => { const s = getComputedStyle(document.querySelector('#chips .chip.on')); return { color: s.color, bg: s.backgroundColor }; })()");
+    assert.notEqual(colours.color, colours.bg, "theme=" + (dark ? "dark" : "light") + ": " + JSON.stringify(colours));
+    await screen.press("#chips .chip.on");
+  }
+});
+
+onScreen("Escape inside the search box, composer, or IME composition keeps picked sessions", async (screen) => {
+  await screen.open("seat-api");
+  await screen.pick("fix", "tests", "docs");
+  // search box: Escape clears the search query without clearing picked sessions
+  await screen.write("#find", "테스트");
+  await screen.key("Escape");
+  assert.equal(await screen.ask("document.getElementById('find').value"), "");
+  assert.deepEqual((await screen.pickedRows()).sort(), ["docs", "fix", "tests"]);
+  // composer textarea: Escape does not clear picked sessions
+  await screen.openTalk("cause");
+  await screen.pick("fix", "tests");
+  await screen.write("#chat .composer textarea", "초안");
+  await screen.key("Escape");
+  assert.deepEqual((await screen.pickedRows()).sort(), ["fix", "tests"]);
+  // IME composition Escape outside fields does not clear picked sessions
+  await screen.ask("(() => { document.activeElement?.blur(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })); })()");
+  assert.deepEqual((await screen.pickedRows()).sort(), ["fix", "tests"]);
+  // plain Escape outside fields still clears picked sessions
+  await screen.key("Escape");
+  assert.deepEqual(await screen.pickedRows(), []);
+});

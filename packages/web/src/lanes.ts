@@ -17,8 +17,19 @@ import { Axis, cluster, fold, marks, MINUTE, unitFor, type View } from "./axis.t
 import { crowded, levelOf, runs as runsOf, runWords, type Level } from "./digest.ts";
 import { crossingsOf, marksOf, momentsOf, movedOf, SPLIT, stretchesOf } from "./lanework.ts";
 import { turn } from "./playhead.ts";
-import { act, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
+import { act, ago, CLIENT, clock, colorOf, day, el, fit, KIND, LINK, owner, state } from "./state.ts";
 import { turnsBySession } from "./turns.ts";
+
+export interface LaneShown { prompt: boolean; answer: boolean; change: boolean; move: boolean; split: boolean; fold: boolean }
+const EMPTY_LEGEND: LaneShown = { prompt: false, answer: false, change: false, move: false, split: false, fold: false };
+let shownLegend: LaneShown = { ...EMPTY_LEGEND };
+/** Which kinds of marks the time drawer currently draws, so the legend explains only what is on screen. */
+export const laneLegend = (): LaneShown => shownLegend;
+function publishLegend(next: LaneShown) {
+  if (JSON.stringify(next) === JSON.stringify(shownLegend)) return;
+  shownLegend = next;
+  act.legend();
+}
 
 const PITCH = 32;
 /** Marks or stretches of work nearer than this on the screen are drawn as one. */
@@ -234,8 +245,10 @@ export function drawLanes() {
     range.hidden = true;
     drawer.style.height = Math.min(Math.round(window.innerHeight * 0.42), need) + "px";
     svg.append("text").attr("class", "lane-none").attr("x", width / 2).attr("y", 46).attr("text-anchor", "middle").text("켜 둔 세션이 없습니다");
+    publishLegend({ ...EMPTY_LEGEND });
     return;
   }
+  const nextLegend: LaneShown = { ...EMPTY_LEGEND };
   const ids = new Set(chosen.map((session) => session.id));
   const heads = snap.items.filter((item) => ids.has(item.sessionId) && item.at);
   // Time with the idle stretches folded: only spans where a shown session did something take up room. A session at
@@ -295,7 +308,13 @@ export function drawLanes() {
   spans.forEach((span, at) => {
     if (at) {
       const fold = x(span.a) - X.fold / 2;
-      if (fold > left - 4 && fold < right + 4) plot.append("path").attr("class", "lane-fold").attr("d", "M" + fold + " 24 V" + bottom);
+      if (fold > left - 4 && fold < right + 4) {
+        nextLegend.fold = true;
+        const gapMs = Math.max(0, span.a - (spans[at - 1].a + spans[at - 1].len));
+        plot.append("path").attr("class", "lane-fold").attr("d", "M" + fold + " 24 V" + bottom);
+        plot.append("path").attr("class", "lane-fold-hit").attr("d", "M" + fold + " 24 V" + bottom)
+          .append("title").text(ago(0, gapMs) + " 쉼 · 활동이 없는 구간을 접었습니다");
+      }
     }
     label(span.a, true);
     for (const mark of marks(span, unit, offset)) label(mark, false);
@@ -374,6 +393,8 @@ export function drawLanes() {
         const at = x(group[0].at);
         const many = group.length > 1;
         const split = group.some((place) => SPLIT.has(place.link.kind));
+        if (split) nextLegend.split = true;
+        else nextLegend.move = true;
         const r = many ? 6 : 5;
         const mark = marked.append("path").attr("class", "lane-move" + (split ? " split" : "") + (many ? " many" : ""))
           .attr("d", "M" + at + " " + (y - r) + " l" + r + " " + r + " l" + -r + " " + r + " l" + -r + " " + -r + " z");
@@ -417,6 +438,7 @@ export function drawLanes() {
     const kinds = marksOf(mine);
     for (const [kind, items] of Object.entries(kinds) as [keyof typeof kinds, ItemHead[]][]) {
       for (const group of cluster(items.filter((item) => seen(item.at)), (item) => x(item.at), APART)) {
+        nextLegend[kind] = true;
         const at = x(group[0].at);
         const many = group.length > 1;
         let mark: d3.Selection<any, unknown, null, undefined>;
@@ -450,13 +472,22 @@ export function drawLanes() {
     const from = 46 + chosen.indexOf(parent) * PITCH;
     const at = x(link.to.at);
     const down = to > from ? 1 : -1;
-    const group = plot.append("g").attr("class", "lane-flow").style("--c", colorOf(parent.id));
+    const found = link.grade === "paste";
+    const read = link.grade === "read";
+    const look = found ? " found" : read ? " read" : "";
+    const note = found
+      ? " · 기록에는 없고 글자를 견줘 찾았습니다"
+      : read
+        ? " · 한 세션이 고친 파일을 다른 세션이 읽었다고 기록에 있습니다. 읽은 것을 썼는지는 모릅니다"
+        : "";
+    const group = plot.append("g").attr("class", "lane-flow" + look).style("--c", colorOf(parent.id));
     const d = "M" + (at - 12) + " " + (from + down * 4) + " C" + (at - 12) + " " + (from + down * 16) + " " + at + " " + (to - down * 22) + " " + at + " " + (to - down * 12);
     group.append("path").attr("d", d);
     group.append("path").attr("class", "head").attr("d", "M" + at + " " + (to - down * 6) + " l-4.5 " + -down * 7 + " h9 z");
     // pressed, the pane shows what went along it, as a line of the map does
     presses.append("path").attr("class", "lane-press").attr("d", d + " V" + (to - down * 6))
       .on("click", () => { setCursor(link.to.at); act.openEdge(parent.id, child.id); })
-      .append("title").text(LINK[link.kind] + " · " + clock(link.to.at) + " · ‘" + parent.title + "’ → ‘" + child.title + "’ · 누르면 넘어간 것을 봅니다");
+      .append("title").text(LINK[link.kind] + " · " + clock(link.to.at) + " · ‘" + parent.title + "’ → ‘" + child.title + "’" + note + " · 누르면 넘어간 것을 봅니다");
   }
+  publishLegend(nextLegend);
 }
