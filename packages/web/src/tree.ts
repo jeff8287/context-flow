@@ -9,8 +9,8 @@ export type Listed = SessionHead;
 /** It waits on the person: at work, to be allowed something or for an answer to what it asked; or the last thing said to
  *  it from here came to nothing. */
 export const mine = (session: Listed) => (session.activity === "running" && Boolean(session.needs)) || Boolean(session.failed);
-/** It is at work and waits on nobody. */
-export const atWork = (session: Listed) => session.activity === "running" && !mine(session);
+/** It is at work and waits on nobody, whatever came of what was said to it before. */
+export const atWork = (session: Listed) => session.activity === "running" && !session.needs;
 const RANK = { running: 1, waiting: 2, idle: 3, archived: 4 } as const;
 /** Where a session stands under its project: the ones that wait on the person first, then the ones at work, the ones
  *  that wait for the next thing said, the quiet ones, the ones put away. */

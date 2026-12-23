@@ -1,36 +1,72 @@
 // The same thing said to several sessions, from the press to the end of it: a card that lists who it went to and what
 // became of it with each. The sessions may be of projects that are not on the map, and what waits for a turn to end may
 // go much later: what is known of them is what the server says became of what was said (core sent.ts).
-import { hear, standing, summary, type One } from "./said.ts";
+import { hear, standing, summary, type One, type Standing } from "./said.ts";
 import { act, colorOf, el, h, state } from "./state.ts";
 
 interface Batch {
   text: string;
   all: One[];
-  /** Say it again to these. */
-  again: (to: One[]) => void;
+  /** Say it again to these. gone: called once it is really said again: another card follows it from then on. */
+  again: (to: One[], gone: () => void) => void;
   /** It was shut with some left that did not get it. */
   left: () => void;
-  box: HTMLElement;
+  parts: Parts;
+  lines: Map<One, Line>;
   /** Whether each of them is listed, or only how many stand how. */
   open: boolean;
+  /** It was folded or opened by hand: it is not folded by itself any more. */
+  hand: boolean;
+  /** It was shut while it was still being sent: it comes back if one of them does not take it. */
+  shut: boolean;
+  /** How it stood when it was last drawn, and how many of them had come to nothing. */
+  view: string;
+  bad: number;
   /** The timer that folds it once all are under way, or puts it away once all have ended well. */
   timer: number;
 }
+interface Parts { box: HTMLElement; head: HTMLButtonElement; title: HTMLElement; how: HTMLElement; says: HTMLElement; list: HTMLElement; more: HTMLButtonElement }
+interface Line { line: HTMLElement; word: HTMLElement; why: HTMLElement }
 const batches = new Set<Batch>();
 const SEEN = 12_000; // as long as any card stands once it is seen
 
-/** Whether a card here already says how it goes with this session (and with this very thing said to it). */
-export const inBatch = (session: string, id?: string) => [...batches].some((batch) => batch.all.some((one) => one.session.id === session && (one.id === undefined ? !one.refused : id === undefined || one.id === id)));
+/** Whether a card here already says how it goes with this very thing said to the session. */
+export const inBatch = (session: string, id: string | undefined) => id !== undefined && [...batches].some((batch) => !batch.shut && batch.all.some((one) => one.session.id === session && (one.id === undefined ? !one.refused : one.id === id)));
 
 export function startBatch(text: string, all: One[], then: Pick<Batch, "again" | "left">): { drawn: () => void } {
-  const box = h("div", "toast batch");
-  const batch: Batch = { text, all, ...then, box, open: true, timer: 0 };
+  const batch: Batch = { text, all, ...then, parts: made(), lines: new Map(), open: true, hand: false, shut: false, view: "", bad: 0, timer: 0 };
+  const { box, head, more } = batch.parts;
+  head.title = text;
+  head.onclick = () => { batch.open = !batch.open; batch.hand = true; draw(batch); };
+  box.querySelector<HTMLButtonElement>(".batch-shut")!.onclick = () => {
+    // (one that is still on its way may be refused yet)
+    if (sending(batch)) { batch.shut = true; box.remove(); return; }
+    if (standings(batch).some((one) => one.again)) batch.left();
+    away(batch);
+  };
+  more.onclick = () => {
+    const those = batch.all.filter((one) => standing(one, true).again);
+    batch.again(those, () => {
+      batch.all = batch.all.filter((one) => !those.includes(one));
+      if (batch.all.length) draw(batch);
+      else away(batch);
+    });
+  };
   batches.add(batch);
   el<HTMLElement>("toasts").prepend(box);
-  box.setAttribute("role", "status");
   draw(batch);
-  return { drawn: () => { for (const one of all) hear(one, state.sent); draw(batch); } };
+  return {
+    drawn: () => {
+      for (const one of batch.all) hear(one, state.sent);
+      if (batch.shut && !sending(batch)) {
+        if (!batch.all.some((one) => one.refused)) return away(batch);
+        batch.shut = false;
+        batch.open = true;
+        el<HTMLElement>("toasts").prepend(box);
+      }
+      draw(batch);
+    },
+  };
 }
 
 /** What became of what was said has changed: the cards that tell of it are drawn again. */
@@ -41,70 +77,109 @@ export function hearBatches(): void {
   }
 }
 
-function shut(batch: Batch) {
+const sending = (batch: Batch) => batch.all.some((one) => !one.id && !one.refused);
+const standings = (batch: Batch) => batch.all.map((one) => standing(one, state.sent !== null));
+
+function away(batch: Batch) {
   window.clearTimeout(batch.timer);
   batches.delete(batch);
-  batch.box.remove();
+  batch.parts.box.remove();
 }
 
-function draw(batch: Batch) {
-  const { box, all } = batch;
-  const stands = all.map((one) => standing(one, state.sent !== null));
-  const bad = stands.filter((one) => one.tone === "bad").length;
-  const view = JSON.stringify([batch.open, stands]);
-  if (box.dataset.view === view) return;
-  const worse = bad > Number(box.dataset.bad ?? 0);
-  box.dataset.view = view;
-  box.dataset.bad = String(bad);
-  if (worse) batch.open = true; // what went wrong is not left folded
+function made(): Parts {
+  const box = h("div", "toast batch");
   const head = h("button", "batch-head");
   head.type = "button";
-  head.setAttribute("aria-expanded", String(batch.open));
-  head.append(h("b", "", "세션 " + all.length + "개에 보낸 말"), h("span", bad ? "bad" : "", summary(stands)));
-  head.title = batch.text;
-  head.onclick = () => { batch.open = !batch.open; window.clearTimeout(batch.timer); batch.timer = -1; draw(batch); };
+  const title = h("b");
+  const how = h("span");
+  head.append(title, how);
   const close = h("button", "batch-shut", "×");
   close.type = "button";
   close.title = "닫기. 보낸 말은 그대로 갑니다";
   close.setAttribute("aria-label", "닫기");
-  close.onclick = () => { if (stands.some((one) => one.again)) batch.left(); shut(batch); };
-  box.replaceChildren(head, close);
-  if (batch.open) {
-    const list = h("ul", "batch-list");
-    all.forEach((one, at) => {
-      const { word, why, tone } = stands[at];
-      const line = h("li");
-      const go = h("button", "");
-      go.type = "button";
-      if (state.on.has(one.session.id)) go.style.setProperty("--c", colorOf(one.session.id));
-      go.append(h("i", "client-mark " + one.session.client), h("b", "", one.session.title), h("span", tone, word));
-      go.title = "누르면 이 세션의 대화를 엽니다";
-      go.onclick = () => (state.sessions.has(one.session.id) ? act.openChat(one.session.id) : act.openElsewhere(one.project, one.session.id));
-      line.append(go);
-      if (why) line.append(h("p", tone, why));
-      list.append(line);
-    });
-    box.append(list);
-  }
-  const going = all.some((one) => !one.id && !one.refused); // (some are still being sent it)
-  const again = all.filter((_, at) => stands[at].again);
-  if (again.length && !going) {
-    const more = h("button", "toast-act", (again.length === all.length ? "" : again.length + "개에 ") + "다시 보내기…");
-    more.type = "button";
-    more.onclick = () => { shut(batch); batch.again(again); };
-    box.append(more);
-  }
-  // Once all are under way it is folded to a line, and once all have ended well it goes. What went wrong stays until it is shut.
-  if (batch.timer > 0) window.clearTimeout(batch.timer);
-  if (bad || going) return;
+  const says = h("p", "batch-says"); // (heard, not seen: only how many stand how, not the whole list at every change)
+  says.setAttribute("role", "status");
+  const list = h("ul", "batch-list");
+  const more = h("button", "toast-act");
+  more.type = "button";
+  box.append(head, close, says, list, more);
+  return { box, head, title, how, says, list, more };
+}
+
+function lineOf(one: One): Line {
+  const line = h("li");
+  const go = h("button");
+  go.type = "button";
+  const word = h("span");
+  go.append(h("i", "client-mark " + one.session.client), h("b", "", one.session.title), word);
+  go.title = "누르면 이 세션의 대화를 엽니다";
+  go.onclick = () => (state.sessions.has(one.session.id) ? act.openChat(one.session.id) : act.openElsewhere(one.project, one.session.id));
+  const why = h("p");
+  line.append(go, why);
+  return { line, word, why };
+}
+
+const put = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
+
+/** Say how it stands. What is there stays there and only its words change: a key's place, and how far the list was
+ *  scrolled, are kept. */
+function draw(batch: Batch) {
+  const { all, lines, parts } = batch;
+  const stands = standings(batch);
+  const bad = stands.filter((one) => one.tone === "bad").length;
+  if (bad > batch.bad) batch.open = true; // what went wrong is not left folded
+  batch.bad = bad;
+  put(parts.title, "세션 " + all.length + "개에 보낸 말");
+  put(parts.how, summary(stands));
+  put(parts.says, parts.title.textContent + ": " + parts.how.textContent);
+  parts.how.className = bad ? "bad" : "";
+  parts.head.setAttribute("aria-expanded", String(batch.open));
+  parts.list.hidden = !batch.open;
+  for (const [one, { line }] of lines) if (!all.includes(one)) { line.remove(); lines.delete(one); }
+  all.forEach((one, at) => {
+    const { word, why, tone } = stands[at];
+    let row = lines.get(one);
+    if (!row) {
+      row = lineOf(one);
+      lines.set(one, row);
+      parts.list.append(row.line);
+    }
+    if (state.on.has(one.session.id)) row.line.style.setProperty("--c", colorOf(one.session.id));
+    else row.line.style.removeProperty("--c");
+    row.word.className = tone;
+    put(row.word, word);
+    row.why.className = tone;
+    row.why.hidden = !why;
+    put(row.why, why ?? "");
+  });
+  const again = stands.filter((one) => one.again).length;
+  parts.more.hidden = !again || sending(batch);
+  put(parts.more, (again === all.length ? "" : again + "개에 ") + "다시 보내기…");
+  const view = JSON.stringify([batch.open, batch.hand, stands]);
+  if (view !== batch.view) rest(batch, stands);
+  batch.view = view;
+}
+
+/** Once all are under way it is folded to a line, and once all have ended well it goes. What went wrong stays until it
+ *  is shut. Its time runs only while it can be seen: after the person comes back to it, it begins anew. */
+function rest(batch: Batch, stands: Standing[]) {
+  window.clearTimeout(batch.timer);
+  if (batch.bad || sending(batch)) return;
   const over = stands.every((one) => one.over);
-  if (!over && (batch.timer < 0 || !batch.open)) return; // (folded already, or folded and opened by hand)
-  batch.timer = window.setTimeout(function pass() {
-    // (nobody is looking, or the pointer is on it: it waits)
-    if (document.visibilityState !== "visible" || !document.hasFocus() || box.matches(":hover, :focus-within")) { batch.timer = window.setTimeout(pass, 2000); return; }
-    if (over) return shut(batch);
-    batch.timer = 0;
-    batch.open = false;
-    draw(batch);
-  }, SEEN);
+  if (!over && (batch.hand || !batch.open)) return;
+  let unseen = false;
+  const pass = () => {
+    if (document.visibilityState !== "visible" || !document.hasFocus() || batch.parts.box.matches(":hover, :focus-within")) {
+      unseen = true;
+      batch.timer = window.setTimeout(pass, 2000);
+    } else if (unseen) {
+      unseen = false;
+      batch.timer = window.setTimeout(pass, SEEN);
+    } else if (over) away(batch);
+    else {
+      batch.open = false;
+      draw(batch);
+    }
+  };
+  batch.timer = window.setTimeout(pass, SEEN);
 }

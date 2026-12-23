@@ -327,8 +327,8 @@ export interface FollowUp {
   error?: string;
 }
 
-/** What became of the last thing said to a session from this tool (sent.ts): told to every screen, whether or not the
- *  session is on its map. */
+/** What became of one thing said to a session from this tool (sent.ts): told to every screen, whether or not the session
+ *  is on its map. */
 export interface Sent {
   /** The reservation's id, or the turn's when it went at once. */
   id: string;
@@ -337,10 +337,15 @@ export interface Sent {
   projectName: string;
   title: string;
   client: Client;
+  /** When the person said it. */
+  said: number;
+  /** When a turn was begun with it. */
+  from?: number;
   /** When it came to this. */
   at: number;
   /** waiting: it goes once the session's turn has ended. running: the session is at it. asks: it waits to be allowed
-   *  something. given: Orca took it, and the turn is Orca's from there on. stopped: by the person. */
+   *  something. given: Orca took it, and the turn is Orca's from there on. stopped: by the person,
+   *  or a reservation that is no longer to be sent (error: why). */
   state: "waiting" | "running" | "asks" | "given" | "done" | "stopped" | "failed";
   /** Why it failed. */
   error?: string;
@@ -349,9 +354,12 @@ export interface Sent {
   unsaid?: true;
   /** The words are still there, in the reservation that could not be delivered. */
   reserved?: true;
+  /** The person has seen that it failed, or has said something else to the session since: nothing is marked with it. */
+  seen?: true;
 }
-/** at: rises with every change, so that what is heard late does not take the place of what is newer. */
-export interface SentNow { at: number; sent: Sent[] }
+/** at: rises with every change, so that what is heard late does not take the place of what is newer. server: another
+ *  one with every start of the server, which knows nothing of the turns of the one before. */
+export interface SentNow { at: number; server: string; sent: Sent[] }
 
 /** What happens in a turn carried on from this tool, as the screen is told of it. */
 export type TurnEvent =

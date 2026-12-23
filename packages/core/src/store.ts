@@ -27,8 +27,9 @@
 //                                   this user only
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
-import type { Client, Conclusion, Piece, Place, Transfer } from "./model.ts";
+import type { Client, Conclusion, Piece, Place, Sent, Transfer } from "./model.ts";
 import { HOME } from "./home.ts";
 
 const home = () => process.env.CONTEXT_FLOW_HOME ?? join(HOME, ".context-flow");
@@ -365,11 +366,17 @@ export function saveUploads(files: unknown, now = Date.now()): { dir: string | n
 }
 
 /** A message that waits for its session, as it is kept. keeper: the server that is to send it, "" when that one let it
- *  go. What else it holds is the server's own (server.ts). */
-export interface KeptFollowUp { session: string; keeper: string }
+ *  go. at, of: the process that server is, and the computer it is on. What else it holds is the server's own (server.ts). */
+export interface KeptFollowUp { session: string; keeper: string; at?: number; of?: string }
 const followUp = (session: string) => join(home(), "follow-ups", session + ".json");
 /** A server that is there touches what it keeps every second or two: what lay longer than this is nobody's. */
-const NOBODYS = 20_000;
+export const NOBODYS = 20_000;
+/** Whether the server that keeps it is gone, or has let it go. */
+function nobodys(kept: KeptFollowUp, now: number): boolean {
+  if (kept.keeper === "" || now - statSync(followUp(kept.session)).mtimeMs >= NOBODYS) return true;
+  if (typeof kept.at !== "number" || kept.of !== hostname()) return false;
+  try { process.kill(kept.at, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; } // (asks whether there is such a process, and sends it nothing)
+}
 
 function followUpOf(session: string): (KeptFollowUp & Record<string, unknown>) | null {
   try {
@@ -385,7 +392,7 @@ export function keepFollowUp(kept: KeptFollowUp): void {
   const dir = join(home(), "follow-ups");
   mkdirSync(dir, { recursive: true });
   const part = join(dir, "." + kept.session + ".part"); // written whole or not at all: the only copy of what was said
-  writeFileSync(part, JSON.stringify(kept), { mode: 0o600 });
+  writeFileSync(part, JSON.stringify({ ...kept, ...(kept.keeper ? { at: process.pid, of: hostname() } : {}) }), { mode: 0o600 });
   renameSync(part, followUp(kept.session));
 }
 
@@ -394,20 +401,18 @@ export function dropFollowUp(session: string, keeper: string): void {
   try { unlinkSync(followUp(session)); } catch { /* gone already */ }
 }
 
-/** Say that its keeper is still there. False when another server took it over, this one having been held up too long. */
+/** Say that its keeper is still there. False when it is this one's no longer: held up too long, it lost it to another
+ *  server, which may have sent it and cleared it away since. */
 export function touchFollowUp(session: string, keeper: string, now = Date.now()): boolean {
-  const kept = followUpOf(session);
-  if (!kept) return true; // it could not be written, or was cleared away: this server alone knows of it
-  if (kept.keeper !== keeper) return false;
+  if (followUpOf(session)?.keeper !== keeper) return false;
   try { utimesSync(followUp(session), now / 1000, now / 1000); } catch { /* it is only not said */ }
   return true;
 }
 
-/** Whether another server that is there keeps a message for this session. */
-export function followUpElsewhere(session: string, keeper: string, now = Date.now()): boolean {
+/** The message that another server, which is there, keeps for this session. */
+export function followUpElsewhere(session: string, keeper: string, now = Date.now()): (KeptFollowUp & Record<string, unknown>) | null {
   const kept = plain(session) ? followUpOf(session) : null;
-  if (!kept || kept.keeper === keeper || kept.keeper === "") return false;
-  try { return now - statSync(followUp(session)).mtimeMs < NOBODYS; } catch { return false; }
+  try { return kept && kept.keeper !== keeper && !nobodys(kept, now) ? kept : null; } catch { return null; }
 }
 
 /** Take over the messages whose server is gone. since: when that server was last there. */
@@ -423,12 +428,28 @@ export function takeFollowUps(keeper: string, now = Date.now()): { kept: KeptFol
     if (!kept || kept.keeper === keeper) continue;
     try {
       const since = statSync(followUp(session)).mtimeMs;
-      if (kept.keeper !== "" && now - since < NOBODYS) continue;
+      if (!nobodys(kept, now)) continue;
       keepFollowUp({ ...kept, keeper });
       taken.push({ kept: { ...kept, keeper }, since });
     } catch { /* gone meanwhile, or not to be written: it is looked at again */ }
   }
   return taken;
+}
+
+/** The turns that were under way when a server ended, and ended with it: the next one that starts tells of them. */
+const brokenOff = () => join(home(), "broken-off.json");
+export function keepBroken(turns: Sent[]): void {
+  mkdirSync(home(), { recursive: true });
+  writeFileSync(brokenOff(), JSON.stringify([...takeBroken(), ...turns]), { mode: 0o600 });
+}
+export function takeBroken(): Sent[] {
+  try {
+    const kept = JSON.parse(readFileSync(brokenOff(), "utf8"));
+    unlinkSync(brokenOff());
+    return (Array.isArray(kept) ? kept : []).filter((one) => typeof one?.id === "string" && typeof one.session === "string" && typeof one.project === "string" && typeof one.title === "string" && typeof one.at === "number");
+  } catch {
+    return []; // there were none
+  }
 }
 
 /** Clear away what was left behind by something that stopped half way. The server does this when it starts, and

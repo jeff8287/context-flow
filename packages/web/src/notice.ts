@@ -48,11 +48,10 @@ export function atOnceOf(snap: Pick<Snapshot, "madeAt" | "sessions" | "overlaps"
  *  themselves tell that it ended or waits, and only what failed is told of from this. What was not known of before (the
  *  screen was just opened) is told of all the same when it has failed since. */
 export function noticesOfSent(before: Sent[], after: Sent[], here: (session: string) => boolean): Notice[] {
-  const was = new Map(before.map((one) => [one.session, one]));
+  const was = new Map(before.map((one) => [one.id, one.state]));
   const out: Notice[] = [];
   for (const one of after) {
-    const then = was.get(one.session);
-    if (then?.id === one.id && then.state === one.state) continue;
+    if (was.get(one.id) === one.state || one.seen) continue;
     const off = !here(one.session);
     const kind = one.state === "failed" ? (one.reserved ? "unsent" : "failed") : off && one.state === "asks" ? "approval" : off && one.state === "done" ? "done" : null;
     if (kind) out.push({ kind, sessionId: one.session, title: one.title, body: one.error ?? "", of: one.id, ...(off ? { project: one.project } : {}) });
@@ -65,9 +64,15 @@ export function noticesOfSent(before: Sent[], after: Sent[], here: (session: str
 export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overlaps">, after: Pick<Snapshot, "madeAt" | "sessions" | "items" | "overlaps" | "sent">): Notice[] {
   const was = new Map(before.sessions.map((session) => [session.id, session]));
   // A turn from here that failed, or that the person stopped, is over too, but it is not at an end to be told of as one
-  // that did what was asked: of the first noticesOfSent tells, of the second the person knows. (One that was stopped is
-  // still told of by the server a while: it says nothing of a turn that ended since.)
-  const broken = new Set((after.sent?.sent ?? []).filter((one) => one.state === "failed" || (one.state === "stopped" && one.at >= before.madeAt - 10_000)).map((one) => one.session));
+  // that did what was asked: of the first noticesOfSent tells, of the second the person knows. The record may look as if
+  // it went on for minutes more. It says nothing of a turn begun since, in whichever program.
+  const said = after.sent?.sent ?? [];
+  const asked = new Map<string, number>();
+  for (const item of after.items) if (item.kind === "prompt") asked.set(item.sessionId, Math.max(item.at, asked.get(item.sessionId) ?? 0));
+  const broken = new Set(said.filter((one) => (one.state === "failed" || one.state === "stopped") && one.from !== undefined && (asked.get(one.session) ?? 0) <= one.at).map((one) => one.session));
+  // the thing said from here that the turn which ended was begun with, when it was one (not one Orca took: when its turn
+  // ends is told by the record alone)
+  const begun = (id: string) => said.findLast((one) => one.session === id && one.from !== undefined && (one.state === "running" || one.state === "asks" || (one.state === "done" && one.at >= before.madeAt - 10_000)))?.id;
   const lastAnswer = (id: string) => after.items.findLast((item: ItemHead) => item.sessionId === id && item.kind === "answer")?.label ?? "";
   const waits = (session: Session | undefined) => (session?.activity === "running" ? session.needs : undefined);
   const out: Notice[] = [];
@@ -84,7 +89,8 @@ export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overla
     // It is not at work. It ended a turn since the last reading if it was at work then, or has answered more since
     // (a short turn can begin and end between two readings); a session not seen before, if it was begun since.
     const ended = then ? then.activity === "running" || now.counts.answers > then.counts.answers : now.startedAt >= before.madeAt && now.counts.answers > 0;
-    if (ended && !broken.has(now.id)) out.push({ kind: "done", sessionId: now.id, title: now.title, body: lastAnswer(now.id) });
+    const of = begun(now.id);
+    if (ended && !broken.has(now.id)) out.push({ kind: "done", sessionId: now.id, title: now.title, body: lastAnswer(now.id), ...(of ? { of } : {}) });
   }
   // Two sessions that have come to change a file at once: told once for each stretch of it, of the session that made
   // its last change, naming the file and the other session.

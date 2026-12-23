@@ -36,7 +36,7 @@ import { contextOf, findSession } from "./context.ts";
 import { calledMap, calledSent, mark, marked, markedMap, namedSteps, pins, unread } from "./marks.ts";
 import { standalonePage } from "./standalone.ts";
 import { sentLog, type Hearer } from "./sent.ts";
-import { apiToken, appendTransfers, dropFollowUp, dropPending, followUpElsewhere, hideProject, keepFolder, keepFollowUp, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takeFollowUps, takePending, tidyStore, touchFollowUp, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
+import { apiToken, appendTransfers, dropFollowUp, dropPending, followUpElsewhere, hideProject, keepBroken, keepFolder, keepFollowUp, keepSummary, type KeptFolder, NOBODYS, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takeBroken, takeFollowUps, takePending, tidyStore, touchFollowUp, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { askOrca, whenOrcaChanges } from "./orca.ts";
@@ -160,12 +160,16 @@ interface Reserved {
   id: string;
   who: Hearer;
   message: Outbound;
+  /** When the person said it. */
+  said: number;
   /** It is being handed over. In what is kept: it was when the server that kept it went, so it may have gone in. */
   turn?: string;
   /** It could not be handed over: it is not tried again until the person says so. */
   error?: string;
   /** Though it failed, it may have gone in. */
   maybe?: true;
+  /** It is on the disk: where it is not any more, another server took it. (Not of what is kept.) */
+  written?: boolean;
 }
 
 /** How long a reserved message may be late for its server having been gone. After that the person is asked first: what
@@ -173,9 +177,9 @@ interface Reserved {
 const LATE = 10 * 60_000;
 /** A reserved message as it was kept, if it is one. */
 const reservedOf = (kept: Record<string, unknown>): Reserved | null => {
-  const { id, who, message, turn, error, maybe } = kept as Partial<Record<keyof Reserved, any>>;
+  const { id, who, said, message, turn, error, maybe } = kept as Partial<Record<keyof Reserved, any>>;
   if (typeof id !== "string" || typeof who?.session !== "string" || typeof who.project !== "string" || typeof message?.text !== "string" || !Array.isArray(message.pieces) || !message.more?.along) return null;
-  return { id, who, message, ...(turn ? { turn: String(turn) } : {}), ...(error ? { error: String(error) } : {}), ...(maybe ? { maybe: true } : {}) };
+  return { id, who, message, said: typeof said === "number" ? said : Date.now(), ...(turn ? { turn: String(turn) } : {}), ...(error ? { error: String(error) } : {}), ...(maybe ? { maybe: true } : {}) };
 };
 
 const reservation = ({ id, message, turn, error }: Reserved): FollowUp => ({
@@ -289,10 +293,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
     // A turn that failed is told of until the person has seen it, or has gone on with the session somewhere else. (One
     // that waits to be sent again stays: its words are nowhere else.)
-    const failed = new Map(sent.now().sent.filter((one) => one.state === "failed" && !one.reserved).map((one) => [one.session, one]));
+    const failed = new Map(sent.now().sent.filter((one) => one.state === "failed" && !one.reserved && !one.seen).map((one) => [one.session, one]));
     if (failed.size) for (const item of made.snapshot.items) {
       const one = item.kind === "prompt" ? failed.get(item.sessionId) : undefined;
-      if (one && item.at > one.at) sent.drop(one.session, one.id);
+      if (one && item.at > one.at) sent.seen(one.session, one.id);
     }
     built.set(made.snapshot.project.id, made);
     for (const screen of screens) if (screen.key === made.snapshot.project.id) screen.interest.settle(knownOf(made));
@@ -352,20 +356,33 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   // The server also checks sessions that are busy outside this page. Run while a message is reserved even when
   // no screen is open. An unsuccessful start stays visible so the person can recover the message before trying again.
   const keep = (entry: Reserved) => {
-    // (what could not be written waits in this server alone, as it always did)
-    try { keepFollowUp({ session: entry.who.session, keeper, ...entry }); } catch (error) { console.error("context-flow: 예약을 디스크에 남기지 못했습니다: " + String(error)); }
+    try {
+      const { written: _, ...kept } = entry;
+      keepFollowUp({ session: entry.who.session, keeper, ...kept });
+      entry.written = true;
+    } catch (error) {
+      // What could not be written waits in this server alone, as it always did. That it waits is not left standing when
+      // it goes: the next server would send it a second time.
+      console.error("context-flow: 예약을 디스크에 남기지 못했습니다: " + String(error));
+      if (!entry.turn) return;
+      dropFollowUp(entry.who.session, keeper);
+      entry.written = false;
+    }
   };
+  /** Whether it is still this server's to send. (One that was never written is nobody else's.) */
+  const holds = (entry: Reserved) => !entry.written || touchFollowUp(entry.who.session, keeper);
   const letGoOf = (entry: Reserved) => {
     followUps.delete(entry.who.session);
     dropFollowUp(entry.who.session, keeper);
   };
   /** It could not be handed over: its words are kept for the person to send again or to take back. */
   const refused = (entry: Reserved, error: string, maybe = false) => {
+    if (closing || followUps.get(entry.who.session) !== entry) return; // (taken back meanwhile; or the next server is to see to it)
     entry.turn = undefined;
     entry.error = error;
     entry.maybe = maybe || undefined;
     keep(entry);
-    sent.kept(entry.who, entry.id, error, maybe);
+    sent.kept(entry.who, entry.id, error, maybe, entry.said);
     changed();
   };
   /** Messages kept by a server that is gone are this one's from now on. */
@@ -373,12 +390,13 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     for (const { kept, since } of takeFollowUps(keeper)) {
       const entry = reservedOf(kept);
       if (!entry) { dropFollowUp(kept.session, keeper); continue; }
+      entry.written = true;
       followUps.set(kept.session, entry);
       const away = Date.now() - since;
-      if (entry.error) sent.kept(entry.who, entry.id, entry.error, entry.maybe);
+      if (entry.error) sent.kept(entry.who, entry.id, entry.error, entry.maybe, entry.said);
       else if (entry.turn) refused(entry, "보내는 중에 서버가 꺼졌습니다. 이미 들어갔을 수도 있으니 다시 보내기 전에 대화를 확인해 주세요", true);
       else if (away > LATE) refused(entry, "서버가 " + Math.round(away / 60_000) + "분 동안 꺼져 있어서 보내지 않았습니다. 지금도 보낼 말이면 다시 보내 주세요");
-      else sent.waits(entry.who, entry.id);
+      else sent.waits(entry.who, entry.id, entry.said);
       changed();
     }
   };
@@ -402,15 +420,17 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             if (blocked) throw new Error(blocked.error);
           }
           if (followUps.get(id) !== entry || closing || updating || activeTurn(id)) continue;
-          if (!touchFollowUp(id, keeper)) continue; // another server's by now
-          keep({ ...entry, turn: "going" }); // before it goes: should this server end now, it is not said a second time
+          if (!holds(entry)) continue; // another server's by now
+          entry.turn = "going";
+          keep(entry); // before it goes: should this server end now, it is not said a second time
           const { turn } = deliver(session, entry.who, entry.message, entry.id);
           entry.turn = turn.id;
           const stop = turn.listen((event) => {
             if (event.t === "prompt") return;
             stop();
             if (closing) return; // (what is kept says that it was going: the next server tells of it)
-            if (event.t !== "done" || event.ok) {
+            // (it has gone in; or the person stopped it, who knows of it)
+            if (event.t !== "done" || event.ok || sent.one(entry.id)?.state === "stopped") {
               letGoOf(entry);
               return changed();
             }
@@ -424,15 +444,23 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       checkingFollowUps = false;
     }
   };
+  for (const one of takeBroken()) sent.broke(one);
   takeOver();
+  let looked = Date.now();
+  let since = 0;
   const checking = setInterval(() => {
+    const now = Date.now();
+    // It was held up itself (the computer slept): what another server keeps looks left alone only because that one
+    // slept as well. It is given its time to say that it is there.
+    if (now - looked > 10_000) since = now;
+    looked = now;
     for (const [id, entry] of [...followUps]) {
-      if (touchFollowUp(id, keeper) || entry.turn) continue;
-      followUps.delete(id); // another server has it: that one tells what becomes of it
-      sent.drop(id, entry.id);
+      if (holds(entry) || entry.turn) continue;
+      followUps.delete(id);
+      sent.ends(entry.id, "다른 Context Flow 서버가 이어받았습니다");
       changed();
     }
-    takeOver();
+    if (now - since > NOBODYS) takeOver();
     void checkFollowUps();
   }, 1500);
   checking.unref();
@@ -507,7 +535,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (updating || closing) return send(409, { error: "서버를 다시 여는 중입니다. 잠시 뒤 다시 보내 주세요" });
           const before = followUps.get(session.id);
           if (before?.error) return send(409, { error: "예약했다가 보내지 못한 메시지가 이 세션에 남아 있습니다. 대화를 열어 다시 보내거나 취소한 뒤에 보내 주세요" });
-          if (before || followUpElsewhere(session.id, keeper)) return send(409, { error: "이 세션에 이미 예약한 메시지가 있습니다" });
+          if (before) return send(409, { error: "이 세션에 이미 예약한 메시지가 있습니다" });
+          const other = followUpElsewhere(session.id, keeper);
+          if (other) return send(409, { error: "함께 떠 있는 다른 Context Flow 서버에 이 세션의 예약이 남아 있습니다(‘" + oneLine(reservedOf(other)?.message.text ?? "", 40) + "’). 그 서버의 화면에서 보내거나 취소한 뒤에 보내 주세요" });
           if (sending.has(session.id)) return send(409, { error: "앞서 보낸 말을 준비하는 중입니다" });
           if (reserve && (session.activity === "archived" || session.origin === "subagent" || session.origin === "side")) {
             return send(400, { error: "이 세션에는 메시지를 예약할 수 없습니다" });
@@ -527,10 +557,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             const more = alongOf(asked);
             const message: Outbound = { text, pieces, more, ...(asked.via === "own" ? { own: true } : {}) };
             if (reserve) {
-              const entry: Reserved = { id: randomUUID(), who, message };
+              const entry: Reserved = { id: randomUUID(), who, message, said: Date.now() };
               keep(entry);
               followUps.set(session.id, entry);
-              sent.waits(who, entry.id);
+              sent.waits(who, entry.id, entry.said);
               changed();
               return send(200, { followUp: reservation(entry) });
             }
@@ -548,12 +578,17 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (!entry || entry.id !== asked.id || entry.turn) return send(200, { ok: false });
           if (url.pathname === "/api/follow-up/cancel") {
             letGoOf(entry);
-            sent.drop(id, entry.id);
-          } else if (entry.error) {
-            // one that failed waits again, as it was: it goes at once when the session is at rest
+            sent.ends(entry.id, "예약을 취소했습니다");
+          } else {
+            // One that failed waits again, as it was or in other words: it goes at once when the session is at rest. It
+            // is kept all the while: should it fail again, its words are still there.
+            if (!entry.error) return send(200, { ok: false });
+            const text = typeof asked.text === "string" ? asked.text.trim() : "";
+            if (text) entry.message = { ...entry.message, text };
             entry.error = entry.maybe = undefined;
+            entry.said = Date.now();
             keep(entry);
-            sent.waits(entry.who, entry.id);
+            sent.waits(entry.who, entry.id, entry.said);
             void checkFollowUps();
           }
           changed();
@@ -561,8 +596,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         }
         if (url.pathname === "/api/sent/seen") {
           // The person has seen how what they said ended. (Words kept to be sent again are told of until they are.)
-          const one = sent.of(String(asked.session ?? ""));
-          return send(200, { ok: Boolean(one && one.id === asked.id && one.state === "failed" && !one.reserved && sent.drop(one.session, one.id)) });
+          return send(200, { ok: sent.seen(String(asked.session ?? ""), String(asked.id ?? "")) });
         }
         if (url.pathname === "/api/new") {
           // Begin a session with a first request, and the pieces picked for it. It is begun by its own client. Unless
@@ -1419,7 +1453,12 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   };
   // (the messages that wait are let go first: the next server need not wait to be sure that this one is gone)
   const stopTurns = () => {
-    for (const entry of followUps.values()) try { keepFollowUp({ session: entry.who.session, ...entry, keeper: "" }); } catch { /* it was not kept before either */ }
+    for (const entry of followUps.values()) {
+      const { written: _, ...kept } = entry;
+      if (holds(entry)) try { keepFollowUp({ session: entry.who.session, ...kept, keeper: "" }); } catch { /* it was not kept before either */ }
+    }
+    const broken = sent.under().filter((one) => followUps.get(one.session)?.id !== one.id).map((one) => ({ ...one, at: Date.now() }));
+    if (broken.length) try { keepBroken(broken); } catch { /* the next server says nothing of them */ }
     for (const turn of turns.values()) {
       sent.stops(turn);
       if (!turn.done) turn.stop();

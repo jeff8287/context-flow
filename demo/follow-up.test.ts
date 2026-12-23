@@ -207,15 +207,16 @@ async function listening(t: TestContext, origin: string) {
         rest = rest.slice(end + 2);
         if (!text.startsWith("data: ")) continue;
         const event = JSON.parse(text.slice(6));
-        if (event.t === "sent") heard.push({ at: event.at, sent: event.sent });
+        if (event.t === "sent") heard.push({ at: event.at, server: event.server, sent: event.sent });
       }
     }
   })().catch(() => {});
-  const states = (session: string) => heard.map((now) => now.sent.find((one) => one.session === session)?.state).filter((state, at, all) => state !== all[at - 1]);
-  const until = async (session: string, state: Sent["state"] | undefined, ms = 8_000) => {
+  const states = (id: string) => heard.map((now) => now.sent.find((one) => one.id === id)?.state).filter(Boolean).filter((state, at, all) => state !== all[at - 1]);
+  // (of the thing said to it that changed last)
+  const until = async (session: string, state: Sent["state"], seen = false, ms = 8_000): Promise<Sent> => {
     for (const end = Date.now() + ms; Date.now() < end; await delay(50)) {
-      const one = heard.at(-1)?.sent.find((other) => other.session === session);
-      if (heard.length && one?.state === state) return one;
+      const one = heard.at(-1)?.sent.findLast((other) => other.session === session);
+      if (one?.state === state && Boolean(one.seen) === seen) return one;
     }
     assert.fail("not told that " + session + " came to " + state + ": " + JSON.stringify(heard.at(-1)));
   };
@@ -227,30 +228,98 @@ test("every screen is told what became of what was said, also when it fails afte
   const { until, states } = await listening(t, origin);
   const target = { project, session: SESSIONS.docs.id };
   const { turn } = ok(await post<{ turn: string }>("/api/send", { ...target, text: "도중에 실패해 주세요" }));
-  const failed = (await until(target.session, "failed"))!;
+  const failed = (await until(target.session, "failed"));
   assert.deepEqual([failed.id, failed.unsaid, failed.reserved, failed.project], [turn, undefined, undefined, project]);
   assert.match(failed.error!, /한도에 닿았습니다/);
-  assert.deepEqual(states(target.session), ["running", "failed"]);
+  assert.deepEqual(states(turn), ["running", "failed"]);
   // the record reads as if the turn had ended: only what the server says of it tells otherwise
   const map = await snapshot();
   assert.equal(map.sessions.find((one) => one.id === target.session)?.activity, "waiting");
   assert.equal(map.sent?.sent.find((one) => one.session === target.session)?.state, "failed");
 
-  // seen, it is told of no more; what is seen must be the very one
+  // seen, it is marked no more, and it is still known that the turn did not end well; what is seen must be the very one
   assert.deepEqual(ok(await post("/api/sent/seen", { session: target.session, id: "another" })), { ok: false });
   assert.deepEqual(ok(await post("/api/sent/seen", { session: target.session, id: failed.id })), { ok: true });
-  await until(target.session, undefined);
+  await until(target.session, "failed", true);
 
   // one that failed before a word was answered can be said again; and it is let go once the talk has gone on elsewhere
   ok(await post("/api/send", { ...target, text: "바로 실패해 주세요" }));
-  assert.equal((await until(target.session, "failed"))!.unsaid, true);
+  assert.equal((await until(target.session, "failed")).unsaid, true);
   await delay(20);
   appendFileSync(rolloutPath(target.session), [
     { type: "event_msg", payload: { type: "task_started", turn_id: "typed-elsewhere" } },
     { type: "event_msg", payload: { type: "item_completed", turn_id: "typed-elsewhere", completed_at_ms: Date.now() + 5, item: { type: "UserMessage", content: [{ type: "text", text: "앱에서 이어서 합니다" }] } } },
   ].map((row) => line({ timestamp: iso(Date.now() + 5), ...row })).join(""));
   await get("/api/snapshot?project=" + project);
-  await until(target.session, undefined);
+  await until(target.session, "failed", true);
+});
+
+test("what is reserved while a turn is at work leaves what is told of that turn as it was", options, async (t) => {
+  const { finishTurn, origin, post } = await startDemo(t);
+  const { heard, until } = await listening(t, origin);
+  const target = { project, session: SESSIONS.docs.id };
+  const { turn } = ok(await post<{ turn: string }>("/api/send", { ...target, text: "Edit NOTES.md first." }));
+  await finishTurn(turn, async () => {
+    const { followUp } = ok(await post<{ followUp: FollowUp }>("/api/follow-up", { ...target, text: "Then this." }));
+    await until(target.session, "waiting");
+    assert.deepEqual(heard.at(-1)!.sent.filter((one) => one.session === target.session).map((one) => [one.id, one.state]), [[turn, "asks"], [followUp.id, "waiting"]]);
+    assert.deepEqual(ok(await post("/api/follow-up/cancel", { session: target.session, id: followUp.id })), { ok: true });
+    assert.equal((await until(target.session, "stopped")).error, "예약을 취소했습니다");
+  });
+  assert.equal((await until(target.session, "done")).id, turn);
+});
+
+test("a reserved message whose turn the person stops before its first word is no failure, and nothing is left in the way", options, async (t) => {
+  const { active, origin, post, waitForTurn } = await startDemo(t);
+  const { until } = await listening(t, origin);
+  const target = { project, session: SESSIONS.docs.id };
+  ok(await post("/api/follow-up", { ...target, text: "한참 생각해 주세요" })); // (the session is at rest: it goes at the next look)
+  const turn = await waitForTurn(target.session);
+  ok(await post("/api/turn/stop", { turn }));
+  await until(target.session, "stopped");
+  assert.deepEqual([(await active(target.session)).followUp, readdirSync(join(FLOW, "follow-ups"))], [null, []]);
+});
+
+test("a reservation taken back while it is looked into whether it can go stays taken back", options, async (t) => {
+  const { active, origin, post } = await startDemo(t);
+  process.env.CONTEXT_FLOW_DEMO_LOGGED_OUT = "900";
+  t.after(() => { delete process.env.CONTEXT_FLOW_DEMO_LOGGED_OUT; });
+  const { heard, until } = await listening(t, origin);
+  const target = { project, session: SESSIONS.dedupe.id };
+  const { followUp } = ok(await post<{ followUp: FollowUp }>("/api/follow-up", { ...target, text: "취소할 말" }));
+  await delay(1_900); // (the server looks every 1.5 s, and is then told that Claude Code is not signed in 0.9 s later)
+  assert.equal((await active(target.session)).followUp?.status, "waiting");
+  assert.deepEqual(ok(await post("/api/follow-up/cancel", { session: target.session, id: followUp.id })), { ok: true });
+  await until(target.session, "stopped");
+  await delay(1_200);
+  assert.equal(heard.at(-1)!.sent.findLast((one) => one.session === target.session)?.state, "stopped");
+  assert.deepEqual([(await active(target.session)).followUp, readdirSync(join(FLOW, "follow-ups"))], [null, []]);
+});
+
+test("a server that was held up does not send what another one has sent meanwhile", options, async (t) => {
+  const { active, finishTurn, origin, post, snapshot } = await startDemo(t);
+  const { until } = await listening(t, origin);
+  const target = { project, session: SESSIONS.docs.id };
+  const { turn } = ok(await post<{ turn: string }>("/api/send", { ...target, text: "Edit NOTES.md first." }));
+  await finishTurn(turn, async () => {
+    ok(await post("/api/follow-up", { ...target, text: "한 번만 가야 하는 말" }));
+    rmSync(join(FLOW, "follow-ups", target.session + ".json")); // as the other one leaves it once it has sent it
+  });
+  assert.match((await until(target.session, "stopped")).error!, /다른 Context Flow 서버/);
+  await delay(pollWindow);
+  assert.deepEqual(await active(target.session), { turn: null, followUp: null });
+  assert.equal((await snapshot()).items.filter((item) => item.sessionId === target.session && item.label.includes("한 번만")).length, 0);
+});
+
+test("a turn that ends with its server is told of by the next one as one that failed", options, async (t) => {
+  const { finishTurn, post, server } = await startDemo(t);
+  const target = { project, session: SESSIONS.docs.id };
+  const { turn } = ok(await post<{ turn: string }>("/api/send", { ...target, text: "Edit NOTES.md first." }));
+  await finishTurn(turn, async () => { await server.close(); }).catch(() => {});
+  const next = await startServer(t);
+  const [told] = (await next.snapshot()).sent?.sent ?? [];
+  assert.deepEqual([told?.id, told?.state, told?.unsaid], [turn, "failed", undefined]);
+  assert.match(told.error!, /서버가 다시 시작되어/);
 });
 
 test("a reservation that could not be sent keeps its words, and goes when it is sent again", options, async (t) => {
@@ -262,19 +331,23 @@ test("a reservation that could not be sent keeps its words, and goes when it is 
   await finishTurn(turn, async () => {
     id = ok(await post<{ followUp: FollowUp }>("/api/follow-up", { ...target, text: "바로 실패해 주세요" })).followUp.id;
   });
-  const failed = (await until(target.session, "failed"))!;
+  const failed = (await until(target.session, "failed"));
   assert.deepEqual([failed.id, failed.reserved, failed.unsaid], [id, true, true]);
-  assert.deepEqual(states(target.session).slice(-3), ["waiting", "running", "failed"]);
+  assert.deepEqual(states(id), ["waiting", "running", "failed"]);
   const kept = (await active(target.session)).followUp;
   assert.deepEqual([kept?.status, kept?.text], ["failed", "바로 실패해 주세요"]);
   // it is not tried again by itself, nothing else goes before it, and seeing it does not lose it
   assert.match((await post<{ error: string }>("/api/send", { ...target, text: "다른 말" })).body.error, /보내지 못한 메시지가/);
   assert.deepEqual(ok(await post("/api/sent/seen", { session: target.session, id })), { ok: false });
-  assert.deepEqual(ok(await post("/api/follow-up/again", { session: target.session, id })), { ok: true });
+  // sent again it goes by the same id, in other words if they are given: and is kept should it fail again
+  const words = () => JSON.parse(readFileSync(join(FLOW, "follow-ups", target.session + ".json"), "utf8")).message.text;
+  assert.deepEqual(ok(await post("/api/follow-up/again", { session: target.session, id, text: "이번에도 바로 실패해 주세요" })), { ok: true });
+  assert.deepEqual(ok(await post("/api/follow-up/again", { session: target.session, id })), { ok: false }); // (it waits already)
   await until(target.session, "running");
-  await until(target.session, "failed");
+  assert.equal((await until(target.session, "failed")).id, id);
+  assert.equal(words(), "이번에도 바로 실패해 주세요");
   assert.deepEqual(ok(await post("/api/follow-up/cancel", { session: target.session, id })), { ok: true });
-  await until(target.session, undefined);
+  await until(target.session, "stopped");
   assert.deepEqual(readdirSync(join(FLOW, "follow-ups")), []);
   ok(await post("/api/send", { ...target, text: "Edit NOTES.md now." }));
   await finishTurn(await waitForTurn(target.session));
@@ -297,7 +370,7 @@ test("a reservation outlives the server: the next one sends it once, asks first 
   const next = await startServer(t);
   const said = await listening(t, next.origin);
   const again = await next.waitForTurn(target.session);
-  assert.equal((await said.until(target.session, "asks"))?.id, id);
+  assert.equal((await said.until(target.session, "asks")).id, id);
   assert.match(await next.finishTurn(again), /after the server is back/);
   await said.until(target.session, "done");
   assert.deepEqual(readdirSync(join(FLOW, "follow-ups")), []);
