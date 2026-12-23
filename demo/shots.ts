@@ -689,7 +689,10 @@ try {
   await page.eval("document.querySelector('#chat .concl:not(.stale)').scrollIntoView({ block: 'center' }); true");
   await shot("59-conclusion-reached", 900);
 
-  if (page.errors.length) console.log("화면이 낸 오류:\n  " + page.errors.join("\n  "));
+  if (page.errors.length) {
+    console.error("화면이 낸 오류:\n  " + page.errors.join("\n  "));
+    process.exitCode = 1; // the pictures are all taken, but a screen that complains is not as it should be
+  }
   console.log(taken + "장을 docs/img에 썼습니다. 28-install.png와 29-server-off.png는 손으로 찍는 그림이라 그대로 둡니다.");
 } catch (error) {
   const where = join(tmpdir(), "context-flow-shots-stopped.png");

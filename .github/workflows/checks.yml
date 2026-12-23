@@ -1,5 +1,6 @@
-# The same three commands a person runs before pushing, run for every pull request and for main.
-# On macOS and Node 24: where the tool has been tried.
+# Run for every pull request and for main, on macOS and Node 24: where the tool has been tried. The first job is the
+# same three commands a person runs before pushing. The other two open the screen in a browser, beside it so that
+# nobody waits longer than for the slowest of the three.
 name: checks
 
 on:
@@ -20,3 +21,47 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+
+  # the demo's screen, pressed and dragged and typed on in the Chrome that is on these computers
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:browser
+        env:
+          TMPDIR: ${{ runner.temp }} # the pictures of where it stopped are left there
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-stopped
+          path: ${{ runner.temp }}/context-flow-*-stopped*.png
+          if-no-files-found: ignore
+
+  # docs/DEMO.md gone through step by step: it stops where the screen does not do what is written there. The pictures
+  # it takes for the documentation are thrown away here.
+  walk-through:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run demo:shots
+        env:
+          CONTEXT_FLOW_ORCA: "off"
+          TMPDIR: ${{ runner.temp }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: walk-through-stopped
+          path: ${{ runner.temp }}/context-flow-*-stopped*.png
+          if-no-files-found: ignore
