@@ -6,7 +6,7 @@
 // to install the app (28-install.png) and the page shown while the server is off (29-server-off.png).
 //   CONTEXT_FLOW_CHROME=<path>   the browser to drive, where it is not in one of the usual places
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findChrome, launch, sleep } from "./chrome.ts";
@@ -21,6 +21,12 @@ const home = join(process.platform === "darwin" ? "/Users/Shared" : "/var/tmp", 
 // other people of this computer can write there too, and what is in the folder is erased before the first picture
 const left = lstatSync(home, { throwIfNoEntry: false });
 if (left && left.uid !== process.getuid?.()) quit("그림을 찍는 동안 쓸 폴더(" + home + ")를 다른 사용자가 이미 쓰고 있습니다. 그 폴더를 치운 뒤 다시 해 주세요.");
+// and two of these at once, from two checkouts, would write into the same records and erase them under each other
+const mark = home + ".pid";
+const other = existsSync(mark) ? Number(readFileSync(mark, "utf8")) : 0;
+if (other && runs(other)) quit("그림을 찍는 일이 이미 하나 돌고 있습니다(프로세스 " + other + "). 끝난 뒤 다시 해 주세요.");
+writeFileSync(mark, String(process.pid));
+process.on("exit", () => rmSync(mark, { force: true }));
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
@@ -31,6 +37,9 @@ const SIZE = { width: 1440, height: 900 };
 const OUT = join(ROOT, "docs", "img");
 const dist = join(ROOT, "packages", "web", "dist");
 
+function runs(pid: number): boolean {
+  try { return process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } // (asks whether there is such a process, and sends it nothing)
+}
 function quit(why: string): never {
   console.error(why);
   process.exit(1);
