@@ -352,6 +352,8 @@ export interface Sent {
   /** It failed before the session said or did anything about it, so that it can be said again. Not so when the words
    *  may have gone in all the same. */
   unsaid?: true;
+  /** It failed, and whether the session took the words is not known. */
+  maybe?: true;
   /** The words are still there, in the reservation that could not be delivered. */
   reserved?: true;
   /** The person has seen that it failed, or has said something else to the session since: nothing is marked with it. */

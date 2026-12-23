@@ -17,7 +17,7 @@ interface Batch {
   open: boolean;
   /** It was folded or opened by hand: it is not folded by itself any more. */
   hand: boolean;
-  /** It was shut while it was still being sent: it comes back if one of them does not take it. */
+  /** It was shut before all of it was over: it comes back if one of them turns out not to have taken it. */
   shut: boolean;
   /** How it stood when it was last drawn, and how many of them had come to nothing. */
   view: string;
@@ -39,9 +39,14 @@ export function startBatch(text: string, all: One[], then: Pick<Batch, "again" |
   head.title = text;
   head.onclick = () => { batch.open = !batch.open; batch.hand = true; draw(batch); };
   box.querySelector<HTMLButtonElement>(".batch-shut")!.onclick = () => {
-    // (one that is still on its way may be refused yet)
-    if (sending(batch)) { batch.shut = true; box.remove(); return; }
-    if (standings(batch).some((one) => one.again)) batch.left();
+    const stands = standings(batch);
+    if (stands.some((one) => one.again) && !sending(batch)) batch.left();
+    else if (!stands.every((one) => one.over)) { // (one may be refused yet, or fail before it answers)
+      window.clearTimeout(batch.timer);
+      batch.shut = true;
+      box.remove();
+      return;
+    }
     away(batch);
   };
   more.onclick = () => {
@@ -58,13 +63,7 @@ export function startBatch(text: string, all: One[], then: Pick<Batch, "again" |
   return {
     drawn: () => {
       for (const one of batch.all) hear(one, state.sent);
-      if (batch.shut && !sending(batch)) {
-        if (!batch.all.some((one) => one.refused)) return away(batch);
-        batch.shut = false;
-        batch.open = true;
-        el<HTMLElement>("toasts").prepend(box);
-      }
-      draw(batch);
+      show(batch);
     },
   };
 }
@@ -73,8 +72,23 @@ export function startBatch(text: string, all: One[], then: Pick<Batch, "again" |
 export function hearBatches(): void {
   for (const batch of batches) {
     for (const one of batch.all) hear(one, state.sent);
-    draw(batch);
+    show(batch);
   }
+}
+
+/** Draw it, if it is there to be seen. One that was shut is there again once words of it are left that got to nobody,
+ *  and is let go once there can be none. */
+function show(batch: Batch) {
+  if (batch.shut && !sending(batch)) {
+    const stands = standings(batch);
+    if (stands.some((one) => one.again)) {
+      batch.shut = false;
+      batch.open = true;
+      batch.view = "";
+      el<HTMLElement>("toasts").prepend(batch.parts.box);
+    } else if (stands.every((one) => one.over)) away(batch);
+  }
+  if (!batch.shut) draw(batch);
 }
 
 const sending = (batch: Batch) => batch.all.some((one) => !one.id && !one.refused);

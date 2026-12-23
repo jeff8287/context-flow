@@ -3,6 +3,7 @@ import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
 import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Sent, SentNow, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 import type { SharedBasket } from "./comparison-bridge.ts";
+import type { AllUntaken } from "./untaken.ts";
 import type { Spec } from "./drag.ts";
 import { NONE, type Picked } from "./pick.ts";
 
@@ -113,6 +114,7 @@ export const state = {
   minimized: false,
   docked: [] as string[],
   drafts: new Map<string, string>(),
+  untaken: new Map() as AllUntaken,
   edge: null as { from: string; to: string } | null,
   trace: null as Trace | null,
   /** A session the address asked to be looked at alone (?session=…&focus=1): it and the sessions tied to it stay

@@ -270,6 +270,7 @@ export function initComparison(dock: (slot: number) => void) {
     return {
       basket: { get: () => state.basket, set: (pieces) => { state.basket = pieces; }, keep: keepBasket },
       drafts: state.drafts,
+      untaken: state.untaken,
       otherSession: () => current() && !state.minimized ? state.comparison?.pinned ?? null : null,
       focus: () => { if (current()) focusComparison("beside"); },
       minimize: () => { if (current()) minimizeBeside(); },

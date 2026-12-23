@@ -369,6 +369,9 @@ test("a reservation outlives the server: the next one sends it once, asks first 
 
   const next = await startServer(t);
   const said = await listening(t, next.origin);
+  // that the turn before it was broken off stays told of, though the reservation goes by itself after it
+  const broken = async () => (await next.snapshot()).sent?.sent.find((one) => one.id === turn);
+  assert.deepEqual([(await broken())?.state, (await broken())?.seen], ["failed", undefined]);
   const again = await next.waitForTurn(target.session);
   assert.equal((await said.until(target.session, "asks")).id, id);
   assert.match(await next.finishTurn(again), /after the server is back/);
@@ -376,6 +379,7 @@ test("a reservation outlives the server: the next one sends it once, asks first 
   assert.deepEqual(readdirSync(join(FLOW, "follow-ups")), []);
   const asked = (await next.snapshot()).items.filter((item) => item.sessionId === target.session && item.label.includes("after the server is back"));
   assert.equal(asked.length, 1);
+  assert.deepEqual([(await broken())?.state, (await broken())?.seen], ["failed", undefined]);
   await next.server.close();
 
   // kept by a server that went long ago; and by one that went while it was handing it over

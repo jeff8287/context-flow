@@ -36,6 +36,10 @@ test("a turn from here that failed, or was stopped, is not told of as one that e
   assert.deepEqual(told(125_000, { a: 4001 }, [sent("a", "failed", { seen: true }), sent("b", "stopped")]), [["c", undefined], ["d", undefined]]);
   // it says nothing of a turn that was begun since, in whichever program; nor does a reservation that never went
   assert.deepEqual(told(60_000, { a: 50_000, b: 50_000, c: 50_000 }), [["a", undefined], ["b", undefined], ["c", undefined], ["d", undefined]]);
+  // a command, or a wake-up by a task of its own, is no request in the record: what came of it a while after tells
+  const answered = (when: number) => ["a", "b"].map((id) => ({ id, sessionId: id, kind: "answer", at: when, label: "" })) as never;
+  const end = (when: number) => noticesOf(at(60_000, "running", 0), { ...at(61_000, "waiting", 1, list), items: answered(when) }).map((one) => one.sessionId);
+  assert.deepEqual([end(5400), end(50_000)], [["c", "d"], ["a", "b", "c", "d"]]); // (the first: what the broken turn still left)
   assert.deepEqual(told(5000, {}, [sent("a", "failed", { reserved: true, from: undefined })]).map(([id]) => id), ["a", "b", "c", "d"]);
   // what Orca took ends when Orca's turn does: that is news
   assert.deepEqual(told(5000, {}, [sent("a", "given")])[0], ["a", undefined]);
@@ -67,6 +71,7 @@ test("only what the session did not act on is offered to be said again", () => {
   assert.equal(standing(of({ error: "끊김" }), true).again, undefined);
   assert.deepEqual([standing(of({ reserved: true, unsaid: true }), true).word, standing(of({ reserved: true }), true).again], ["보내지 못함", undefined]);
   assert.deepEqual(standing({ session: head("a", "waiting"), project: "p", refused: "없음" }, true), { word: "보내지 못함", why: "없음", tone: "bad", again: true, over: true });
+  assert.equal(standing({ session: head("a", "waiting"), project: "p", refused: "그 사이에 갔습니다", none: true }, true).again, undefined);
   // a server that says nothing of the kind: that it was sent is all there is to say
   assert.deepEqual(standing({ session: head("a", "waiting"), project: "p", id: "x" }, false), { word: "보냄", tone: "good", over: true });
   assert.equal(summary([{ word: "끝남", tone: "good" }, { word: "예약함", tone: "" }, { word: "끝남", tone: "good" }]), "끝남 2 · 예약함 1");
@@ -110,4 +115,10 @@ test("one that came to nothing is not offered again once the person has said som
   assert.equal(standing(again, true).word, "보냄");
   hear(again, tells([{ ...first, state: "running", at: 5002 }]));
   assert.equal(standing(again, true).word, "답하는 중");
+  // that sending it again was refused may be no more than an answer that never came: what became of it says so
+  const unheard: One = { session: head("a", "waiting"), project: "p", reserved: first, refused: "서버에 닿지 않습니다", at: 6000 };
+  hear(unheard, tells([first]));
+  assert.deepEqual([standing(unheard, true).word, standing(unheard, true).again], ["보내지 못함", true]);
+  hear(unheard, tells([{ ...first, state: "waiting", unsaid: undefined, at: 5500 }]));
+  assert.equal(standing(unheard, true).word, "예약함");
 });

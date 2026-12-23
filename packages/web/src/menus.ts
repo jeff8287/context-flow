@@ -328,17 +328,20 @@ function sayToAll(all: To[], text = unsaid, gone?: () => void) {
 }
 
 async function sendAll(all: To[], text: string) {
-  const rows: One[] = all.map(({ session, project, reserved }) => ({ session, project, ...(reserved ? { at: reserved.at + 1 } : {}) }));
+  const rows: One[] = all.map(({ session, project, reserved }) => ({ session, project, ...(reserved ? { reserved, at: reserved.at + 1 } : {}) }));
   const batch = startBatch(text, rows, {
-    again: (to, gone) => sayToAll(to.map((one) => ({ ...(toOf(one.session.id) ?? one), ...(one.last?.reserved ? { reserved: one.last } : {}) })), text, gone),
-    left: () => { unsaid ||= text; }, // (the words are not to go with the card)
+    again: (to, gone) => sayToAll(to.map((one) => ({ ...(toOf(one.session.id) ?? one), ...(one.last?.reserved ? { reserved: one.last } : one.reserved ? { reserved: one.reserved } : {}) })), text, gone),
+    left: () => { if (!unsaid.includes(text)) unsaid = [unsaid.trimEnd(), text].filter(Boolean).join("\n\n"); }, // (the words are not to go with the card)
   });
   for (const [at, to] of all.entries()) {
     try {
       if (to.reserved) {
         // it waits again in its place, in the words it has now: they are kept all the while, should it fail again
         const { ok } = await post<{ ok: boolean }>("/api/follow-up/again", { session: to.session.id, id: to.reserved.id, text });
-        if (!ok) throw new Error("이 예약은 그 사이에 보냈거나 취소했습니다. 대화를 확인해 주세요");
+        if (!ok) {
+          rows[at].none = true;
+          throw new Error("이 예약은 그 사이에 보냈거나 취소했습니다. 대화를 확인해 주세요");
+        }
         rows[at].id = to.reserved.id;
       } else rows[at].id = (await sayTo(to.session, to.project, text)).id;
       saidElsewhere(to.session.id);

@@ -19,6 +19,7 @@ import { readShown, shownAgain, type Shown } from "./shown.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, failedWord, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
 import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
+import { hearUntaken } from "./untaken.ts";
 import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
@@ -1198,11 +1199,11 @@ async function readMap(id: string, how: "fresh" | "again" | "widen", added?: str
   state.snap = snap;
   state.sessions = new Map(snap.sessions.map((session) => [session.id, session]));
   if (snap.sent) news.push(...takeSent(snap.sent));
-  if (!state.bundle) layFailed(snap.sessions);
   state.graph = buildGraph(snap);
   keepPicked((one) => state.sessions.has(one) || (!state.bundle && Boolean(state.pins?.some((pin) => pin.id === one))) || (how !== "fresh" && [...others.values()].some((other) => other.sessions.some((session) => session.id === one))));
   // (a project on the map is read with the map: what the list read of it while it was off is let go)
   if (!state.bundle) for (const one of chosen) { others.delete(one); tree.opened.delete(one); }
+  if (!state.bundle) layFailures();
   if (how === "widen") widen(added);
   if (how === "fresh") {
     endComparison(true);
@@ -1301,6 +1302,7 @@ function takeSent(got: SentNow): Notice[] {
   sentAt = got.at;
   state.sent = got;
   hearBatches();
+  hearUntaken(state.untaken, got.sent);
   return before ? noticesOfSent(before.sent, got.sent, (id) => state.sessions.has(id)) : [];
 }
 /** Say on each of these whether the last thing said to it from here came to nothing. */
@@ -1313,6 +1315,16 @@ function layFailed<T extends Listed>(sessions: T[]): T[] {
   }
   return sessions;
 }
+/** Say it on every row and tile there is. A project that is neither on the map nor read for the list is read now: what
+ *  failed in it would stand nowhere. */
+function layFailures() {
+  layFailed(state.snap?.sessions ?? []);
+  for (const other of others.values()) layFailed(other.sessions);
+  layFailed(state.pins ?? []);
+  for (const { session, project: of } of failures()) {
+    if (!state.sessions.has(session) && !chosen.includes(of) && !others.has(of) && state.projects.some((one) => one.id === of)) void readOther(of);
+  }
+}
 /** Told of it between two readings: the list and the map say it at once. Not under the hand: while something is dragged
  *  it waits. */
 function sentElsewhere(got: SentNow) {
@@ -1321,13 +1333,11 @@ function sentElsewhere(got: SentNow) {
   const was = JSON.stringify(failures());
   const news = takeSent(got);
   if (JSON.stringify(failures()) !== was) {
-    layFailed(state.snap?.sessions ?? []);
-    for (const other of others.values()) layFailed(other.sessions);
-    layFailed(state.pins ?? []);
+    layFailures();
     render();
     jumpChanged();
-    if (state.open) lookAtFailure(state.open);
   }
+  if (state.open) lookAtFailure(state.open);
   announce(news);
 }
 
@@ -1411,7 +1421,7 @@ function announce(list: Notice[]) {
   const gone = away();
   for (const notice of list) {
     if (state.sessions.get(notice.sessionId)?.hidden) continue; // it was left out of the list so as not to be told of
-    if (!gone && ((state.open === notice.sessionId && !state.minimized) || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
+    if (!gone && ((state.open === notice.sessionId && !state.minimized && !state.trace?.shown) || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
     const far = notice.project;
     if (far && others.get(far)?.sessions.find((one) => one.id === notice.sessionId)?.hidden) continue;
     const open = () => (far && !state.sessions.has(notice.sessionId) ? act.openElsewhere(far, notice.sessionId) : act.openChat(notice.sessionId));

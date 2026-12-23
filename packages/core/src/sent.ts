@@ -21,6 +21,7 @@ export type SentLog = ReturnType<typeof sentLog>;
 export function sentLog(tell: (now: SentNow) => void) {
   const all = new Map<string, Sent>(); // by id; the one that changed last stands last
   const stopped = new Set<string>(); // the turns the person stopped: that is no failure
+  const theirs = new Set<string>(); // what Orca took, and nothing was heard of since: its turn goes on without this server
   const server = randomUUID(); // a screen tells by it that another server speaks, which knows nothing of the turns of the one before
   let at = Date.now(); // rises with every change, also over a new start of the server: a screen drops what comes late
   let owed = false;
@@ -45,54 +46,57 @@ export function sentLog(tell: (now: SentNow) => void) {
     if (those.length) changed();
     return those.length > 0;
   };
-  /** Something else is said to a session: how the thing before it ended is no longer what the person has to look at. */
-  const next = (session: string, id: string) => see((one) => one.session === session && one.id !== id);
+  /** Something else is said to a session: how the things before it ended is no longer what the person has to look at.
+   *  (What failed only after this was said they do not know of: this was reserved before, and goes by itself.) */
+  const next = (session: string, id: string, said: number) => see((one) => one.session === session && one.id !== id && one.at <= said);
   return {
     now,
     one: (id: string): Sent | undefined => all.get(id),
     /** It waits for the session's turn to end. said: when the person said it, if that was before now. */
     waits(who: Hearer, id: string, said = Date.now()) {
-      next(who.session, id);
+      next(who.session, id, said);
       set({ ...who, id, said, at: Date.now(), state: "waiting" });
     },
     /** A reserved message could not be delivered: its words are kept in the reservation. maybe: they may have gone in. */
     kept(who: Hearer, id: string, error: string, maybe = false, said = Date.now()) {
       const { from, said: first = said } = all.get(id) ?? {};
-      set({ ...who, id, said: first, ...(from ? { from } : {}), at: Date.now(), state: "failed", error, ...(maybe ? {} : { unsaid: true }), reserved: true });
+      set({ ...who, id, said: first, ...(from ? { from } : {}), at: Date.now(), state: "failed", error, ...(maybe ? { maybe: true } : { unsaid: true }), reserved: true });
     },
-    /** A reservation is no longer to be sent from here. */
+    /** A reservation is no longer to be sent from here. (No turn of the session ended with that.) */
     ends(id: string, why: string) {
       const one = all.get(id);
       if (!one) return;
-      const { unsaid: _, ...rest } = one;
+      const { unsaid: _, maybe: __, from: ___, ...rest } = one;
       set({ ...rest, at: Date.now(), state: "stopped", error: why, reserved: true });
     },
-    /** The turns that are under way. */
-    under: () => [...all.values()].filter((one) => one.state === "running" || one.state === "asks"),
+    /** The turns that are under way, and that end when this server does. */
+    under: () => [...all.values()].filter((one) => (one.state === "running" || one.state === "asks") && !theirs.has(one.id)),
     /** The server before this one ended while the session was at it, and the turn with it. */
     broke(one: Sent) { set({ ...one, state: "failed", error: "답하는 중에 서버가 다시 시작되어 멈췄습니다. 어디까지 했는지 대화에서 확인해 주세요" }); },
     /** A turn was begun with it. id: the reservation's, when it was one. */
     goes(who: Hearer, turn: Turn, id: string = turn.id) {
       const asks = new Set<string>();
       let taken = false;
-      let orca = false;
       const from = Date.now();
       const said = all.get(id)?.said ?? from;
-      const to = (state: Sent["state"], more: Pick<Sent, "error" | "unsaid"> = {}) => {
+      const to = (state: Sent["state"], more: Pick<Sent, "error" | "unsaid" | "maybe"> = {}) => {
         if (all.get(id)?.state !== state) set({ ...who, id, said, from, at: Date.now(), state, ...more });
       };
       const hear = (event: Turn["events"][number]) => {
         if (event.t === "prompt") return;
         if (event.t !== "done") taken = true;
-        if (event.t === "step" && event.kind === "orca") orca = true;
+        if (event.t === "step" && event.kind === "orca") theirs.add(id);
+        else if (event.t === "text") theirs.delete(id); // (what it answered was heard here after all)
         else if (event.t === "ask") asks.add(event.id);
         else if (event.t === "answered") asks.delete(event.id);
         if (event.t !== "done") return to(asks.size ? "asks" : "running");
-        if (event.ok) return to(orca ? "given" : "done");
-        if (stopped.delete(turn.id)) return to("stopped");
-        to("failed", { error: event.error ?? "답을 마치지 못했습니다", ...(taken || event.maybe ? {} : { unsaid: true }) });
+        const orca = theirs.delete(id);
+        const byHand = stopped.delete(turn.id);
+        if (event.ok || (byHand && orca)) return to(orca ? "given" : "done"); // (only the waiting for Orca was stopped)
+        if (byHand) return to("stopped");
+        to("failed", { error: event.error ?? "답을 마치지 못했습니다", ...(taken ? {} : event.maybe ? { maybe: true } : { unsaid: true }) });
       };
-      next(who.session, id);
+      next(who.session, id, said);
       set({ ...who, id, said, from, at: from, state: "running" });
       for (const event of [...turn.events]) hear(event); // (one that is known only now may have come some way)
       if (!turn.done) turn.listen(hear);

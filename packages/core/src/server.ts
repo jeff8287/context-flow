@@ -22,7 +22,7 @@ import { folderNamed, foldersIn, nearTrees } from "./folders.ts";
 import { searchSessionFiles } from "./file-search.ts";
 import { freshPlan } from "./fresh.ts";
 import { filesIn, filesNote, pieceBlock, withBlocks } from "./links.ts";
-import type { Client, Conclusion, FollowUp, Place, Project, Session, SessionHead, Transfer } from "./model.ts";
+import type { Client, Conclusion, FollowUp, Place, Project, Sent, Session, SessionHead, Transfer } from "./model.ts";
 import { picturesOf, SHOWN } from "./pictures.ts";
 import { countSteps, doingOf, readSteps, stepsIn } from "./steps.ts";
 import { emptySession, mainSession } from "./session-colours.ts";
@@ -43,7 +43,7 @@ import { askOrca, whenOrcaChanges } from "./orca.ts";
 import { makeTour, markTour } from "./tour.ts";
 import { START_AGAIN } from "./service.ts";
 import { update, updateState } from "./update.ts";
-import { forks, oneAtATime, oneLine, STARTING, starts, talks, within } from "./util.ts";
+import { forks, goneOn, oneAtATime, oneLine, STARTING, starts, talks, within } from "./util.ts";
 import { grown, Interest, watchRecords, type Changed } from "./watch.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json",
@@ -293,11 +293,11 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
     // A turn that failed is told of until the person has seen it, or has gone on with the session somewhere else. (One
     // that waits to be sent again stays: its words are nowhere else.)
-    const failed = new Map(sent.now().sent.filter((one) => one.state === "failed" && !one.reserved && !one.seen).map((one) => [one.session, one]));
-    if (failed.size) for (const item of made.snapshot.items) {
-      const one = item.kind === "prompt" ? failed.get(item.sessionId) : undefined;
-      if (one && item.at > one.at) sent.seen(one.session, one.id);
-    }
+    // Nor does what was reserved before it failed, and went by itself after it, say that the person knows.
+    const { sent: said } = sent.now();
+    const byItself = (one: Sent) => said.some((other) => other.session === one.session && other.id !== one.id && other.said < one.at && (other.from ?? 0) >= one.at);
+    const failed = said.filter((one) => one.state === "failed" && !one.reserved && !one.seen && !byItself(one));
+    for (const one of goneOn(failed, made.snapshot.items)) sent.seen(one.session, one.id);
     built.set(made.snapshot.project.id, made);
     for (const screen of screens) if (screen.key === made.snapshot.project.id) screen.interest.settle(knownOf(made));
     return made;
