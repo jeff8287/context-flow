@@ -73,11 +73,13 @@ export interface Session {
   given?: string;
   pinned?: number;
   hidden?: true;
+  /** The last thing said to it from here came to nothing (sent.ts). Laid on by the screen, which is told of it apart. */
+  failed?: Sent;
 }
 
 /** A session as a list names it: what it is called and what it is doing, without what it said. The screen's list shows
  *  the sessions of a project that is not on the map by these. */
-export type SessionHead = Pick<Session, "id" | "client" | "projectId" | "title" | "activity" | "needs" | "updatedAt" | "orca" | "given" | "pinned" | "hidden"> & {
+export type SessionHead = Pick<Session, "id" | "client" | "projectId" | "title" | "activity" | "needs" | "updatedAt" | "orca" | "given" | "pinned" | "hidden" | "failed"> & {
   /** Where it works: for what is done with its folder from the list. */
   cwd?: string;
 };
@@ -325,6 +327,32 @@ export interface FollowUp {
   error?: string;
 }
 
+/** What became of the last thing said to a session from this tool (sent.ts): told to every screen, whether or not the
+ *  session is on its map. */
+export interface Sent {
+  /** The reservation's id, or the turn's when it went at once. */
+  id: string;
+  session: string;
+  project: string;
+  projectName: string;
+  title: string;
+  client: Client;
+  /** When it came to this. */
+  at: number;
+  /** waiting: it goes once the session's turn has ended. running: the session is at it. asks: it waits to be allowed
+   *  something. given: Orca took it, and the turn is Orca's from there on. stopped: by the person. */
+  state: "waiting" | "running" | "asks" | "given" | "done" | "stopped" | "failed";
+  /** Why it failed. */
+  error?: string;
+  /** It failed before the session said or did anything about it, so that it can be said again. Not so when the words
+   *  may have gone in all the same. */
+  unsaid?: true;
+  /** The words are still there, in the reservation that could not be delivered. */
+  reserved?: true;
+}
+/** at: rises with every change, so that what is heard late does not take the place of what is newer. */
+export interface SentNow { at: number; sent: Sent[] }
+
 /** What happens in a turn carried on from this tool, as the screen is told of it. */
 export type TurnEvent =
   /** What was said to begin the turn, and when. */
@@ -339,7 +367,8 @@ export type TurnEvent =
   /** The agent asks leave for something; it waits until the person answers. */
   | { t: "ask"; id: string; title: string; detail: string }
   | { t: "answered"; id: string; allow: boolean }
-  | { t: "done"; ok: boolean; error?: string };
+  /** maybe: it failed, but the session may have taken the words all the same. */
+  | { t: "done"; ok: boolean; error?: string; maybe?: true };
 
 export interface Snapshot {
   version: 1;
@@ -364,6 +393,8 @@ export interface Snapshot {
   conclusions?: ConclusionView[];
   /** What could not be read, said plainly rather than left out silently. */
   notes: string[];
+  /** What became of what was said from here, to whatever session, as it stood when this was handed out. */
+  sent?: SentNow;
 }
 
 /** A stretch of a session's talk that was said and then taken back: a request of it was said again in another way

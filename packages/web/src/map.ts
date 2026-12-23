@@ -24,7 +24,7 @@ import { isApart, openApart } from "./apart.ts";
 import { menuPress } from "./menu.ts";
 import { meets, partOf, pickMore } from "./pick.ts";
 import { clearPicked, isPicked, markPicked, pressed, setPicked } from "./picks.ts";
-import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
+import { act, ago, branchWords, CLIENT, colorOf, el, failedWord, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
 /** Where the person put a tile, by session: it overrides the place the layout gives. Kept for each set of projects.
@@ -165,6 +165,11 @@ function peek(session: Session, tile: HTMLElement) {
     if (asked) {
       const row = h("div", "peek-row");
       row.append(h("i", "", "마지막 요청"), asked);
+      card.append(row);
+    }
+    if (session.failed) {
+      const row = h("div", "peek-row");
+      row.append(h("i", "", failedWord(session.failed)), session.failed.error ?? "");
       card.append(row);
     }
     if (session.activity === "running" && (session.needs || quietFor(session, state.snap!.madeAt) >= 2)) {
@@ -900,9 +905,10 @@ export function drawMap() {
     if (!frame) continue;
     const projectTops = tops().filter((s) => s.projectId === one.id && s.activity !== "archived");
     const needsCount = projectTops.filter((s) => s.activity === "running" && s.needs).length;
-    const waitingCount = projectTops.filter((s) => s.activity === "waiting").length;
+    const failedCount = projectTops.filter((s) => s.failed).length;
+    const waitingCount = projectTops.filter((s) => s.activity === "waiting" && !s.failed).length;
     const runningCount = projectTops.filter((s) => s.activity === "running" && !s.needs).length;
-    const zone = h("div", "zone" + (needsCount + waitingCount > 0 ? " has-urgent" : ""));
+    const zone = h("div", "zone" + (needsCount + failedCount + waitingCount > 0 ? " has-urgent" : ""));
     zone.style.left = frame.x + "px";
     zone.style.top = frame.y + "px";
     zone.style.width = frame.w + "px";
@@ -912,6 +918,7 @@ export function drawMap() {
     name.title = projName(one) + " · 누르면 이 프로젝트 영역을 한눈에 맞춥니다";
     name.append(h("span", "zone-title", projName(one)));
     if (needsCount) name.append(h("b", "zone-badge needs", "허용 " + needsCount));
+    if (failedCount) name.append(h("b", "zone-badge needs", "실패 " + failedCount));
     if (waitingCount) name.append(h("b", "zone-badge wait", "답 기다림 " + waitingCount));
     if (runningCount) name.append(h("b", "zone-badge live", "작업 " + runningCount));
     name.dataset.project = one.id;
@@ -988,6 +995,11 @@ export function drawMap() {
       // it has stopped to be allowed something, or to be answered: the one state that will not pass by itself
       tile.classList.add("needs");
       status.append(h("i", "bang", "!"), h("span", "", stateWord(session) + (quiet >= 2 ? " · " + quiet + "분째" : "")));
+    } else if (session.failed) {
+      // the last thing said to it from here came to nothing: nor does that pass by itself
+      tile.classList.add("needs");
+      tile.title = failedWord(session.failed) + ": " + session.failed.error;
+      status.append(h("i", "bang", "!"), h("span", "", stateWord(session)));
     } else if (session.activity === "running") status.append(h("i", "pulse"), h("span", "", "작업 중" + (quiet >= 2 ? " · " + quiet + "분째 조용" : session.nowFile ? " · " + session.nowFile.split("/").pop() : "")));
     else if (session.activity === "waiting") status.append(h("i", "wait-dot"), h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));

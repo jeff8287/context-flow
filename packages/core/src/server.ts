@@ -33,9 +33,10 @@ import { createPtyManager } from "./pty.ts";
 import { acceptWebSocket, type WebSocketConn } from "./ws.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { contextOf, findSession } from "./context.ts";
-import { calledMap, mark, marked, markedMap, namedSteps, pins, unread } from "./marks.ts";
+import { calledMap, calledSent, mark, marked, markedMap, namedSteps, pins, unread } from "./marks.ts";
 import { standalonePage } from "./standalone.ts";
-import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
+import { sentLog, type Hearer } from "./sent.ts";
+import { apiToken, appendTransfers, dropFollowUp, dropPending, followUpElsewhere, hideProject, keepFolder, keepFollowUp, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takeFollowUps, takePending, tidyStore, touchFollowUp, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
 import { canStart, listModels, startFork, startNew, startTurn, summarize, type Along, type Turn } from "./talk.ts";
 import { askOrca, whenOrcaChanges } from "./orca.ts";
@@ -153,13 +154,29 @@ interface Outbound {
   own?: boolean;
 }
 
+/** A message that waits for its session's turn to end. It is kept on the disk as well (store.ts), so that it outlives
+ *  this server. */
 interface Reserved {
   id: string;
-  project: string;
+  who: Hearer;
   message: Outbound;
+  /** It is being handed over. In what is kept: it was when the server that kept it went, so it may have gone in. */
   turn?: string;
+  /** It could not be handed over: it is not tried again until the person says so. */
   error?: string;
+  /** Though it failed, it may have gone in. */
+  maybe?: true;
 }
+
+/** How long a reserved message may be late for its server having been gone. After that the person is asked first: what
+ *  it answers to may be long past. */
+const LATE = 10 * 60_000;
+/** A reserved message as it was kept, if it is one. */
+const reservedOf = (kept: Record<string, unknown>): Reserved | null => {
+  const { id, who, message, turn, error, maybe } = kept as Partial<Record<keyof Reserved, any>>;
+  if (typeof id !== "string" || typeof who?.session !== "string" || typeof who.project !== "string" || typeof message?.text !== "string" || !Array.isArray(message.pieces) || !message.more?.along) return null;
+  return { id, who, message, ...(turn ? { turn: String(turn) } : {}), ...(error ? { error: String(error) } : {}), ...(maybe ? { maybe: true } : {}) };
+};
 
 const reservation = ({ id, message, turn, error }: Reserved): FollowUp => ({
   id, text: message.text, pieces: message.pieces.length, files: message.more.count,
@@ -172,7 +189,8 @@ const reservation = ({ id, message, turn, error }: Reserved): FollowUp => ({
 export function serve(port: number, webDir: string, checkout?: string): Served {
   const built = new Map<string, Built>();
   const turns = new Map<string, Turn>();
-  const followUps = new Map<string, Reserved>();
+  const followUps = new Map<string, Reserved>(); // by session
+  const keeper = randomUUID(); // what this server keeps on the disk is kept under this name
   const sending = new Set<string>();
   const takes = new Map<string, Taken>();
   const shells = createShellManager();
@@ -237,6 +255,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   const changed = () => { for (const screen of screens) nudge(screen); };
   /** When sessions were last marked, rising with each time: a screen that hears of two in the wrong order can tell. */
   let marksAt = 0;
+  // what became of what is said from here is told to every screen at once: it may be of a session no screen has open
+  const sent = sentLog((now) => { for (const screen of screens) screen.tell({ t: "sent", ...calledSent(now) }); });
   const activeTurn = (session: string) => [...turns.values()].find((turn) => turn.sessionId === session && !turn.done);
   /** A turn this server runs changes what its session is doing, and the server knows it before any record says so. */
   const follow = (turn: Turn) => {
@@ -267,6 +287,13 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       }
       if (asked.size) session.needs = "approval";
     }
+    // A turn that failed is told of until the person has seen it, or has gone on with the session somewhere else. (One
+    // that waits to be sent again stays: its words are nowhere else.)
+    const failed = new Map(sent.now().sent.filter((one) => one.state === "failed" && !one.reserved).map((one) => [one.session, one]));
+    if (failed.size) for (const item of made.snapshot.items) {
+      const one = item.kind === "prompt" ? failed.get(item.sessionId) : undefined;
+      if (one && item.at > one.at) sent.drop(one.session, one.id);
+    }
     built.set(made.snapshot.project.id, made);
     for (const screen of screens) if (screen.key === made.snapshot.project.id) screen.interest.settle(knownOf(made));
     return made;
@@ -287,8 +314,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
   };
 
-  /** Both immediate and reserved messages take the same path to the client, including pieces waiting for its hook. */
-  const deliver = (session: Session, message: Outbound) => {
+  /** Both immediate and reserved messages take the same path to the client, including pieces waiting for its hook.
+   *  id: the reservation's, when it is one. */
+  const deliver = (session: Session, who: Hearer, message: Outbound, id?: string) => {
     const now = Date.now();
     for (const [id, turn] of turns) if (turn.done && now - turn.endedAt > 600_000) turns.delete(id);
     const { more } = message;
@@ -310,6 +338,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
     turns.set(turn.id, turn);
     follow(turn);
+    sent.goes(who, turn, id);
     const stop = turn.listen((event) => {
       if (event.t === "prompt") return;
       stop();
@@ -322,6 +351,37 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
 
   // The server also checks sessions that are busy outside this page. Run while a message is reserved even when
   // no screen is open. An unsuccessful start stays visible so the person can recover the message before trying again.
+  const keep = (entry: Reserved) => {
+    // (what could not be written waits in this server alone, as it always did)
+    try { keepFollowUp({ session: entry.who.session, keeper, ...entry }); } catch (error) { console.error("context-flow: 예약을 디스크에 남기지 못했습니다: " + String(error)); }
+  };
+  const letGoOf = (entry: Reserved) => {
+    followUps.delete(entry.who.session);
+    dropFollowUp(entry.who.session, keeper);
+  };
+  /** It could not be handed over: its words are kept for the person to send again or to take back. */
+  const refused = (entry: Reserved, error: string, maybe = false) => {
+    entry.turn = undefined;
+    entry.error = error;
+    entry.maybe = maybe || undefined;
+    keep(entry);
+    sent.kept(entry.who, entry.id, error, maybe);
+    changed();
+  };
+  /** Messages kept by a server that is gone are this one's from now on. */
+  const takeOver = () => {
+    for (const { kept, since } of takeFollowUps(keeper)) {
+      const entry = reservedOf(kept);
+      if (!entry) { dropFollowUp(kept.session, keeper); continue; }
+      followUps.set(kept.session, entry);
+      const away = Date.now() - since;
+      if (entry.error) sent.kept(entry.who, entry.id, entry.error, entry.maybe);
+      else if (entry.turn) refused(entry, "보내는 중에 서버가 꺼졌습니다. 이미 들어갔을 수도 있으니 다시 보내기 전에 대화를 확인해 주세요", true);
+      else if (away > LATE) refused(entry, "서버가 " + Math.round(away / 60_000) + "분 동안 꺼져 있어서 보내지 않았습니다. 지금도 보낼 말이면 다시 보내 주세요");
+      else sent.waits(entry.who, entry.id);
+      changed();
+    }
+  };
   let checkingFollowUps = false;
   const checkFollowUps = async () => {
     if (checkingFollowUps || updating || closing || !followUps.size) return;
@@ -330,9 +390,10 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     try {
       for (const [id, entry] of [...followUps]) {
         if (entry.turn || entry.error || sending.has(id) || activeTurn(id)) continue;
+        const { project } = entry.who;
         try {
-          if (!maps.has(entry.project)) maps.set(entry.project, await read(entry.project));
-          const session = maps.get(entry.project)?.snapshot.sessions.find((one) => one.id === id);
+          if (!maps.has(project)) maps.set(project, await read(project));
+          const session = maps.get(project)?.snapshot.sessions.find((one) => one.id === id);
           if (followUps.get(id) !== entry || closing || updating) continue;
           if (!session || session.activity === "archived") throw new Error("이어 쓸 세션을 찾지 못했습니다");
           if (session.activity === "running") continue;
@@ -341,29 +402,39 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             if (blocked) throw new Error(blocked.error);
           }
           if (followUps.get(id) !== entry || closing || updating || activeTurn(id)) continue;
-          const { turn } = deliver(session, entry.message);
+          if (!touchFollowUp(id, keeper)) continue; // another server's by now
+          keep({ ...entry, turn: "going" }); // before it goes: should this server end now, it is not said a second time
+          const { turn } = deliver(session, entry.who, entry.message, entry.id);
           entry.turn = turn.id;
           const stop = turn.listen((event) => {
             if (event.t === "prompt") return;
             stop();
-            if (event.t === "done" && !event.ok) {
-              entry.turn = undefined;
-              entry.error = event.error || "세션이 예약 메시지를 받지 못했습니다";
-            } else {
-              followUps.delete(id);
+            if (closing) return; // (what is kept says that it was going: the next server tells of it)
+            if (event.t !== "done" || event.ok) {
+              letGoOf(entry);
+              return changed();
             }
-            changed();
+            refused(entry, event.error || "세션이 예약 메시지를 받지 못했습니다", event.maybe);
           });
         } catch (error) {
-          entry.error = error instanceof Error ? error.message : String(error);
-          changed();
+          refused(entry, error instanceof Error ? error.message : String(error));
         }
       }
     } finally {
       checkingFollowUps = false;
     }
   };
-  const checking = setInterval(() => void checkFollowUps(), 1500);
+  takeOver();
+  const checking = setInterval(() => {
+    for (const [id, entry] of [...followUps]) {
+      if (touchFollowUp(id, keeper) || entry.turn) continue;
+      followUps.delete(id); // another server has it: that one tells what becomes of it
+      sent.drop(id, entry.id);
+      changed();
+    }
+    takeOver();
+    void checkFollowUps();
+  }, 1500);
   checking.unref();
 
   const server = createServer(async (request, response) => {
@@ -434,7 +505,9 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (!made || !session) return send(404, { error: "그런 세션이 없습니다" });
           if (!talks(session.client)) return send(400, { error: CLIENT_NAME[session.client] + " 세션은 아직 이 화면에서 이어 쓸 수 없습니다. " + CLIENT_NAME[session.client] + "에서 이어 써 주세요" });
           if (updating || closing) return send(409, { error: "서버를 다시 여는 중입니다. 잠시 뒤 다시 보내 주세요" });
-          if (followUps.has(session.id)) return send(409, { error: "이 세션에 이미 예약한 메시지가 있습니다" });
+          const before = followUps.get(session.id);
+          if (before?.error) return send(409, { error: "예약했다가 보내지 못한 메시지가 이 세션에 남아 있습니다. 대화를 열어 다시 보내거나 취소한 뒤에 보내 주세요" });
+          if (before || followUpElsewhere(session.id, keeper)) return send(409, { error: "이 세션에 이미 예약한 메시지가 있습니다" });
           if (sending.has(session.id)) return send(409, { error: "앞서 보낸 말을 준비하는 중입니다" });
           if (reserve && (session.activity === "archived" || session.origin === "subagent" || session.origin === "side")) {
             return send(400, { error: "이 세션에는 메시지를 예약할 수 없습니다" });
@@ -448,17 +521,20 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
               if (blocked) return send(blocked.status, { error: blocked.error });
             }
             const place = placeOf(made, session);
+            const who: Hearer = { ...place, session: session.id };
             const pieces = await cut(read, made, picked, { sessionId: session.id, where: place }, Date.now());
             if (!pieces) return send(400, { error: "붙인 조각을 기록에서 찾지 못했습니다. 기록을 다시 읽은 뒤 담아 주세요" });
             const more = alongOf(asked);
             const message: Outbound = { text, pieces, more, ...(asked.via === "own" ? { own: true } : {}) };
             if (reserve) {
-              const entry = { id: randomUUID(), project: place.project, message };
+              const entry: Reserved = { id: randomUUID(), who, message };
+              keep(entry);
               followUps.set(session.id, entry);
+              sent.waits(who, entry.id);
               changed();
               return send(200, { followUp: reservation(entry) });
             }
-            const { turn, waited } = deliver(session, message);
+            const { turn, waited } = deliver(session, who, message);
             return send(200, { turn: turn.id, waited });
           } catch (error) {
             return send(400, { error: error instanceof Error ? error.message : String(error) });
@@ -466,13 +542,27 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
             sending.delete(session.id);
           }
         }
-        if (url.pathname === "/api/follow-up/cancel") {
+        if (url.pathname === "/api/follow-up/cancel" || url.pathname === "/api/follow-up/again") {
           const id = String(asked.session ?? "");
           const entry = followUps.get(id);
           if (!entry || entry.id !== asked.id || entry.turn) return send(200, { ok: false });
-          followUps.delete(id);
+          if (url.pathname === "/api/follow-up/cancel") {
+            letGoOf(entry);
+            sent.drop(id, entry.id);
+          } else if (entry.error) {
+            // one that failed waits again, as it was: it goes at once when the session is at rest
+            entry.error = entry.maybe = undefined;
+            keep(entry);
+            sent.waits(entry.who, entry.id);
+            void checkFollowUps();
+          }
           changed();
           return send(200, { ok: true });
+        }
+        if (url.pathname === "/api/sent/seen") {
+          // The person has seen how what they said ended. (Words kept to be sent again are told of until they are.)
+          const one = sent.of(String(asked.session ?? ""));
+          return send(200, { ok: Boolean(one && one.id === asked.id && one.state === "failed" && !one.reserved && sent.drop(one.session, one.id)) });
         }
         if (url.pathname === "/api/new") {
           // Begin a session with a first request, and the pieces picked for it. It is begun by its own client. Unless
@@ -554,6 +644,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           });
           try {
             const session = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error("새 세션이 시작되지 않았습니다")), 20_000))]);
+            const home = into ?? projectFor(cwd).project;
+            sent.goes({ session, project: home.id, projectName: home.name, title: oneLine(text, 80), client }, turn);
             if (keep) keepFolder(keep); // a project of its own from now on, beside the others
             return send(200, { turn: turn.id, session, client, cwd, model: more.along.model ?? like?.model ?? null, ...(into ? { project: shown(into) } : {}) });
           } catch (error) {
@@ -708,6 +800,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           });
           try {
             const fork = await Promise.race([ready, new Promise<string>((_, reject) => setTimeout(() => reject(new Error(after ? "포크한 세션이 시작되지 않았습니다" : "갈라 낸 세션이 시작되지 않았습니다")), 20_000))]);
+            sent.goes({ ...placeOf(made, { projectId: session.projectId, title: title || oneLine(text, 80), client: session.client }), session: fork }, turn);
             // from: the session the fork's record will name as the one it came out of; null when nothing was kept
             return send(200, { turn: turn.id, session: fork, from: point?.from ?? null });
           } catch (error) {
@@ -852,7 +945,6 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           if (updating) return send(409, { error: "이미 업데이트하는 중입니다" });
           // starting the server again would stop the turns it runs: they are let finish first
           if ([...turns.values()].some((turn) => !turn.done) || summarizing.size || sending.size) return send(409, { error: "이 화면에서 돌리는 턴이 있습니다. 서버를 다시 띄우면 멈추므로, 끝난 뒤에 업데이트해 주세요" });
-          if ([...followUps.values()].some((entry) => !entry.error)) return send(409, { error: "예약 메시지가 있습니다. 전송이 끝난 뒤에 업데이트해 주세요" });
           updating = true;
           try {
             const done = await update(checkout);
@@ -935,6 +1027,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         if (!turn) return send(404, { error: "그런 턴이 없습니다" });
         if (url.pathname === "/api/turn/answer") return send(200, { ok: turn.answer(String(asked.id ?? ""), asked.allow === true) });
         if (url.pathname === "/api/turn/stop") {
+          sent.stops(turn);
           turn.stop();
           return send(200, { ok: true });
         }
@@ -985,7 +1078,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       if (url.pathname === "/api/snapshot") {
         const made = await read(url.searchParams.get("project") ?? "");
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
-        return send(200, markedMap(made.snapshot));
+        return send(200, { ...markedMap(made.snapshot), sent: calledSent(sent.now()) });
       }
       if (url.pathname === "/api/sessions") {
         // The sessions of a project by name and state alone, without what they said or what ties them: for the screen's
@@ -1185,7 +1278,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const tell = (event: unknown) => { response.write("data: " + JSON.stringify(event) + "\n\n"); };
         const screen: Screen = { key: chosen.map((one) => one.id).join(","), interest: new Interest(), tell, timer: null, last: 0 };
         screens.add(screen);
-        tell({ t: "hello", watching: watcher.watching() > 0 });
+        tell({ t: "hello", watching: watcher.watching() > 0, sent: calledSent(sent.now()) });
         const beat = setInterval(() => response.write(": beat\n\n"), 25_000);
         request.on("close", () => {
           clearInterval(beat);
@@ -1324,10 +1417,18 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
     }
     upgradedSockets.clear();
   };
+  // (the messages that wait are let go first: the next server need not wait to be sure that this one is gone)
+  const stopTurns = () => {
+    for (const entry of followUps.values()) try { keepFollowUp({ session: entry.who.session, ...entry, keeper: "" }); } catch { /* it was not kept before either */ }
+    for (const turn of turns.values()) {
+      sent.stops(turn);
+      if (!turn.done) turn.stop();
+    }
+  };
   const end = (code: number) => {
     closing = true;
     clearInterval(checking);
-    for (const turn of turns.values()) if (!turn.done) turn.stop();
+    stopTurns();
     shells.closeAll();
     closeSockets();
     ptys.closeAll();
@@ -1348,7 +1449,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
       clearInterval(looking);
       watcher.close();
       tour?.stop();
-      for (const turn of turns.values()) if (!turn.done) turn.stop();
+      stopTurns();
       shells.closeAll();
       closeSockets();
       ptys.closeAll();

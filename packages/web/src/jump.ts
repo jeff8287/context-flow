@@ -4,7 +4,7 @@
 import type { Bundle } from "../../core/src/bundle.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import type { Project } from "../../core/src/model.ts";
-import { act, ago, call, el, everyTop, h, ICON, MAC, projectOf, projName, state, tops } from "./state.ts";
+import { act, ago, call, el, everyTop, h, ICON, MAC, projectOf, projName, state, stateWord, tops } from "./state.ts";
 import { closeMenu } from "./menu.ts";
 import { findable, hasAll, mine, ordered, plain, wordsOf, type Listed } from "./tree.ts";
 
@@ -126,8 +126,9 @@ function addSession({ session, project, here }: Known, now: number) {
   const tail: (HTMLElement | string)[] = [];
   if (session.hidden) tail.push("숨긴 세션");
   if (project) tail.push(h("span", "jump-of", projName(project)));
-  if (session.activity === "running") tail.push(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"));
-  tail.push(session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : ago(session.updatedAt, now));
+  if (mine(session)) tail.push(h("span", "row-bang", "!"));
+  else if (session.activity === "running") tail.push(h("span", "row-live"));
+  tail.push(mine(session) ? stateWord(session) : ago(session.updatedAt, now));
   add("session", h("span", "sw " + session.client), session.title, session.given ?? "", tail, () => (here || !project ? act.openChat(session.id) : act.openElsewhere(project.id, session.id)));
 }
 

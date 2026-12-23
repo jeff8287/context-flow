@@ -7,16 +7,18 @@
 // card with ‘되돌리기’ on it; what is said to several sessions is shown, with who gets it, before it goes.
 import { closeApart, canApart, apartCount, isApart, MOST_APART, openApart, spreadAparts } from "./apart.ts";
 import { ask, asking } from "./ask.ts";
+import { startBatch } from "./batch.ts";
 import { forkEnd, giveTo, saidElsewhere, sayTo, summarize, toGive } from "./chat.ts";
 import { endComparison, toggleComparison } from "./comparison.ts";
 import { fitMap, hidePeek, tidyMap } from "./map.ts";
 import { browsersOwn, copyText, openMenu, placeOfMenu, type Choice, type Group } from "./menu.ts";
 import { addPicked, clearPicked, pickOnly } from "./picks.ts";
 import { act, CLIENT, colorOf, el, h, ICON, MAC, net, owner, post, projectOf, projectsOn, projName, state, stateWord } from "./state.ts";
+import type { One } from "./said.ts";
 import { resumePreview } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
 import type { Listed } from "./tree.ts";
-import type { Pin, Project, Session, TurnEvent } from "../../core/src/model.ts";
+import type { Pin, Project, Session } from "../../core/src/model.ts";
 import { forks, talks } from "../../core/src/util.ts";
 
 /** A session as the list knows it. far: the project it is of, when that one is not on the map. */
@@ -282,24 +284,10 @@ function deaf(session: Listed): string {
   return "";
 }
 
-/** What a turn just begun came to at once: why it failed, or nothing once it is under way. */
-function early(turn: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const source = new EventSource("/api/turn/stream?turn=" + encodeURIComponent(turn));
-    const end = (wrong: string | null) => { clearTimeout(timer); source.close(); resolve(wrong); };
-    const timer = window.setTimeout(() => end(null), 15_000);
-    source.onerror = () => end(null);
-    source.onmessage = (message) => {
-      const event = JSON.parse(message.data) as TurnEvent;
-      if (event.t === "done") end(event.ok ? null : event.error ?? "답을 마치지 못했습니다");
-      else if (event.t === "text" || event.t === "step" || event.t === "ask") end(null);
-    };
-  });
-}
-
 /** One that something is said to: the session, and the project it is of. Kept as it was when it was chosen: while it
- *  is being said to one after another, another project may be put on the map. */
-interface To { session: Listed; project: string }
+ *  is being said to one after another, another project may be put on the map. instead: a reservation that could not be
+ *  sent, whose place this takes. */
+interface To { session: Listed; project: string; instead?: string }
 const toOf = (id: string): To | undefined => {
   const found = around.find(id);
   return found && { session: found.session, project: found.far ?? state.snap!.project.id };
@@ -338,39 +326,22 @@ function sayToAll(all: To[], text = unsaid) {
 }
 
 async function sendAll(all: To[], text: string) {
-  const failed: { to: To; why: string }[] = [];
-  const turns: { to: To; turn: string }[] = [];
-  let now = 0;
-  let later = 0;
-  act.tell("세션 " + all.length + "개에 보내는 중입니다", short(text, 60));
-  for (const to of all) {
+  const rows: One[] = all.map(({ session, project }) => ({ session, project }));
+  const batch = startBatch(text, rows, {
+    again: (to) => sayToAll(to.map((one) => ({ ...(toOf(one.session.id) ?? one), ...(one.last?.reserved ? { instead: one.last.id } : {}) })), text),
+    left: () => { unsaid ||= text; }, // (the words are not to go with the card)
+  });
+  for (const [at, to] of all.entries()) {
     try {
-      const { turn } = await sayTo(to.session, to.project, text);
-      if (turn) { now += 1; turns.push({ to, turn }); }
-      else later += 1;
+      if (to.instead) await post("/api/follow-up/cancel", { session: to.session.id, id: to.instead });
+      rows[at].id = (await sayTo(to.session, to.project, text)).id;
       saidElsewhere(to.session.id);
     } catch (error) {
-      failed.push({ to, why: (error as Error).message });
+      rows[at].refused = (error as Error).message;
     }
+    batch.drawn();
   }
-  if (now || later) act.tell("세션 " + (now + later) + "개에 보냈습니다", [now ? "바로 시작 " + now + "개" : "", later ? "하던 일이 끝나면 갈 것 " + later + "개" : ""].filter(Boolean).join(" · "));
   window.setTimeout(() => void act.refresh(), 2500);
-  // a turn that comes to nothing at once (its client is not signed in, say) is told of: no talk that shows it need be open.
-  // (three are listened to at a time: a browser keeps few lines to one server, and the screen needs some of its own)
-  const waiting = [...turns];
-  await Promise.all([0, 1, 2].map(async () => {
-    for (let one = waiting.shift(); one; one = waiting.shift()) {
-      const why = await early(one.turn);
-      if (why) failed.push({ to: one.to, why });
-    }
-  }));
-  if (!failed.length) return;
-  unsaid ||= text; // (the card goes after a while: the words are not to go with it)
-  const many = failed.length > 1;
-  act.tell((many ? "세션 " + failed.length + "개" : quoted(failed[0].to.session.title) + " 세션") + "에는 보내지 못했습니다", failed.map((one) => (many ? quoted(one.to.session.title) + " " : "") + one.why).join(" · "), {
-    label: "다시 보내기…",
-    run: () => sayToAll(failed.map(({ to }) => toOf(to.session.id) ?? to), text),
-  });
 }
 
 // ---------- the menus ----------

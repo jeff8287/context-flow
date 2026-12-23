@@ -6,10 +6,11 @@ import type { Project, SessionHead } from "../../core/src/model.ts";
 /** A session as the list needs it: one of the map's, or one of a project that is not on it (read by name and state alone). */
 export type Listed = SessionHead;
 
-/** It is at work and waits on the person: to be allowed something, or for an answer to what it asked. */
-export const mine = (session: Listed) => session.activity === "running" && Boolean(session.needs);
+/** It waits on the person: at work, to be allowed something or for an answer to what it asked; or the last thing said to
+ *  it from here came to nothing. */
+export const mine = (session: Listed) => (session.activity === "running" && Boolean(session.needs)) || Boolean(session.failed);
 /** It is at work and waits on nobody. */
-export const atWork = (session: Listed) => session.activity === "running" && !session.needs;
+export const atWork = (session: Listed) => session.activity === "running" && !mine(session);
 const RANK = { running: 1, waiting: 2, idle: 3, archived: 4 } as const;
 /** Where a session stands under its project: the ones that wait on the person first, then the ones at work, the ones
  *  that wait for the next thing said, the quiet ones, the ones put away. */
@@ -21,15 +22,15 @@ export function ordered<T extends Listed>(sessions: T[]): T[] {
 
 /** Which state the list is narrowed to. */
 export type Kind = "all" | "mine" | "work" | "waiting";
-export const fits = (session: Listed, kind: Kind) => kind === "all" || (kind === "mine" ? mine(session) : kind === "work" ? atWork(session) : session.activity === "waiting");
+export const fits = (session: Listed, kind: Kind) => kind === "all" || (kind === "mine" ? mine(session) : kind === "work" ? atWork(session) : session.activity === "waiting" && !mine(session));
 
-/** Of a project's sessions, the ones the list shows before its fold is opened, and the rest. Every session at work
- *  is shown, every one that is kept in sight (on the map, or its talk open), and the three that moved last: a talk
+/** Of a project's sessions, the ones the list shows before its fold is opened, and the rest. Every session at work, or
+ *  that waits on the person, is shown, every one that is kept in sight (on the map, or its talk open), and the three that moved last: a talk
  *  just begun in another program is not put behind the fold because the map is full. The ones that wait for the next
  *  thing said fill up to most rows, the one spoken to last first. A fold that would hide one or two rows hides none. */
 export function shownFirst<T extends Listed>(sessions: T[], kept: (id: string) => boolean, most = 8): { first: T[]; rest: T[] } {
   const sorted = ordered(sessions);
-  const first = new Set(sorted.filter((session) => session.activity === "running" || kept(session.id)));
+  const first = new Set(sorted.filter((session) => session.activity === "running" || mine(session) || kept(session.id)));
   for (const session of sessions.filter((one) => one.activity !== "archived").sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 3)) first.add(session);
   for (const session of sorted) {
     if (first.size >= most) break;

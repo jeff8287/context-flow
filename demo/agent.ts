@@ -12,6 +12,8 @@
 //   agent.ts say <session> <text> as a person typing in the session's own window (the desktop app, a terminal); the
 //                                 Gemini app's conversation is spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
+// Say "바로 실패" (fail at once) to Claude Code or Codex and the turn fails before a word is answered, as when a plan's
+// limit is reached; say "도중에 실패" (fail midway) and it fails after its first words.
 // The first-run tour (demo/tour.ts) names a file of answers set beforehand in CONTEXT_FLOW_DEMO_ANSWERS: a request
 // that has one of its words in it is given that answer instead.
 import { spawnSync } from "node:child_process";
@@ -42,6 +44,8 @@ const typedOf = (prompt: string) => withoutPieces(prompt).trim();
 const filesOf = (prompt: string) => filesIn(prompt).map((path) => basename(path) + " (" + (existsSync(path) ? size(statSync(path).size) + ", 읽을 수 있습니다" : "읽을 수 없습니다") + ")");
 /** What came with a request besides words and pieces: pictures (each said by its kind and size) and the model asked for. */
 interface Extra { pictures: string[]; model?: string; kept?: number }
+const failing = (prompt: string) => (/바로 실패/.test(typedOf(prompt)) ? "once" : /도중에 실패/.test(typedOf(prompt)) ? "midway" : null);
+const BROKEN = "데모 에이전트의 한도에 닿았습니다";
 const wantsEdit = (prompt: string) => /고쳐|수정|적어|edit/i.test(typedOf(prompt));
 
 /** What the stand-in says when it is asked apart for a summary: the session's first request and how many requests
@@ -481,11 +485,17 @@ function asClaude(args: string[]): void {
       }
       edited = allow ? "done" : "refused";
     }
-    const text = answer(prompt, added, edited, extra);
-    out({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
-    for (let at = 0; at < text.length; at += 14) {
+    const fails = failing(prompt);
+    const text = fails ? "하던 답이 여기서 끊깁니다" : answer(prompt, added, edited, extra);
+    if (fails !== "once") out({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
+    for (let at = 0; fails !== "once" && at < text.length; at += 14) {
       out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: text.slice(at, at + 14) } } });
       await pause(12);
+    }
+    if (fails) {
+      // As Claude Code does: what went wrong is written as an answer, so that the record reads as if the turn had ended
+      claudeRecord(session, cwd, claudeAnswered("API Error: " + BROKEN).map((row) => ({ ...row, isApiErrorMessage: true })));
+      return out({ type: "result", is_error: true, result: "API Error: " + BROKEN });
     }
     claudeRecord(session, cwd, claudeAnswered(text, model ?? MODEL.claude));
     out({ type: "result", is_error: false });
@@ -583,11 +593,16 @@ function asCodex(): void {
       }
       edited = allow ? "done" : "refused";
     }
-    const text = answer(prompt, added, edited, extra);
-    out({ method: "item/started", params: { item: { type: "agentMessage" } } });
-    for (let at = 0; at < text.length; at += 14) {
+    const fails = failing(prompt);
+    const text = fails ? "하던 답이 여기서 끊깁니다" : answer(prompt, added, edited, extra);
+    if (fails !== "once") out({ method: "item/started", params: { item: { type: "agentMessage" } } });
+    for (let at = 0; fails !== "once" && at < text.length; at += 14) {
       out({ method: "item/agentMessage/delta", params: { delta: text.slice(at, at + 14) } });
       await pause(12);
+    }
+    if (fails) {
+      codexRecord(thread.id, turnId, [{ type: "event_msg", payload: { type: "task_complete", turn_id: turnId } }]);
+      return out({ method: "turn/completed", params: { turn: { status: "failed", error: { message: BROKEN } } } });
     }
     codexRecord(thread.id, turnId, codexAnswered(turnId, text));
     out({ method: "turn/completed", params: { turn: { status: "completed" } } });
