@@ -159,6 +159,21 @@ button.sw:hover { border-color: var(--ink); }
 .row:hover, .row.hot { background: var(--hover); }
 .row.open { background: var(--press); }
 .row.on { color: var(--ink); }
+/* picked with ⌘ or Shift held, for the next thing chosen: a bar at its side, so that it is told from the row whose talk
+   is open and from the ones on the map */
+.row.picked { background: color-mix(in srgb, var(--ink) 13%, transparent); box-shadow: inset 3px 0 0 var(--ink); }
+.row.picked + .row.picked { border-top-left-radius: 0; border-top-right-radius: 0; }
+.row.picked:has(+ .row.picked) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+/* the one a menu is open for */
+.row.asked, .hit.asked, .ph.asked { box-shadow: inset 0 0 0 1.5px var(--edge-strong); }
+.row.picked.asked { box-shadow: inset 3px 0 0 var(--ink), inset 0 0 0 1.5px var(--edge-strong); }
+/* left out of the list, and looked at all the same */
+.row.away .row-title { color: var(--muted); }
+.row-pin { display: inline-block; width: 12px; height: 12px; margin-right: 4px; color: var(--muted); vertical-align: -1px; }
+.row-pin svg { display: block; width: 100%; height: 100%; }
+.row-of { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.pins { padding-bottom: 6px; border-bottom: 1px solid var(--edge); }
+.hidden-fold { display: flex; align-items: center; gap: 6px; }
 .sw { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border: 1.6px solid var(--edge-strong); border-radius: 5px; background: none; }
 /* a session's mark where no box is wanted: the mark of its client, in the session's colour */
 .sw.codex, .sw.claude, .sw.gemini, .sw.antigravity, .sw.agy, .sw.orca { border: 0; border-radius: 0; background: var(--edge-strong); }
@@ -277,6 +292,13 @@ button.sw:hover { border-color: var(--ink); }
   transition: transform .12s ease, opacity .15s ease, border-color .12s ease; }
 .tile:hover, .tile.hot { transform: translateY(-2px); border-color: var(--c); }
 .tile.open { outline: 3px solid var(--c); outline-offset: 2px; }
+.tile.asked { border-color: var(--ink); }
+/* picked with ⌘ or Shift held, or by a frame drawn round it: a ring in ink, as thick on the screen however far the zoom */
+.tile.picked, #world.tracing .tile.picked { outline: calc(3px / var(--k)) solid var(--ink); outline-offset: calc(2px / var(--k)); }
+/* (the ring of the keyboard is of the same ink: on a picked one it is drawn double) */
+.tile.picked:focus-visible, #world.tracing .tile.picked:focus-visible { outline-style: double; outline-width: calc(6px / var(--k)); }
+#world.focus .tile.tile.picked { opacity: 1; }
+#sweep { position: absolute; z-index: 2; border: 1.5px solid var(--ink); border-radius: 4px; background: color-mix(in srgb, var(--ink) 9%, transparent); pointer-events: none; }
 /* A neutral bed keeps the senders' colours visible even on a filled tile. */
 .tile-received { position: absolute; top: 0; left: 13px; max-width: calc(100% - 26px); display: flex; gap: 2px; padding: 0 2px 1px; background: var(--surface); border-radius: 0 0 4px 4px; }
 .received-band { display: flex; height: 6px; overflow: hidden; border: 1px solid var(--c); border-radius: 3px; }
@@ -949,8 +971,10 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 #notify-menu input { margin: 0; accent-color: var(--ink); }
 #notify-menu p { margin: 4px 0 0; padding: 7px 8px 3px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 12px; line-height: 1.45; }
 #notify-menu p.warn { color: var(--ink); }
-#toasts { position: absolute; z-index: 5; right: 10px; top: 52px; display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100% - 20px)); pointer-events: none; }
+#toasts { position: absolute; z-index: 5; right: calc(10px + var(--covered, 0px)); top: 52px; display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100% - 20px)); pointer-events: none; }
 .toast { pointer-events: auto; position: relative; display: grid; gap: 2px; padding: 9px 32px 10px 13px; border: 1px solid var(--edge-strong); border-left: 4px solid var(--c, var(--tie)); border-radius: 11px; background: var(--surface); box-shadow: var(--lift); font-size: 12.5px; line-height: 1.4; animation: toast-in .18s ease-out; }
+/* a card that can take back what was just done is seen over the windows too */
+#toasts:has(.toast-act) { z-index: 24; }
 .toast.go { cursor: pointer; }
 .toast.go:hover { background: var(--hover); }
 .toast b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1040,6 +1064,16 @@ body.moving, body.moving * { cursor: grabbing !important; user-select: none; -we
 
 #hub-bar { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; max-width: min(780px, calc(100% - 360px)); padding: 4px 7px; border: 1px solid var(--edge-strong); border-radius: 12px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--lift); overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
 #hub-bar::-webkit-scrollbar { display: none; }
+/* how many sessions are picked, and what is done with them */
+#pick-bar { position: absolute; z-index: 11; bottom: 46px; left: calc((100% - var(--covered, 0px)) / 2); transform: translateX(-50%); display: flex; align-items: center; gap: 3px; width: max-content; max-width: calc(100% - var(--covered, 0px) - 24px); padding: 4px 5px 4px 13px; border-radius: 12px; background: var(--ink); color: var(--surface); box-shadow: 0 8px 26px rgba(0, 0, 0, .28); font-size: 12.5px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+#stage:has(#win-dock:not([hidden])) #pick-bar { bottom: 86px; }
+/* how many are picked, for a screen reader: the bar itself comes and goes, and what comes with it is not read out */
+#pick-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#pick-bar b { margin-right: 6px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#pick-bar button { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: inherit; font-weight: 600; }
+#pick-bar button.icon { width: 28px; padding: 0; opacity: .8; }
+#pick-bar button:hover { background: color-mix(in srgb, var(--surface) 18%, transparent); opacity: 1; color: inherit; }
+#pick-bar :focus-visible { outline-color: var(--surface); outline-offset: -2px; }
 .hub-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; }
 .hub-chip:hover:not(:disabled) { border-color: var(--edge-strong); color: var(--ink); background: var(--hover); }
 .hub-chip:disabled { opacity: .55; cursor: default; }
@@ -1231,3 +1265,37 @@ html.apart-embedded details.work summary { padding: 5px 9px; }
   html.apart-embedded .chat-head { display: none; }
   html.apart-embedded .tabs { padding-right: 8px; }
 }
+
+/* ---------- the menu of a right press (menu.ts), and the small window that asks for words (ask.ts) ---------- */
+#menu-veil { position: fixed; inset: 0; z-index: 27; }
+#menu { position: fixed; z-index: 28; left: 0; top: 0; min-width: 208px; max-width: min(330px, calc(100vw - 12px)); max-height: calc(100vh - 12px); padding: 5px; overflow-y: auto; border: 1px solid var(--edge-strong); border-radius: 11px; background: var(--surface); box-shadow: 0 10px 34px rgba(0, 0, 0, .22); font-size: 13px; user-select: none; -webkit-user-select: none; }
+#menu:focus { outline: none; }
+.menu-title { padding: 4px 9px 5px; overflow: hidden; color: var(--faint); font-size: 11.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.menu-line { height: 1px; margin: 4px 9px; background: var(--edge); }
+.menu-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 18px; width: 100%; min-height: 27px; padding: 3px 9px; border: 0; border-radius: 7px; background: none; color: var(--ink); text-align: left; cursor: default; }
+.menu-row:focus { outline: none; background: var(--press); }
+.menu-label { flex: 1; white-space: nowrap; }
+.menu-row kbd { color: var(--faint); font: 11px var(--mono); }
+.menu-row[aria-disabled] { color: var(--faint); }
+.menu-row[aria-disabled]:focus { background: var(--hover); }
+.menu-row small { flex-basis: 100%; font-size: 11px; line-height: 1.35; }
+.menu-row.drop { color: light-dark(#B8332D, #FF8A80); }
+#ask-veil:focus { outline: 0; }
+#ask-veil { position: fixed; inset: 0; z-index: 27; display: flex; justify-content: center; align-items: flex-start; padding: min(16vh, 140px) 16px 16px; background: light-dark(rgba(18, 18, 24, .26), rgba(0, 0, 0, .5)); }
+#ask { display: flex; flex-direction: column; gap: 10px; width: min(460px, 100%); max-height: 100%; padding: 16px; overflow-y: auto; border: 1px solid var(--edge-strong); border-radius: 13px; background: var(--surface); box-shadow: 0 16px 48px rgba(0, 0, 0, .28); }
+#ask .ask-title { font-size: 15px; font-weight: 700; }
+#ask input, #ask textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--edge-strong); border-radius: 9px; background: var(--board); font-size: 14px; line-height: 1.5; }
+#ask textarea { min-height: 108px; resize: vertical; }
+#ask input:focus, #ask textarea:focus { outline: none; border-color: var(--ink); }
+#ask p { margin: 0; color: var(--muted); font-size: 12.5px; }
+#ask .ask-wrong { color: #D0453F; font-weight: 550; }
+#ask .ask-list { flex: none; display: flex; flex-direction: column; gap: 1px; max-height: 190px; margin: 0; padding: 4px; overflow-y: auto; border: 1px solid var(--edge); border-radius: 9px; list-style: none; font-size: 12.5px; }
+#ask .ask-list li { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 6px; }
+#ask .ask-list .client-mark { color: var(--c, var(--muted)); }
+#ask .ask-list b { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+#ask .ask-list span { flex: none; color: var(--muted); font-size: 11.5px; }
+#ask .ask-list .off { opacity: .6; }
+.ask-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.ask-foot .chip-btn { padding: 0 14px; box-shadow: none; }
+.ask-go { height: 30px; padding: 0 15px; border: 0; border-radius: 8px; background: var(--ink); color: var(--surface); font-size: 13px; font-weight: 650; }
+.ask-go:disabled, .ask-go.busy { opacity: .45; cursor: default; }

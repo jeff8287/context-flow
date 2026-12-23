@@ -1,7 +1,7 @@
 // The screen, laid out like a chat app: the projects in a sidebar, each with its sessions under it, switched on and off
 // there; the ones that are on drawn on a map with what ties them; a session's talk opened from the list or the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, ItemKind, Piece, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
+import type { Client, ItemKind, Piece, Pin, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { comparisonView, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
 import { startComparisonPane } from "./comparison-pane.ts";
@@ -10,9 +10,12 @@ import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, type Notice } from "./notice.ts";
 import { isApart, openApart, showApart, syncAparts } from "./apart.ts";
-import { closeJump, jumpChanged, jumping, MAC, openJump, wireJump } from "./jump.ts";
-import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, labelBasket, loadBasket, many, net, orcaWords, owner, post, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
-import { arrange, atWork, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
+import { closeJump, jumpChanged, jumping, openJump, wireJump } from "./jump.ts";
+import { asking, closeAsk } from "./ask.ts";
+import { drawPickBar, wireMenus, type Marked } from "./menus.ts";
+import { clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
+import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
+import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
 import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
@@ -88,8 +91,8 @@ interface Other { sessions: Listed[]; at: number; reading?: Promise<void>; faile
 const others = new Map<string, Other>();
 /** How the list stands. shut: the projects on the map whose sessions are folded away. opened: the ones off it that
  *  are looked into. more: of each, how many of the sessions behind its fold are listed. far: whether the projects behind the fold are
- *  shown. kind: the state the list is narrowed to. */
-const tree = { shut: new Set<string>(), opened: new Set<string>(), more: new Map<string, number>(), far: false, kind: "all" as Kind };
+ *  shown. kind: the state the list is narrowed to. hidden: the projects whose sessions left out of the list are shown. */
+const tree = { shut: new Set<string>(), opened: new Set<string>(), more: new Map<string, number>(), far: false, kind: "all" as Kind, hidden: new Set<string>() };
 /** Whether the server answers for a project's sessions alone (/api/sessions). One from before that was asked of it
  *  does not: it is asked for the whole map, and only the names are kept. */
 let heads = true;
@@ -140,10 +143,21 @@ async function warm() {
   warming = true;
   try {
     const worked = (one: Project) => state.projectActivity[one.id] ?? 0;
-    const lately = state.projects.filter((one) => !one.hidden && !chosen.includes(one.id) && Date.now() - worked(one) < 2 * DAY).sort((a, b) => worked(b) - worked(a)).slice(0, 6);
+    // (and the ones that have a session kept at the top of the list: it is then told of as it is now)
+    const kept = new Set((state.pins ?? []).map((one) => one.projectId));
+    const lately = state.projects.filter((one) => !chosen.includes(one.id) && (kept.has(one.id) || (!one.hidden && Date.now() - worked(one) < 2 * DAY))).sort((a, b) => Number(kept.has(b.id)) - Number(kept.has(a.id)) || worked(b) - worked(a)).slice(0, Math.max(6, Math.min(kept.size, 10)));
     for (const one of lately) await readOther(one.id);
   } finally {
     warming = false;
+  }
+}
+
+/** The projects off the map that have a session kept at the top of the list, and that the list knows nothing of as they
+ *  are now (one that was on the map until just now, say): read, one after another. From then on lookAround sees to them. */
+async function readPinned() {
+  if (state.bundle || state.alone) return;
+  for (const id of new Set((state.pins ?? []).map((pin) => pin.projectId))) {
+    if (!chosen.includes(id) && !others.has(id) && state.projects.some((one) => one.id === id)) await readOther(id);
   }
 }
 
@@ -151,15 +165,17 @@ async function warm() {
  *  has read the sessions of, and that was worked in since, is read again (no oftener than once a minute). */
 async function lookAround() {
   if (state.bundle || state.alone || !state.snap) return;
-  const got = await call<{ projects: Project[]; activity?: Record<string, number> }>("/api/projects").catch(() => null);
+  const got = await call<{ projects: Project[]; pins?: Pin[]; activity?: Record<string, number> }>("/api/projects").catch(() => null);
   if (!got || state.bundle) return;
   state.projects = got.projects;
+  state.pins = got.pins ?? null;
   state.projectActivity = got.activity ?? {};
   const now = Date.now();
   for (const [id, other] of others) {
     if (chosen.includes(id) || other.reading) continue;
     if ((state.projectActivity[id] ?? 0) > other.at && now - other.at > 60_000) void readOther(id, true);
   }
+  void readPinned();
   if (!hands) drawSide();
 }
 
@@ -170,13 +186,15 @@ async function putOn(projectId: string, session: string) {
   render();
 }
 
-/** A session's row. Its box puts the session on the map or takes it off; the rest of the row opens its talk. far: the
- *  project it is of, when that is not on the map: the project is put there first, beside what is there. */
-function row(session: Listed, now: number, far?: Project): HTMLElement {
+/** A session's row. Its box puts the session on the map or takes it off; the rest of the row opens its talk; with ⌘
+ *  or Shift held a press on either picks it (picks.ts). far: the project it is of, when that is not on the map: the
+ *  project is put there first, beside what is there. of: the project's name is said on it. */
+function row(session: Listed, now: number, far?: Project, of?: Project): HTMLElement {
   const on = !far && state.on.has(session.id);
   const shown = !far && (state.open === session.id || state.comparison?.beside === session.id || isApart(session.id));
-  const made = h("div", "row " + session.activity + (on ? " on" : "") + (shown ? " open" : ""));
+  const made = h("div", "row " + session.activity + (on ? " on" : "") + (shown ? " open" : "") + (session.hidden ? " away" : ""));
   made.dataset.id = session.id;
+  if (far) made.dataset.of = far.id;
   if (on) made.style.setProperty("--c", colorOf(session.id));
   const box = h("button", "sw");
   box.type = "button";
@@ -186,7 +204,8 @@ function row(session: Listed, now: number, far?: Project): HTMLElement {
   box.title = on ? "지도에서 내리기" : far ? "‘" + projName(far) + "’ 프로젝트와 함께 지도에 올리기" : "지도에 올리기";
   box.onclick = (event) => {
     event.stopPropagation();
-    if (far) void putOn(far.id, session.id);
+    if (event.metaKey || event.ctrlKey || event.shiftKey) pressed(event, session.id, "list");
+    else if (far) void putOn(far.id, session.id);
     else toggle(session.id);
   };
   // the name as the map's tile has it, on up to two lines; under it, in small: its client, what it is at, when it
@@ -194,29 +213,47 @@ function row(session: Listed, now: number, far?: Project): HTMLElement {
   const open = h("button", "row-open");
   open.type = "button";
   open.append(h("span", "row-title", session.title));
+  if (session.pinned) {
+    const pin = h("i", "row-pin");
+    pin.innerHTML = ICON.pin;
+    open.firstElementChild!.prepend(pin);
+  }
   const meta = h("span", "row-meta");
   const mark = h("i", "client-mark " + session.client);
   meta.append(mark);
-  let says = session.title + " · " + CLIENT[session.client];
+  let says = session.title + (session.given ? " (원래 이름: " + session.given + ")" : "") + " · " + CLIENT[session.client];
+  if (session.pinned) says = "고정함 · " + says;
   if (session.activity === "running") {
     meta.append(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"), h("b", "row-state", session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : "작업 중"));
     if (session.needs) says += session.needs === "approval" ? " · 허용을 기다리는 중" : " · 답을 기다리는 중";
   } else if (session.activity === "waiting") meta.append(h("b", "row-state", "답 기다림"));
   const moved = ago(session.updatedAt, now);
   meta.append(h("span", "row-age", moved === "방금" ? moved : moved + " 전"));
+  if (session.hidden) meta.append(h("span", "row-task", "숨김"));
+  if (of) {
+    meta.append(h("span", "row-of", projName(of)));
+    says += " · " + of.name;
+  }
   if (session.orca) {
     meta.append(h("span", "row-task", session.orca.name));
     says = "Orca 작업 " + orcaWords(session.orca) + " · " + says;
   }
   open.append(meta);
-  open.title = says + " · 누르면 대화를 엽니다" + (far ? "" : " · " + (MAC ? "⌘" : "Ctrl") + "를 누른 채 누르면 따로 뜨는 창으로 엽니다");
-  const go = () => (far ? act.openElsewhere(far.id, session.id) : act.openChat(session.id));
-  open.onclick = (event) => {
+  open.title = says + "\n누르면 대화를 엽니다. " + (MAC ? "⌘나" : "Ctrl이나") + " Shift를 누른 채 누르면 여러 개를 고르고, " + (MAC ? "⌥을" : "Alt를") + " 누른 채 누르면 따로 뜨는 창으로 엽니다. 오른쪽 단추를 누르면 할 수 있는 일이 나옵니다";
+  const go = (event: MouseEvent) => {
     event.stopPropagation();
-    if (far || !(event.metaKey || event.ctrlKey) || !openApart(session.id)) go();
+    const how = pressed(event, session.id, "list");
+    if (!how) return;
+    if (how === "window" && !far && openApart(session.id)) return;
+    if (how === "window" && far) void withProject(far.id, true).then((there) => { if (there && !openApart(session.id)) act.openChat(session.id); });
+    else if (far) act.openElsewhere(far.id, session.id);
+    else act.openChat(session.id);
   };
+  open.onclick = go;
   made.onclick = go; // (a press on the row's own edge, beside the two)
+  made.onmousedown = (event) => { if (event.shiftKey) event.preventDefault(); }; // no text of the page is chosen with it
   made.append(box, open);
+  markPicked(made);
   if (!far) {
     made.onpointerenter = () => act.hover(session.id);
     made.onpointerleave = () => act.hover(null);
@@ -234,8 +271,15 @@ const CHIPS: [Exclude<Kind, "all">, string, string][] = [
 function drawChips() {
   const box = el<HTMLElement>("chips");
   box.textContent = "";
-  const beside = state.bundle ? [] : state.projects.filter((one) => !one.hidden && !chosen.includes(one.id)).flatMap((one) => others.get(one.id)?.sessions ?? []);
+  const beside = state.bundle ? [] : state.projects.filter((one) => !one.hidden && !chosen.includes(one.id)).flatMap((one) => (others.get(one.id)?.sessions ?? []).filter((session) => !session.hidden));
   const known: Listed[] = [...tops(), ...beside];
+  // (one kept at the top of the list is listed whatever its project is: taken off the list, or not read yet)
+  const counted = new Set(known.map((session) => session.id));
+  for (const pin of state.bundle ? [] : state.pins ?? []) {
+    if (counted.has(pin.id) || isRead(pin.projectId) || !state.projects.some((one) => one.id === pin.projectId)) continue;
+    const session = others.get(pin.projectId)?.sessions.find((one) => one.id === pin.id) ?? pin;
+    if (!session.hidden) known.push(session);
+  }
   for (const [kind, label, says] of CHIPS) {
     const count = known.filter((session) => fits(session, kind)).length;
     const on = tree.kind === kind;
@@ -266,6 +310,7 @@ function projectHead(one: Project, here: boolean, open: boolean, sessions: Liste
   caret.innerHTML = CARET;
   fold.append(caret, h("span", "ph-name", state.bundle && here ? one.name : projName(one)));
   if (sessions) {
+    sessions = sessions.filter((session) => !session.hidden);
     const need = sessions.filter(mine).length;
     const work = sessions.filter(atWork).length;
     if (need) {
@@ -326,15 +371,67 @@ function projectHead(one: Project, here: boolean, open: boolean, sessions: Liste
 /** A project's sessions under its line. far: the project, when it is not on the map. all: every one given is listed
  *  (the list is narrowed to them). Otherwise the ones that stand before the fold, and behind it the rest: a page of
  *  them (PAGE) with each press, the one that moved last first. */
-function projectBody(list: HTMLElement, one: Project, sessions: Listed[], now: number, far: Project | undefined, all: boolean) {
+function projectBody(list: HTMLElement, one: Project, given: Listed[], now: number, far: Project | undefined, all: boolean) {
+  const away = given.filter((session) => session.hidden);
+  const sessions = given.filter((session) => !session.hidden && !above.has(session.id)); // (the ones above stand at the top of the list)
   if (all) {
-    for (const session of ordered(sessions)) list.append(row(session, now, far));
+    for (const session of [...ordered(sessions), ...ordered(away)]) list.append(row(session, now, far));
     return;
   }
-  if (!sessions.length) {
-    list.append(h("div", "none sub", "아직 세션이 없습니다"));
-    return;
+  const up = given.filter((session) => above.has(session.id)).length;
+  if (!sessions.length) list.append(h("div", "none sub", up ? "고정한 세션 " + up + "개는 목록 맨 위에 있습니다" : away.length ? "모두 숨겼습니다" : "아직 세션이 없습니다"));
+  else shownBody(list, one, sessions, now, far);
+  if (away.length) hiddenBody(list, one, away, now, far);
+}
+
+/** The sessions of a project that the person left out of the list: how many there are, and, when that is pressed, the
+ *  sessions themselves. One among them that waits on the person says so: it is out of sight, not at an end. */
+function hiddenBody(list: HTMLElement, one: Project, away: Listed[], now: number, far: Project | undefined) {
+  const open = tree.hidden.has(one.id);
+  const fold = h("button", "rest-fold hidden-fold" + (open ? " open" : ""), "숨긴 세션 " + away.length + "개" + (open ? " · 접기" : ""));
+  fold.type = "button";
+  fold.setAttribute("aria-expanded", String(open));
+  const need = away.filter(mine).length;
+  if (need) {
+    const bang = h("span", "row-bang", String(need));
+    bang.title = "숨긴 세션 가운데 허용이나 답을 기다리는 세션 " + need + "개";
+    fold.append(bang);
+  } else if (away.some(atWork)) {
+    const live = h("span", "row-live");
+    live.title = "숨긴 세션 가운데 작업 중인 것이 있습니다";
+    fold.append(live);
   }
+  fold.onclick = () => { if (!tree.hidden.delete(one.id)) tree.hidden.add(one.id); drawSide(); };
+  list.append(fold);
+  if (open) for (const session of ordered(away)) list.append(row(session, now, far));
+}
+
+/** The sessions that stand at the top of the list as it is drawn now: they are not listed under their projects too. */
+const above = new Set<string>();
+/** The sessions kept at the top of the list, whichever project each is of: in the order they were put there. */
+function pinnedBody(list: HTMLElement, wanted: (session: Listed) => boolean, now: number): number {
+  above.clear();
+  const rows: HTMLElement[] = [];
+  for (const pin of state.bundle ? [] : state.pins ?? []) {
+    const here = state.sessions.get(pin.id);
+    const project = here ? projectOf(pin.id) : state.projects.find((one) => one.id === pin.projectId);
+    if (!project || (!here && isRead(pin.projectId))) continue; // (of no project there is now, or gone from the one on the map)
+    const session: Listed = here ?? others.get(project.id)?.sessions.find((one) => one.id === pin.id) ?? pin;
+    if (session.hidden || !wanted(session)) continue;
+    rows.push(row({ ...session, pinned: pin.pinned }, now, here ? undefined : project, project));
+    above.add(pin.id);
+  }
+  if (!rows.length) return 0;
+  const head = h("div", "group");
+  head.append("고정한 세션", h("b", "", String(rows.length)));
+  const box = h("div", "pins");
+  box.append(...rows);
+  list.append(head, box);
+  return rows.length;
+}
+
+/** The sessions of a project that are neither pinned nor left out. */
+function shownBody(list: HTMLElement, one: Project, sessions: Listed[], now: number, far: Project | undefined) {
   const kept = (id: string) => !far && (state.on.has(id) || state.open === id || state.comparison?.beside === id || isApart(id));
   const { first, rest } = shownFirst(sessions, kept);
   for (const session of first) list.append(row(session, now, far));
@@ -377,7 +474,7 @@ function drawSide() {
   const query = state.query.trim().toLowerCase();
   const typed = plain(state.query.trim());
   const narrowed = Boolean(typed) || tree.kind !== "all";
-  const wanted = (session: Listed) => fits(session, tree.kind) && (!typed || plain(session.title).includes(typed));
+  const wanted = (session: Listed) => fits(session, tree.kind) && (!typed || calledBy(session, typed));
   /** Whether a project is itself what was typed (its name or folder has it): it is then listed as with nothing typed. */
   const named = (one: Project) => Boolean(typed) && tree.kind === "all" && findable(one).includes(typed);
   const label = (text: string, count: number) => {
@@ -385,31 +482,33 @@ function drawSide() {
     head.append(text, h("b", "", String(count)));
     return head;
   };
-  let shown = 0;
-  const all = tops();
+  // (one left out of the list is found by a word typed, and by nothing else)
+  const found = (session: Listed) => wanted(session) && !above.has(session.id) && (!session.hidden || Boolean(typed));
+  let shown = pinnedBody(list, wanted, now);
+  const all = everyTop();
   // the projects on the map, in the order they were put there
   for (const one of projectsOn()) {
     const theirs = many() ? all.filter((session) => session.projectId === one.id) : all;
-    const found = narrowed ? theirs.filter(wanted) : theirs;
-    if (narrowed && !found.length && !named(one)) continue;
+    const fit = narrowed ? theirs.filter(found) : theirs;
+    if (narrowed && !fit.length && !named(one)) continue;
     shown += 1;
-    const asItIs = narrowed && !found.length; // found by its own name: its sessions as they are
+    const asItIs = narrowed && !fit.length; // found by its own name: its sessions as they are
     const open = narrowed || !tree.shut.has(one.id);
     list.append(projectHead(one, true, open, theirs));
-    if (open) projectBody(list, one, asItIs ? theirs : found, now, undefined, narrowed && !asItIs);
+    if (open) projectBody(list, one, asItIs ? theirs : fit, now, undefined, narrowed && !asItIs);
   }
   if (!state.alone) {
     const { near, far, gone, recent } = arrange(state.projects, state.bundle ? [] : chosen, state.projectActivity, Date.now());
     const section = (one: Project) => {
       const other = state.bundle ? undefined : others.get(one.id);
       const read = other?.at ? other.sessions : null;
-      const found = read && narrowed ? read.filter(wanted) : read;
-      const asItIs = narrowed && !found?.length;
-      const open = !state.bundle && (tree.opened.has(one.id) || (narrowed && Boolean(found?.length)));
+      const fit = read && narrowed ? read.filter(found) : read;
+      const asItIs = narrowed && !fit?.length;
+      const open = !state.bundle && (tree.opened.has(one.id) || (narrowed && Boolean(fit?.length)));
       list.append(projectHead(one, false, open, read));
       if (!open) return;
       if (!read) list.append(h("div", "none sub", other?.failed ? "읽지 못했습니다: " + other.failed : "세션을 읽는 중…"));
-      else projectBody(list, one, asItIs ? read : found!, now, one, narrowed && !asItIs);
+      else projectBody(list, one, asItIs ? read : fit!, now, one, narrowed && !asItIs);
     };
     /** Listed in the order given: the ones found from the folders, which the sidebar does not have, under a line that says so. */
     const inOrder = (part: Project[]) => {
@@ -435,7 +534,7 @@ function drawSide() {
     };
     if (narrowed) {
       // every project the word names (the ones taken off the list too), and the ones read that have a session that fits
-      const hit = [...near, ...far, ...(typed && !state.bundle ? gone : [])].filter((one) => named(one) || (!state.bundle && (others.get(one.id)?.sessions ?? []).some(wanted)));
+      const hit = [...near, ...far, ...(typed && !state.bundle ? gone : [])].filter((one) => named(one) || (!state.bundle && (others.get(one.id)?.sessions ?? []).some(found)));
       if (hit.length) list.append(label("다른 프로젝트", hit.length));
       for (const one of hit) {
         shown += 1;
@@ -537,11 +636,15 @@ function drawLegend() {
     (Object.keys(CLIENT) as Client[]).filter((client) => [...state.on].some((id) => state.sessions.get(id)?.client === client)).map((client) => '<span><i class="client-mark ' + client + '"></i>' + CLIENT[client] + "</span>").join("");
 }
 
+/** The sessions the export menu was opened for, when it was opened for the ones picked and not for what is on the map. */
+let exporting: string[] | null = null;
+const toExport = () => (exporting ?? [...state.on]).filter((id) => state.sessions.has(id));
 /** What is to be exported, and whether it can be: the sessions now on the map, of a project read from the clients' own records. */
 function drawIo() {
-  const ids = [...state.on].filter((id) => state.sessions.has(id));
+  if (el<HTMLElement>("io-menu").hidden) exporting = null;
+  const ids = toExport();
   const can = !state.bundle && ids.length > 0;
-  el<HTMLElement>("io-what").textContent = state.bundle ? "내보낸 기록을 보는 중입니다" : ids.length ? "지도에 켠 세션 " + ids.length + "개를 내보냅니다" : "내보낼 세션을 지도에 켜 주세요";
+  el<HTMLElement>("io-what").textContent = state.bundle ? "내보낸 기록을 보는 중입니다" : ids.length ? (exporting ? "고른 세션 " : "지도에 켠 세션 ") + ids.length + "개를 내보냅니다" : "내보낼 세션을 지도에 켜 주세요";
   el<HTMLButtonElement>("export-html").disabled = !can;
   el<HTMLButtonElement>("export-json").disabled = !can;
   el<HTMLElement>("mask-row").hidden = Boolean(state.bundle);
@@ -556,7 +659,7 @@ function drawIo() {
 }
 
 function exportAs(kind: "html" | "json") {
-  const ids = [...state.on].filter((id) => state.sessions.has(id));
+  const ids = toExport();
   if (state.bundle || !ids.length) return;
   const link = h("a");
   // the tiles that were put somewhere by hand go where they were put, for whoever opens the file
@@ -661,6 +764,7 @@ function render() {
   if (state.lanes) drawLanes();
   drawOthers(); // the sessions of the drawer, listed over the talk while it is open
   drawMap(); // last: it fits itself to the room the sidebar, the drawer and the talk leave
+  drawPickBar();
 }
 
 function hover(id: string | null) {
@@ -751,7 +855,7 @@ async function openTrace(piece: Piece, text: string) {
   // every session on the way goes on the map, so that the way can be seen there
   for (const id of [piece.sessionId, ...steps.flatMap((step) => [step.link.from.sessionId, step.link.to.sessionId])]) {
     const top = owner(id)?.id;
-    if (top && tops().some((session) => session.id === top)) state.on.add(top);
+    if (top && everyTop().some((session) => session.id === top)) state.on.add(top);
   }
   state.minimized = false;
   syncWindowMode();
@@ -764,6 +868,12 @@ async function openTrace(piece: Piece, text: string) {
  *  them is a line, and the session's talk is opened. */
 async function openElsewhere(id: string, session: string, item?: string, span?: Span) {
   if (!state.sessions.has(session) && !(await withProject(id, true))) return;
+  if (!state.sessions.has(session)) {
+    // (one kept at the top of the list is told of by its mark, also when its record is there no more)
+    const action = state.pins?.some((pin) => pin.id === session) ? { label: "고정 풀기", run: () => void post<Marked>("/api/sessions/mark", { sessions: [session], pin: false }).then(marked).catch((error: Error) => card("고정을 풀지 못했습니다", error.message)) } : undefined;
+    card("세션의 기록을 찾지 못했습니다", "기록이 지워졌을 수 있습니다.", { action });
+    return;
+  }
   openChat(session, item, span);
 }
 
@@ -820,7 +930,7 @@ function showNone(looked: Looked[] | null) {
   elsewhere.append("기록이 다른 곳에 있으면 서버를 띄울 때 ", code("CONTEXT_FLOW_CODEX_HOME"), ", ", code("CONTEXT_FLOW_CLAUDE_HOME"), ", ", code("CONTEXT_FLOW_GEMINI_HOME"), "으로 알려 줍니다. 먼저 둘러보려면 저장소 폴더에서 ", code("npm run demo"), "를 돌립니다.");
   const start = h("button", "none-start", "폴더를 골라 첫 세션 시작");
   start.type = "button";
-  start.onclick = openNew;
+  start.onclick = () => openNew();
   el<HTMLElement>("none").replaceChildren(
     h("h2", "", "아직 읽을 세션이 없습니다"),
     h("p", "", "Codex, Claude Code, Gemini CLI, agy CLI 가운데 하나로 아무 폴더에서 세션을 하나 돌리면 그 폴더가 여기 프로젝트로 나옵니다. 여기서 폴더를 골라 첫 세션을 시작해도 됩니다. 이 화면은 그때 저절로 이어집니다."),
@@ -915,6 +1025,7 @@ async function show(ids: string[]) {
   drawProjects();
   try {
     await load(ids.join(","));
+    void readPinned();
   } catch {
     // they could not be read (the server does not answer): what was on the screen stays, and is still what is named
     state.bundle = before.bundle;
@@ -947,21 +1058,33 @@ async function withProject(id: string, on: boolean): Promise<boolean> {
   if (!state.projects.some((one) => one.id === id)) return false;
   const next = on ? (chosen.includes(id) ? chosen : [...chosen, id]) : chosen.filter((one) => one !== id);
   if (!next.length) return false;
-  if (next.length === chosen.length) return true; // it is there already
+  if (next.length === chosen.length) return on ? readWith(id) : true; // it is there already
   const before = chosen;
   chosen = next;
   address();
   drawProjects();
   try {
     await load(next.join(","), "widen", on ? id : undefined);
+    void readPinned();
   } catch {
     chosen = before; // it could not be read: the map stays as it was
     address();
     drawProjects();
     return false;
   }
-  return true;
+  return on ? readWith(id) : true;
 }
+/** Whether a project that was put on the map has been read with it. While the map is still being read (for this one,
+ *  or for another put on it since, whose answer has both) it is waited for. */
+async function readWith(id: string): Promise<boolean> {
+  for (let last: Promise<void> | null = null; !isRead(id) && chosen.includes(id) && reading !== last;) {
+    last = reading;
+    await last;
+  }
+  return isRead(id);
+}
+/** Whether the map as it was last read has a project in it (one just put on it does not until its sessions have come). */
+const isRead = (id: string) => Boolean(state.snap && (state.snap.projects ?? [state.snap.project]).some((one) => one.id === id));
 
 /** After a project came on the map or went off it: what is gone with a project is let go, and of a project that
  *  came, the sessions worth seeing first are switched on. */
@@ -978,7 +1101,9 @@ function widen(added?: string) {
   const mine = new Set(fresh.map((session) => session.id));
   const picks = new Set(fresh.filter((session) => session.activity === "running").map((session) => session.id));
   // what went between the project that came and the ones that were there is what it was put here to show: both ends go on
-  for (const flow of state.graph.flows.filter((flow) => mine.has(flow.from) !== mine.has(flow.to)).sort((a, b) => b.at - a.at).slice(0, 6)) picks.add(flow.from).add(flow.to);
+  // (not where one end was left out of the list: it stays off the map, and the line with it)
+  const away = (id: string) => Boolean(state.sessions.get(id)?.hidden);
+  for (const flow of state.graph.flows.filter((flow) => mine.has(flow.from) !== mine.has(flow.to) && !away(flow.from) && !away(flow.to)).sort((a, b) => b.at - a.at).slice(0, 6)) picks.add(flow.from).add(flow.to);
   for (const session of [...fresh].sort((a, b) => b.updatedAt - a.updatedAt)) {
     if ([...picks].filter((id) => mine.has(id)).length >= 3) break;
     picks.add(session.id);
@@ -986,8 +1111,9 @@ function widen(added?: string) {
   for (const id of picks) state.on.add(id);
 }
 
-/** The pane in which a new session is begun. Which client it was begun with last is kept. */
-function openNew() {
+/** The pane in which a new session is begun. Which client it was begun with last is kept. cwd: the folder it is to
+ *  be begun in, when it was asked for from a project. */
+function openNew(cwd?: string) {
   if (state.bundle) return; // nothing is begun from an exported record
   // the client chosen last time; before any was chosen, the client of the session of this map that was at work last
   const last = [...state.sessions.values()].filter((session) => session.origin !== "subagent" && session.origin !== "side").sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -1005,15 +1131,23 @@ function openNew() {
   state.minimized = false;
   syncWindowMode();
   state.fresh = state.fresh ?? { client };
+  if (cwd) state.fresh = { ...state.fresh, cwd, like: undefined, away: false };
   el<HTMLElement>("chat").hidden = false;
   render();
   drawNew();
 }
 
+/** The last reading of the map that was not a refresh, to its end. */
+let reading: Promise<void> | null = null;
 /** Read the records of what is on the map and draw. again: a refresh of the same, which keeps what is on and what
  *  is open. widen: a project came on the map (added) or went off it; the rest stays as it is. */
+function load(id: string, how: "fresh" | "again" | "widen" = "fresh", added?: string): Promise<void> {
+  const run = readMap(id, how, added);
+  if (how !== "again") reading = run.catch(() => {});
+  return run;
+}
 let asked = 0; // counts the projects asked for: the answer for one asked for earlier may come later, and is then dropped
-async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", added?: string) {
+async function readMap(id: string, how: "fresh" | "again" | "widen", added?: string) {
   const again = how === "again";
   const turn = again ? asked : ++asked;
   // a project read for the first time can take some seconds: the head of the list says it is being read
@@ -1034,6 +1168,7 @@ async function load(id: string, how: "fresh" | "again" | "widen" = "fresh", adde
   state.snap = snap;
   state.sessions = new Map(snap.sessions.map((session) => [session.id, session]));
   state.graph = buildGraph(snap);
+  keepPicked((one) => state.sessions.has(one) || (!state.bundle && Boolean(state.pins?.some((pin) => pin.id === one))) || (how !== "fresh" && [...others.values()].some((other) => other.sessions.some((session) => session.id === one))));
   // (a project on the map is read with the map: what the list read of it while it was off is let go)
   if (!state.bundle) for (const one of chosen) { others.delete(one); tree.opened.delete(one); }
   if (how === "widen") widen(added);
@@ -1099,7 +1234,7 @@ function listen() {
   source = made;
   made.onmessage = (message) => {
     if (source !== made) return;
-    let event: { t?: string; watching?: boolean };
+    let event: { t?: string; watching?: boolean } & Partial<Marked>;
     try {
       event = JSON.parse(message.data);
     } catch {
@@ -1107,9 +1242,41 @@ function listen() {
     }
     if (event.t === "hello") state.live = Boolean(event.watching);
     else if (event.t === "changed") soon();
+    else if (event.t === "marked" && event.sessions && event.pins) markedElsewhere({ at: event.at, sessions: event.sessions, pins: event.pins });
   };
   // The server went away (the browser asks for it again by itself), or it knows nothing of this (asked again at the next reading).
   made.onerror = () => { if (source === made) state.live = false; };
+}
+
+/** When what is known of the pinned ones, and of each session's marks, was so: what is heard late does not take the
+ *  place of what is newer. */
+const markedAt = { pins: 0, sessions: new Map<string, number>() };
+/** Sessions were marked, here or on another screen: the list and the map say so. */
+function marked(got: Marked) {
+  const at = got.at ?? Date.now();
+  const now = new Map(got.sessions.filter((one) => at >= (markedAt.sessions.get(one.id) ?? 0)).map((one) => [one.id, one]));
+  for (const id of now.keys()) markedAt.sessions.set(id, at);
+  let news = false;
+  if (at >= markedAt.pins) {
+    news = JSON.stringify(state.pins) !== JSON.stringify(got.pins);
+    markedAt.pins = at;
+    state.pins = got.pins;
+  }
+  for (const session of [...(state.snap?.sessions ?? []), ...[...others.values()].flatMap((other) => other.sessions)]) {
+    const one = now.get(session.id);
+    if (!one || (one.title === session.title && one.given === session.given && one.pinned === session.pinned && one.hidden === session.hidden)) continue;
+    Object.assign(session, { title: one.title, given: one.given, pinned: one.pinned, hidden: one.hidden });
+    news = true;
+  }
+  if (!news) return; // (the screen it was done on is told of it twice: by the answer, and with all the others)
+  render();
+  jumpChanged();
+  if (state.open && now.has(state.open)) void drawChat(state.open, undefined, true);
+}
+/** Not under the hand: while something is dragged it waits. */
+function markedElsewhere(got: Marked) {
+  if (hands) window.setTimeout(() => markedElsewhere(got), 300);
+  else marked(got);
 }
 
 /** How the person is told that a session stopped or waits for them. page: a card on the map. system: a notice of
@@ -1153,6 +1320,7 @@ function announce(list: Notice[]) {
   if (!tells.page && !tells.system) return;
   const gone = away();
   for (const notice of list) {
+    if (state.sessions.get(notice.sessionId)?.hidden) continue; // it was left out of the list so as not to be told of
     if (!gone && (state.open === notice.sessionId || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
     const open = () => act.openChat(notice.sessionId);
     if (tells.page) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
@@ -1414,8 +1582,8 @@ function wireUpdate() {
   icon("new-float", ICON.fresh);
   icon("tour", ICON.help);
   icon("new-session", ICON.fresh);
-  el<HTMLElement>("new-session").onclick = openNew;
-  el<HTMLElement>("new-float").onclick = openNew;
+  el<HTMLElement>("new-session").onclick = () => openNew();
+  el<HTMLElement>("new-float").onclick = () => openNew();
 
   // An exported record in the page itself (a screen that was exported), or named in the address (?bundle=file.json,
   // beside the page): the screen then reads from it alone and asks no server anything.
@@ -1458,14 +1626,45 @@ function wireUpdate() {
   const menu = el<HTMLElement>("io-menu");
   const bells = el<HTMLElement>("notify-menu");
   const app = el<HTMLElement>("install-menu");
-  el<HTMLElement>("io").onclick = (event) => { event.stopPropagation(); bells.hidden = true; app.hidden = true; menu.hidden = !menu.hidden; };
+  el<HTMLElement>("io").onclick = (event) => { event.stopPropagation(); bells.hidden = true; app.hidden = true; menu.hidden = !menu.hidden; exporting = null; if (state.snap) drawIo(); }; // (its own button is for what is on the map, not for what was picked)
   el<HTMLElement>("notify").onclick = (event) => { event.stopPropagation(); menu.hidden = true; app.hidden = true; bells.hidden = !bells.hidden; };
   bells.onclick = (event) => event.stopPropagation();
   wireBell();
   wireApp(() => { menu.hidden = true; bells.hidden = true; });
   wireUpdate();
   menu.onclick = (event) => event.stopPropagation();
-  document.addEventListener("click", () => { menu.hidden = true; bells.hidden = true; app.hidden = true; });
+  const shut = () => { menu.hidden = true; bells.hidden = true; app.hidden = true; if (state.snap) drawIo(); };
+  document.addEventListener("click", shut);
+  // what a right press opens a menu of, and the bar of what is picked (menus.ts)
+  wireMenus({
+    chosen: () => chosen,
+    find: (id) => {
+      const here = state.sessions.get(id);
+      if (here) return { session: here, far: undefined };
+      const pin = state.pins?.find((one) => one.id === id);
+      for (const [of, other] of others) {
+        const session = other.sessions.find((one) => one.id === id);
+        if (session) return { session, far: of };
+      }
+      return pin && { session: pin, far: pin.projectId };
+    },
+    show,
+    withProject,
+    forget,
+    putBack: (id) => unforget(id, null, false, false),
+    opened: (id) => (state.query.trim() || tree.kind !== "all" ? null : chosen.includes(id) ? !tree.shut.has(id) : tree.opened.has(id)),
+    fold: (id) => el<HTMLElement>("list").querySelector<HTMLElement>('.ph[data-project="' + CSS.escape(id) + '"] .ph-fold')?.click(),
+    marked,
+    exportThese: (ids) => {
+      shut();
+      if (el<HTMLElement>("app").classList.contains("side-off")) el<HTMLElement>("side-toggle").click(); // the menu is in the list's head
+      exporting = ids;
+      menu.hidden = false;
+      drawIo();
+      el<HTMLElement>("export-html").focus();
+    },
+    shut,
+  });
   // whether the name of this machine's user is covered in what is exported, and which words besides: kept for the next time
   const mask = el<HTMLInputElement>("mask");
   const words = el<HTMLInputElement>("mask-words");
@@ -1482,6 +1681,8 @@ function wireUpdate() {
   };
   mask.onchange = keepMask;
   words.onchange = keepMask;
+  act.tell = (title, line, action) => card(title, line, action ? { action } : {});
+  act.picked = drawPickBar;
   el<HTMLElement>("export-html").onclick = () => exportAs("html");
   el<HTMLElement>("export-json").onclick = () => exportAs("json");
   const file = el<HTMLInputElement>("bundle-file");
@@ -1539,8 +1740,9 @@ function wireUpdate() {
   let sessionAsked = state.alone ? null : address.get("session");
   const askActive = !state.alone && !touring() && (address.get("projects") === "active" || address.get("hub") === "1");
   const open = async () => {
-    const { projects, activity, from, clients, looked } = await call<{ projects: Project[]; activity?: Record<string, number>; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
+    const { projects, pins, activity, from, clients, looked } = await call<{ projects: Project[]; pins?: Pin[]; activity?: Record<string, number>; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
+    state.pins = pins ?? null;
     state.projectActivity = activity ?? {};
     if (clients) state.clients = clients;
     foundFrom = from ?? "sidebar";
@@ -1617,8 +1819,10 @@ function wireUpdate() {
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if ((event.target as Element | null)?.closest?.(".xterm")) return;
-    if (jumping()) closeJump();
-    else if (!menu.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; bells.hidden = true; app.hidden = true; }
+    if (asking()) closeAsk();
+    else if (jumping()) closeJump();
+    else if (!menu.hidden || !bells.hidden || !app.hidden) { menu.hidden = true; bells.hidden = true; app.hidden = true; drawIo(); }
+    else if (clearPicked()) return; // (what is picked is let go before a talk is folded)
     else if (state.comparison && state.trace?.shown) {
       state.trace = null;
       render();

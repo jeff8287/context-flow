@@ -388,6 +388,15 @@ test("matchTerminals gives each terminal to one session: by id, by title, by the
   assert.equal(matchTerminals(sessions.slice(0, 1), [{ index: 0, name: "claude", cwd: "/w", client: "codex", since: now }]).size, 0);
 });
 
+test("matchTerminals finds the terminal of a session the person renamed by what its client calls it, and only then by the new name", () => {
+  const one = { id: "aaaaaaaa-1", title: "My tests", given: "Fix the parser", client: "claude", activity: "idle", cwd: "/w", updatedAt: 2 };
+  const two = { id: "bbbbbbbb-2", title: "My tests", client: "claude", activity: "idle", cwd: "/w", updatedAt: 1 };
+  const terminals = [{ index: 0, name: "✳ My tests", cwd: "/w" }, { index: 1, name: "✳ Fix the parser", cwd: "/w" }];
+  const of = (sessions, terms) => Object.fromEntries([...matchTerminals(sessions, terms)].map(([id, term]) => [id, term.index]));
+  assert.deepEqual(of([one, two], terminals), { "aaaaaaaa-1": 1, "bbbbbbbb-2": 0 });
+  assert.deepEqual(of([one], [{ index: 0, name: "CF: My tests", cwd: "/w" }]), { "aaaaaaaa-1": 0 });
+});
+
 function mockVscodeFor(mock, { notify = "needs" } = {}) {
   const seen = {
     commands: new Map(),

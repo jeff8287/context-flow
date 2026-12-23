@@ -1287,7 +1287,7 @@ test("where the Codex app has no projects, the folders the sessions worked in st
       const named = whole.sessions.filter((one) => one.origin !== "subagent" && one.origin !== "side" && one.counts.prompts + one.counts.answers + one.counts.changes > 0);
       assert.ok(named.length > 0 && heads.madeAt > 0);
       assert.deepEqual(heads.sessions.map((one) => [one.id, one.client, one.title, one.activity, one.updatedAt]), named.map((one) => [one.id, one.client, one.title, one.activity, one.updatedAt]));
-      assert.ok(heads.sessions.every((one) => Object.keys(one).every((key) => ["id", "client", "projectId", "title", "activity", "needs", "updatedAt", "orca"].includes(key))));
+      assert.ok(heads.sessions.every((one) => Object.keys(one).every((key) => ["id", "client", "projectId", "title", "activity", "needs", "updatedAt", "orca", "cwd"].includes(key))));
       assert.equal((await fetch(at + "/api/sessions?project=none-such")).status, 404);
     } finally {
       await served.close();

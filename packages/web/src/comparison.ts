@@ -49,7 +49,7 @@ function makePanel() {
 
 function fillPicker(pinned: string) {
   if (!select) return;
-  const nearby = [...state.sessions.values()].filter((session) => session.id !== pinned && top(session))
+  const nearby = [...state.sessions.values()].filter((session) => session.id !== pinned && top(session) && !session.hidden)
     .sort((a, b) => Number(b.activity === "running") - Number(a.activity === "running") || b.updatedAt - a.updatedAt);
   const names = new Map((state.snap?.projects ?? []).map((project) => [project.id, projName(project)]));
   const choices = nearby.map((session) => [session.id, [names.get(session.projectId ?? ""), session.title].filter(Boolean).join(" · ")]);

@@ -39,7 +39,7 @@ export function watchRecords(heard: (change: Changed) => void): Watch {
     { where: "live", dir: antigravityHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
     { where: "live", dir: agyHome(), keep: (name) => name === "conversation_summaries.db" || name === "conversation_summaries.db-wal" },
     // of this tool's own folder only what says a piece moved: its log is written by the server itself
-    { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "conclusions.json" || name === "pending" || name.startsWith("pending" + sep) },
+    { where: "flow", dir: flow, keep: (name) => name === "transfers.jsonl" || name === "conclusions.json" || name === "marks.json" || name === "pending" || name.startsWith("pending" + sep) },
   ];
   const open = new Map<string, FSWatcher>();
   const attach = () => {

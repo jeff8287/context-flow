@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ItemHead, Overlap, Session } from "../../core/src/model.ts";
 import { atOnceOf, noticeLine, noticesOf } from "../src/notice.ts";
-import { apartGroups, apartOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
+import { apartGroups, apartOf, clearOf, GAP, GG, GX, H, NAME, W, ZP, ZX, ZY, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Spot, type Zone } from "../src/place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Rect } from "../src/route.ts";
 import type { Flow, Share } from "../src/state.ts";
 
@@ -290,4 +290,23 @@ test("two sessions change a file at once while the last change of it is fresh an
   assert.equal(noticeLine(told[0]), "같은 파일을 다른 세션도 고치고 있습니다 · cleanup.py · ‘batch’");
   // read once more, the stretch going on: nothing more to tell
   assert.deepEqual(noticesOf({ ...after, overlaps }, { ...after, madeAt: at + minute }).filter((one) => one.kind === "same-file"), []);
+});
+
+test("tiles let go together on top of others all go the same way, by the least that takes them off, and not at all when they lie on none", () => {
+  const step = 22;
+  const others = [{ x: 0, y: 0 }, { x: 0, y: 100 }];
+  assert.deepEqual(clearOf([{ x: W + 10, y: 0 }], others, step), { x: 0, y: 0 });
+  const pair = [{ x: 30, y: 10 }, { x: 30 + W + 20, y: 130 }]; // the first lies on two, the second on none
+  const by = clearOf(pair, others, step);
+  const off = (tile: Spot) => others.every((at) => Math.abs(tile.x + by.x - at.x) >= W + 10 || Math.abs(tile.y + by.y - at.y) >= H + 10);
+  assert.ok(pair.every(off) && (by.x !== 0 || by.y !== 0));
+  assert.deepEqual([Math.abs(by.x) % step, Math.abs(by.y) % step], [0, 0]);
+  // no nearer place would do
+  for (let dx = -10; dx <= 10; dx += 1) for (let dy = -10; dy <= 10; dy += 1) {
+    if (Math.hypot(dx, dy) * step >= Math.hypot(by.x, by.y)) continue;
+    assert.ok(pair.some((tile) => others.some((at) => Math.abs(tile.x + dx * step - at.x) < W + 10 && Math.abs(tile.y + dy * step - at.y) < H + 10)));
+  }
+  // nowhere within reach: they stay where they were let go
+  const wall = Array.from({ length: 40 }, (_, x) => Array.from({ length: 40 }, (_, y) => ({ x: (x - 20) * 100, y: (y - 20) * 60 }))).flat();
+  assert.deepEqual(clearOf([{ x: 0, y: 0 }], wall, step), { x: 0, y: 0 });
 });

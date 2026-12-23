@@ -40,6 +40,10 @@ export function shownFirst<T extends Listed>(sessions: T[], kept: (id: string) =
   return { first: sorted.filter((session) => first.has(session)), rest };
 }
 
+/** Whether a session is found by a word typed (made plain already): by the name it is shown by, or, when that is one
+ *  the person gave it, by the one its client gave it. */
+export const calledBy = (session: Listed, typed: string) => plain(session.title + "\n" + (session.given ?? "")).includes(typed);
+
 /** Words as they are compared in a box. A Korean name read from a folder on macOS may have its letters taken apart
  *  (NFD) while the same name typed has them whole (NFC): both are made whole. */
 export const plain = (text: string) => text.normalize("NFC").toLowerCase();

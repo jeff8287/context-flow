@@ -10,7 +10,7 @@
 // sent goes to a fork of that session as it stood before the request.
 // While the time drawer is open, the other sessions on it are listed folded over the talk, each with what it was
 // doing at the moment of the drawer's white line; one pressed is opened at that moment, and the one open folds away.
-import type { ClaudeClientStatus, Client, ConclusionView, FarLink, FollowUp, Item, Link, Project, Session, Step, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
+import type { ClaudeClientStatus, Client, ConclusionView, FarLink, FollowUp, HookState, Item, Link, Project, Session, Step, TraceStep, TurnEvent, Waiting } from "../../core/src/model.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -23,6 +23,7 @@ import { carries, onLanding, press, type Spec } from "./drag.ts";
 import { INLINE } from "./inline.ts";
 import { langFromPath, normalizeLang, parseDiff, tokenizeCode } from "./highlight.ts";
 import { doingWords } from "./lanework.ts";
+import { browsersOwn, copyText, menuPress, openMenu, placeOfMenu, type Choice } from "./menu.ts";
 import { renderMermaidSvg } from "./mermaid.ts";
 import { rowAt, topOf } from "./playhead.ts";
 import { act, afar, branchWords, call, CLIENT, clock, colorOf, day, el, flowLabel, h, HOOK_KIND, hookTrouble, ICON, keepBasket, KIND, LINK, many, owner, placeOf, post, projectOf, projectsOn, projName, state, stateWord, top, whose, type Held, type Span } from "./state.ts";
@@ -60,6 +61,8 @@ let forking = "";
 /** Each item now on the page, by its id: a piece is cut from its text. */
 const texts = new Map<string, Said>();
 let endAnswer: Said | undefined;
+/** The session whose talk is on the page, read to its end (empty while one is being read). */
+let readTo = "";
 /** A stretch of the open talk that was said and then taken back, and the request it is shown before. */
 interface Left { before: string | null; items: Said[] }
 /** Those of the talk that is open, and the ids of what is in them. */
@@ -876,35 +879,188 @@ const summarizing = new Set<string>();
 /** The button that has a Codex or Claude Code session's agent write a summary of its talk so far, kept in the basket as
  *  a piece to be handed on. The server asks it on a copy of the session that is not kept, with nothing to change
  *  anything with. */
+/** Have a session's agent write the summary and put it in the basket, from wherever it was asked. Says what went wrong. */
+export async function summarize(session: Session): Promise<string | void> {
+  if (summarizing.has(session.id)) return "이 세션은 요약하는 중입니다";
+  summarizing.add(session.id);
+  const set = () => {
+    // the head may have been drawn again meanwhile: its button is the one to set right
+    const now = pane().querySelector<HTMLButtonElement>(".sum-act");
+    if (!now || state.open !== session.id) return;
+    now.disabled = summarizing.has(session.id);
+    now.textContent = now.disabled ? "요약하는 중…" : "요약 담기";
+  };
+  set();
+  const where = placeOf(session.id); // (it takes a while: by then its project may be off the map)
+  try {
+    const { summary } = await post<{ summary: { id: string; itemId: string; text: string; kind: Held["kind"] } }>("/api/summary", { project: state.snap!.project.id, session: session.id });
+    put({ sessionId: session.id, itemId: summary.itemId, start: 0, end: 0, text: summary.text, kind: summary.kind, where, summary: summary.id });
+  } catch (error) {
+    return (error as Error).message;
+  } finally {
+    summarizing.delete(session.id);
+    set();
+  }
+}
+
 function summaryButton(session: Session): HTMLElement {
   const button = h("button", "chip-btn sum-act", summarizing.has(session.id) ? "요약하는 중…" : "요약 담기");
   button.type = "button";
   button.disabled = summarizing.has(session.id);
   button.title = "이 세션의 사본에서 에이전트에게 지금까지의 요약을 받아 바구니에 담습니다. 사본은 남지 않고, 에이전트는 파일을 고치거나 명령으로 무엇을 바꿀 수 없습니다";
   button.onclick = async () => {
-    summarizing.add(session.id);
-    button.disabled = true;
-    button.textContent = "요약하는 중…";
-    try {
-      const { summary } = await post<{ summary: { id: string; itemId: string; text: string; kind: Held["kind"] } }>("/api/summary", { project: state.snap!.project.id, session: session.id });
-      put({ sessionId: session.id, itemId: summary.itemId, start: 0, end: 0, text: summary.text, kind: summary.kind, where: placeOf(session.id), summary: summary.id });
-    } catch (error) {
-      if (state.open === session.id) part("talk")?.append(h("div", "turn-error", "요약하지 못했습니다: " + (error as Error).message));
-    } finally {
-      summarizing.delete(session.id);
-      // the head may have been drawn again meanwhile: its button is the one to set right
-      const now = pane().querySelector<HTMLButtonElement>(".sum-act");
-      if (now && state.open === session.id) {
-        now.disabled = false;
-        now.textContent = "요약 담기";
-      }
-    }
+    const wrong = await summarize(session);
+    if (wrong && state.open === session.id) part("talk")?.append(h("div", "turn-error", "요약하지 못했습니다: " + wrong));
   };
   return button;
 }
 
+/** The whole of what was said: the page has only the beginning of a long one. */
+async function wholeText(item: Said): Promise<string> {
+  const all = item.more ? await call<Item>("/api/item?id=" + encodeURIComponent(item.id)) : item;
+  return item.kind === "prompt" ? typedPart(all.text) : all.text;
+}
+
+/** The menu of something said in the talk: what its own buttons do (they stand over it while the pointer is on it),
+ *  its words copied whole, and the way it went. Over text that was chosen, in the box and on a link the browser's own
+ *  menu comes. */
+function sayMenu(event: MouseEvent) {
+  const node = (event.target as Element).closest?.<HTMLElement>("[data-item]");
+  const item = node ? texts.get(node.dataset.item!) : undefined;
+  if (!node || !item || browsersOwn(event, true)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const LONGER: Record<string, string> = { grab: "조각으로 담기", "fork-after": "여기서 포크하기…", "comparison-queue": "옆 창의 다음 말에 걸기" };
+  // (the talk may be laid out anew while the menu is open: the button is looked for again when it is chosen)
+  const own = [...node.querySelectorAll<HTMLButtonElement>(".acts > button")].filter((button) => !button.hidden).map((button): Choice => {
+    const kind = button.className.split(" ")[0];
+    const label = button.textContent ?? "";
+    return {
+      label: LONGER[kind] ?? (label === "고쳐 보내기" ? "고쳐 보내기…" : label),
+      why: button.getAttribute("aria-disabled") === "true" || button.disabled ? button.title || "지금은 할 수 없습니다" : undefined,
+      run: () => {
+        const now = [...pane().querySelectorAll<HTMLButtonElement>('[data-item="' + CSS.escape(item.id) + '"] .acts > button')];
+        (now.find((one) => one.classList.contains(kind) && one.textContent === label) ?? button).click();
+      },
+    };
+  });
+  const order = ["조각으로 담기", "옆 창의 다음 말에 걸기"];
+  const keeps = own.filter((one) => order.includes(one.label)).sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const whole = { sessionId: item.sessionId, itemId: item.id, start: 0, end: wholeLength(item) };
+  openMenu(placeOfMenu(event), "", [
+    keeps.length ? keeps : [{ label: "조각으로 담기", run: () => hold(item.id, 0, wholeLength(item)) }],
+    own.filter((one) => !order.includes(one.label)),
+    [
+      { label: item.kind === "change" ? "바뀐 내용 복사" : "글 복사", run: () => void wholeText(item).then(copyText).catch((error: Error) => act.tell("복사하지 못했습니다", error.message)) },
+      item.kind !== "change" && !leftIds.has(item.id) && { label: "이 말이 오간 길 보기", run: () => act.openTrace(whole, item.text.slice(0, 600)) },
+    ],
+  ]);
+}
+
+/** The pieces that would be given to other sessions now: the ones attached to what is said next, or else all that are
+ *  kept in the basket. */
+export function toGive(): Held[] {
+  const attached = state.basket.filter((piece) => state.attached.has(piece.id));
+  return attached.length ? attached : state.basket;
+}
+
+/** Set the kept pieces to wait for the next thing said to each of these sessions. A session is not given its own
+ *  words, nor a piece that waits for it already. undo: takes back what was set; says what could not be. */
+export async function giveTo(ids: string[]): Promise<{ given: string[]; trouble: string[]; undo: () => Promise<string | void> }> {
+  const pieces = toGive();
+  const attached = [...state.attached];
+  const set: { session: string; id: string }[] = [];
+  const given: string[] = [];
+  const trouble: string[] = [];
+  const already: string[] = [];
+  // (what goes where is settled before the first of them goes: another project may be put on the map meanwhile)
+  const project = state.snap!.project.id;
+  const waits = (id: string, piece: Held) => state.snap!.waiting.some(({ from, to }) => to.sessionId === id && from.itemId === piece.itemId && from.start === piece.start && from.end === piece.end && from.summary === piece.summary);
+  const jobs = ids.flatMap((id) => {
+    const session = state.sessions.get(id);
+    const own = pieces.filter((piece) => piece.left || home(piece.sessionId) !== id);
+    const going = own.filter((piece) => !waits(id, piece));
+    if (session && own.length && !going.length) already.push("‘" + flat(session.title, 24) + "’ 세션에는 이미 걸려 있습니다");
+    return session && going.length ? [{ id, session, going: going.map(wire) }] : [];
+  });
+  for (const { id, session, going } of jobs) {
+    try {
+      const { queued, hook } = await post<{ queued: string[]; hook: HookState }>("/api/queue", { project, session: id, pieces: going });
+      for (const one of queued) set.push({ session: id, id: one });
+      given.push(id);
+      if (state.sessions.has(id)) state.on.add(id);
+      const why = hookTrouble(session.client, hook, false);
+      if (why && !trouble.includes(why)) trouble.push(why);
+    } catch (error) {
+      trouble.push("‘" + flat(session.title, 24) + "’: " + (error as Error).message);
+    }
+  }
+  if (given.length) {
+    for (const piece of pieces) if (state.sessions.has(piece.sessionId)) state.on.add(home(piece.sessionId)); // so that the lines of what waits are on the map
+    state.attached.clear();
+    drawBasket();
+    tune();
+    await act.refresh();
+  }
+  // (what went wrong comes first: the first of these may be all that is said)
+  return { given, trouble: [...trouble, ...already], undo: async () => {
+    let gone = 0; // (not waiting any more: it went with something said to the session since, or was taken back there)
+    let wrong = "";
+    for (const one of set) await post<{ ok: boolean }>("/api/queue/cancel", one).then(({ ok }) => { if (!ok) gone += 1; }, (error: Error) => { wrong = error.message; });
+    if (!wrong) {
+      // what had been attached to the next thing said in the open talk is attached to it again
+      for (const id of attached) if (state.basket.some((piece) => piece.id === id)) state.attached.add(id);
+      drawBasket();
+      tune();
+    }
+    await act.refresh();
+    return wrong || (gone ? "조각 " + gone + "개는 그사이 그 세션에 갔거나 이미 취소되었습니다" : undefined);
+  } };
+}
+
+/** Open a session's talk with its composer set to fork it from its end. Says what stands in the way. */
+export async function forkEnd(id: string): Promise<string | void> {
+  if (state.open !== id) return "이 세션의 대화가 열려 있지 않습니다";
+  if (state.tab !== "talk") state.tab = "talk";
+  await drawChat(id, undefined, true);
+  // (its talk may still be on its way from the server: what it ends with is not known before)
+  for (let waited = 0; readTo !== id && state.open === id && waited < 10_000; waited += 80) await new Promise((resolve) => window.setTimeout(resolve, 80));
+  const session = state.sessions.get(id);
+  if (!session || state.open !== id) return "이 세션의 대화가 열려 있지 않습니다";
+  if (readTo !== id) return "대화를 아직 읽지 못했습니다. 잠시 뒤 다시 해 주세요";
+  const why = forkBlocked(session, endAnswer);
+  if (why) return why;
+  pane().querySelector<HTMLButtonElement>(".chat-head .fork-end")?.click();
+}
+
+/** Say something to a session, whether or not its talk is open: at once, or, while it is at work, once its turn has
+ *  ended. turn: the turn that began, when it went at once. */
+export async function sayTo(session: Pick<Session, "id" | "activity"> & { inOrca?: Session["inOrca"] }, project: string, text: string): Promise<{ turn?: string }> {
+  const { id } = session;
+  if (submitting.has(id)) throw new Error("앞서 보낸 말을 준비하는 중입니다");
+  const here = state.sessions.get(id) ?? session;
+  const payload = { project, session: id, text, pieces: [], ...(here.inOrca && !throughOrca(here) ? { via: "own" } : {}) };
+  const later = async () => {
+    const { followUp } = await post<{ followUp: FollowUp }>("/api/follow-up", payload);
+    followUps.set(id, followUp);
+    return {};
+  };
+  if (live?.session === id || session.activity === "running") return later();
+  try {
+    return { turn: (await post<{ turn: string }>("/api/send", payload)).turn };
+  } catch (error) {
+    // (it has begun to work since the records were last read)
+    if (/다른 곳에서 작업 중|답하는 중/.test((error as Error).message)) return later();
+    throw error;
+  }
+}
+
+/** A talk that shows a session something was just said to from elsewhere takes up its turn, or what waits for it. */
+export function saidElsewhere(id: string) { if (state.open === id) void rejoin(id); }
+
 /** The button that follows the selection: shown only over text a piece can be cut from. */
 function watchSelection() {
+  pane().addEventListener("contextmenu", sayMenu);
   const pick = el<HTMLElement>("pick");
   appendComparisonButton(pick, "pick-compare");
   const compare = el<HTMLButtonElement>("pick-compare");
@@ -927,7 +1083,7 @@ function watchSelection() {
   carries(el<HTMLElement>("pick-hold"), picked);
   pane().addEventListener("mousedown", (event) => {
     const selection = document.getSelection();
-    if (!chosen || state.bundle || event.button !== 0 || !selection || selection.isCollapsed || !selection.rangeCount) return;
+    if (!chosen || state.bundle || event.button !== 0 || menuPress(event) || !selection || selection.isCollapsed || !selection.rangeCount) return;
     if ((event.target as HTMLElement).closest("button, summary, textarea, a")) return;
     const inside = [...selection.getRangeAt(0).getClientRects()].some((box) => event.clientX >= box.left - 1 && event.clientX <= box.right + 1 && event.clientY >= box.top - 1 && event.clientY <= box.bottom + 1);
     if (!inside) return;
@@ -1016,11 +1172,10 @@ function ties(session: Session): HTMLElement {
     for (const member of one.members) if (member.sessionId !== session.id) box.append(chip("=", "같은 요청", member.sessionId, member.itemId));
   }
   // sessions that changed the same files: one button that puts them on the map, where the tie is drawn
-  const shares = state.graph.shares.filter((share) => share.a === session.id || share.b === session.id);
-  if (shares.length) {
-    const others = shares.map((share) => (share.a === session.id ? share.b : share.a));
+  const others = state.graph.shares.filter((share) => share.a === session.id || share.b === session.id).map((share) => (share.a === session.id ? share.b : share.a)).filter((id) => !state.sessions.get(id)?.hidden);
+  if (others.length) {
     const made = h("button", "tie-chip");
-    made.append("≈ 같은 파일을 고친 세션", h("b", "", String(shares.length)));
+    made.append("≈ 같은 파일을 고친 세션", h("b", "", String(others.length)));
     made.title = "지도에 올립니다: " + others.map(name).join(", ");
     made.onclick = () => { others.forEach((id) => state.on.add(id)); act.render(); };
     box.append(made);
@@ -2102,7 +2257,7 @@ function drawModels(session: Session) {
 /** The sessions Orca holds that are to be spoken to from here all the same, not by way of Orca. */
 const sendOwn = new Set<string>();
 /** Whether what is said next to a session goes by way of Orca. A request said again goes to a fork, which is this tool's to make. */
-const throughOrca = (session: Session) => Boolean(session.inOrca) && !state.bundle && !sendOwn.has(session.id) && redo?.session !== session.id;
+const throughOrca = (session: Pick<Session, "id"> & { inOrca?: Session["inOrca"] }) => Boolean(session.inOrca) && !state.bundle && !sendOwn.has(session.id) && redo?.session !== session.id;
 
 /** Ask the server what a client offers, unless that is known (then: done is not called); a while after it was told
  *  there is none, it is asked again. done: called once the answer is in. */
@@ -4006,6 +4161,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     wantModel = "";
     dropRedo();
     endAnswer = undefined;
+    readTo = "";
     opening = true;
     wholeOf = "";
     firstOf = { session: "", item: "" };
@@ -4105,6 +4261,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
     if (reading && picking()) return later();
     const keep = reading ? keepView(body) : null;
     fill(body, session, items, wholeOf === id, focus, span, atTop);
+    readTo = id;
     keep?.();
     tune();
     void rejoin(id);

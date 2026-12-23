@@ -151,9 +151,10 @@ async function empty(): Promise<[number, number]> {
   return spot;
 }
 let taken = 0;
-/** Takes a picture of the screen as it is, with the pointer resting on an empty part of the map. */
-async function shot(name: string, settle = 600) {
-  await page.move(await empty());
+/** Takes a picture of the screen as it is, with the pointer resting on an empty part of the map (or, with no rest,
+ *  where it is). */
+async function shot(name: string, settle = 600, rest = true) {
+  if (rest) await page.move(await empty());
   await sleep(settle);
   await page.shot(join(OUT, name + ".png"));
   taken += 1;
@@ -190,6 +191,28 @@ try {
   await goto("seat-api", 6);
   await note("목록", "[...document.querySelectorAll('#list .ph .ph-name, #list .group')].map((one) => one.textContent.trim().replace(/\\s+/g, ' ')).join(', ')");
   await shot("01-map", 900);
+
+  // the menu of a session, and three sessions picked at once (USAGE.md)
+  const title = (name: string) => "#list .row[data-id=\"" + SESSIONS[name].id + "\"] .row-title";
+  /** Presses a place with a button of the mouse, with a key held (4 is the Mac's Command, 2 is Ctrl). */
+  const mouse = async (selector: string, button: "left" | "right", modifiers = 0) => {
+    const spot = await page.at(selector);
+    if (!spot) throw new Error("화면에 없습니다: " + selector);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.send("Input.dispatchMouseEvent", { type, x: spot[0], y: spot[1], button, buttons: type === "mousePressed" ? (button === "right" ? 2 : 1) : 0, clickCount: 1, modifiers });
+    }
+    await sleep(300);
+  };
+  await mouse(title("fix"), "right");
+  await page.wait("document.querySelectorAll('#menu .menu-row').length > 5", "세션의 메뉴가 뜨지 않았습니다");
+  await shot("60-session-menu", 900, false); // an open menu leaves no empty map to rest on
+  await page.key("Escape", 27);
+  for (const name of ["cause", "fix", "tests"]) await mouse(title(name), "left", process.platform === "darwin" ? 4 : 2);
+  await page.wait("document.querySelectorAll('#world .tile.picked').length === 3 && !document.getElementById('pick-bar').hidden", "세 세션이 골라지지 않았습니다");
+  await shot("61-picked", 900);
+  await page.key("Escape", 27);
+  await page.wait("document.getElementById('pick-bar').hidden", "고르기가 풀리지 않았습니다");
+
   await open("dedupe");
   await shot("23-waiting");
 

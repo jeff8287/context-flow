@@ -18,9 +18,12 @@
 // (turns.ts says which turn); the further in, the more dots there is room for, and the more the lines come apart.
 import * as d3 from "d3";
 import type { Link, Session, Waiting } from "../../core/src/model.ts";
-import { apartGroups, apartOf, GX, GY, H, W, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
+import { apartGroups, apartOf, clearOf, GX, GY, H, W, layout, orcaOfFolder, placeZones, planZones, untied, zoneOrder, type Frame, type Plan, type Spot, type Zone } from "./place.ts";
 import { behind, drawn, field, restsOn, rounded, route, sampled, type Field, type Rect, type Way } from "./route.ts";
 import { isApart, openApart } from "./apart.ts";
+import { menuPress } from "./menu.ts";
+import { meets, partOf, pickMore } from "./pick.ts";
+import { clearPicked, isPicked, markPicked, pressed, setPicked } from "./picks.ts";
 import { act, ago, branchWords, CLIENT, colorOf, el, flowLabel, h, ICON, many, orcaWords, owner, projectOf, projectsOn, projName, quietFor, state, stateWord, tops, type Flow, type Share } from "./state.ts";
 import { dotsOf, flowTurns, turnsBySession, turnsWithLines, type Dot, type Turn } from "./turns.ts";
 
@@ -36,6 +39,12 @@ const shiftOf = (id: string): Spot => shifts.get(zoneOf.get(id) ?? "") ?? { x: 0
 /** Whether a tile is the only one of its project on a map of several: its part of the map is then the tile itself,
  *  and there is nowhere within it to move the tile to. A press on it moves the map, as a press beside it would. */
 const lone = (id: string) => shifts.size > 0 && [...zoneOf.values()].filter((zone) => zone === zoneOf.get(id)).length === 1;
+/** The tiles that go along when this one is dragged: it alone, or, when it is one of several that are picked, all of
+ *  those that stand in its own part of the map. */
+const along = (id: string): string[] => (isPicked(id) ? [...placed.keys()].filter((one) => one === id || (isPicked(one) && state.on.has(one) && zoneOf.get(one) === zoneOf.get(id))) : [id]);
+/** Whether a tile cannot be moved within its part of the map: it is alone there, or all that stand there would go
+ *  along (the part keeps its upper left corner, so nothing would be seen to move). */
+const fixed = (id: string) => lone(id) || (shifts.size > 0 && along(id).length === [...zoneOf.values()].filter((zone) => zone === zoneOf.get(id)).length);
 /** How the picture is set out, and for what it was worked out: it is worked out again when what is on the map or the window changes, not while a tile is dragged. */
 let planned: { key: string; plan: Plan } | null = null;
 /** The whole picture as last drawn, on the map. */
@@ -49,6 +58,8 @@ function inView(): boolean {
 }
 /** The tile being dragged, and when one was last let go (the press that moved a tile does not also open its talk). */
 let moving: string | null = null;
+/** All the tiles that go with it. */
+let going = new Set<string>();
 let movedAt = 0;
 const SNAP = 11; // half the board's dot grid
 /** How far the frame round sessions given the same request stands off their tiles: with its name on its edge, it
@@ -57,27 +68,15 @@ const SAME_PAD = 7;
 /** Where each tile now on the map stands, as last drawn. */
 let placed = new Map<string, Spot>();
 
-/** A tile let go on top of another is moved to the nearest place where it lies on none. */
-function settle(id: string) {
-  const spot = pins.get(id);
-  if (!spot) return;
-  // (with several projects on the map: among the tiles of its own project, by their places within that project's part)
-  const off = shiftOf(id);
-  const others = [...placed].filter(([other]) => other !== id && zoneOf.get(other) === zoneOf.get(id)).map(([, at]) => ({ x: at.x - off.x, y: at.y - off.y }));
-  const hits = (x: number, y: number) => others.some((at) => x < at.x + W + 10 && at.x < x + W + 10 && y < at.y + H + 10 && at.y < y + H + 10);
-  if (!hits(spot.x, spot.y)) return;
-  let best: Spot | null = null;
-  let least = Infinity;
-  for (let dx = -30; dx <= 30; dx += 1) {
-    for (let dy = -30; dy <= 30; dy += 1) {
-      const far = Math.hypot(dx, dy);
-      if (far >= least) continue;
-      const x = spot.x + dx * SNAP * 2;
-      const y = spot.y + dy * SNAP * 2;
-      if (!hits(x, y)) { best = { x, y }; least = far; }
-    }
-  }
-  if (best) pins.set(id, best);
+/** Tiles let go on top of others are moved, all by the same way, to the nearest place where they lie on none. */
+function settle(ids: string[]) {
+  const spots = ids.map((id) => pins.get(id)).filter((spot): spot is Spot => Boolean(spot));
+  if (!spots.length) return;
+  // (with several projects on the map: among the tiles of their own project, by their places within that project's part)
+  const off = shiftOf(ids[0]);
+  const others = [...placed].filter(([other]) => !ids.includes(other) && zoneOf.get(other) === zoneOf.get(ids[0])).map(([, at]) => ({ x: at.x - off.x, y: at.y - off.y }));
+  const by = clearOf(spots, others, SNAP * 2);
+  if (by.x || by.y) ids.forEach((id) => { const spot = pins.get(id); if (spot) pins.set(id, { x: spot.x + by.x, y: spot.y + by.y }); });
 }
 
 function readPins(project: string) {
@@ -141,7 +140,7 @@ export function focusMap(id: string | null) {
 }
 
 let resting = 0;
-function hidePeek() {
+export function hidePeek() {
   clearTimeout(resting);
   el<HTMLElement>("peek").hidden = true;
 }
@@ -315,7 +314,8 @@ export function drawMap() {
   hidePeek();
   svg.selectAll("*").remove();
   if (!zoom) {
-    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 3.2]).on("zoom", (event) => {
+    // (a press that slips a little is a click still, as it is where a tile is taken hold of)
+    zoom = d3.zoom<HTMLElement, unknown>().scaleExtent([0.35, 3.2]).clickDistance(5).on("zoom", (event) => {
       hidePeek();
       world.style.transform = "translate(" + event.transform.x + "px," + event.transform.y + "px) scale(" + event.transform.k + ")";
       world.style.setProperty("--k", String(event.transform.k)); // letters are sized against it, to stay the same on the screen
@@ -333,11 +333,19 @@ export function drawMap() {
     });
     // a press on a tile moves that tile, not the map (the wheel still zooms over it)
     zoom.filter((event) => {
-      if ((event.ctrlKey && event.type !== "wheel") || event.button) return false;
+      // (with Shift held, a press draws a frame round the tiles to be picked: sweep, below)
+      if (((event.ctrlKey || event.shiftKey) && event.type !== "wheel") || event.button) return false;
       const tile = event.type === "wheel" ? null : (event.target as Element).closest?.<HTMLElement>(".tile");
-      return !tile || lone(tile.dataset.id ?? "");
+      return !tile || fixed(tile.dataset.id ?? "");
     });
     d3.select(host).call(zoom).on("dblclick.zoom", null);
+    host.addEventListener("pointerdown", sweep);
+    host.addEventListener("mousedown", (event) => { if (event.shiftKey) event.preventDefault(); }, true); // no text is chosen with it
+    host.addEventListener("click", (event) => {
+      // a press on the map beside everything on it lets go of what is picked
+      if (pressesOther(event) || (event.target as Element).closest(".tile, .pill, .zone-name, .same-name, path.press")) return;
+      clearPicked();
+    });
   }
   if (!sessions.length) { shown = ""; return; }
   const ids = new Set(sessions.map((session) => session.id));
@@ -906,6 +914,7 @@ export function drawMap() {
     if (needsCount) name.append(h("b", "zone-badge needs", "허용 " + needsCount));
     if (waitingCount) name.append(h("b", "zone-badge wait", "답 기다림 " + waitingCount));
     if (runningCount) name.append(h("b", "zone-badge live", "작업 " + runningCount));
+    name.dataset.project = one.id;
     name.onclick = () => act.focusZone(one.id);
     name.style.left = frame.x + 16 + "px";
     name.style.top = frame.y + "px";
@@ -931,6 +940,7 @@ export function drawMap() {
     const shown = state.open === session.id || state.comparison?.beside === session.id || isApart(session.id);
     const tile = h("button", "tile " + session.activity + (shown ? " open" : ""));
     tile.dataset.id = session.id;
+    markPicked(tile);
     tile.style.left = spot.x + "px";
     tile.style.top = spot.y + "px";
     tile.style.setProperty("--c", colorOf(session.id));
@@ -1022,7 +1032,7 @@ export function drawMap() {
       chip.onclick = (event) => { event.stopPropagation(); act.openEdge(session.id, null); };
       marks.append(chip);
     }
-    const off = [...(state.graph.near.get(session.id) ?? [])].filter((id) => !state.on.has(id));
+    const off = [...(state.graph.near.get(session.id) ?? [])].filter((id) => !state.on.has(id) && !state.sessions.get(id)?.hidden);
     // a conclusion this session took in that the person has since said another takes the place of, and the new one it has not
     const stale = (state.snap!.conclusions ?? []).filter((one) => !one.replacedBy && one.old.includes(session.id));
     if (stale.length) {
@@ -1086,13 +1096,14 @@ export function drawMap() {
       });
       tile.append(column);
     }
-    if (moving === session.id) tile.classList.add("moving");
+    if (moving && going.has(session.id)) tile.classList.add("moving");
     tile.onpointerdown = (event) => grab(event, session.id, spot);
     tile.onclick = (event) => {
       if (Date.now() - movedAt < 350) return;
       hidePeek();
-      // with ⌘ or Ctrl held: in a window of its own beside the tile, the talk that is open left as it is
-      if ((event.metaKey || event.ctrlKey) && openApart(session.id)) return;
+      // with ⌘ or Shift held it is picked; with ⌥ or Alt, opened in a window of its own, the talk that is open left as it is
+      const how = pressed(event, session.id, "map");
+      if (!how || (how === "window" && openApart(session.id))) return;
       act.openChat(session.id);
     };
     tile.onpointerenter = () => { if (moving) return; act.hover(session.id); if (Date.now() > state.calm) peek(session, tile); };
@@ -1105,13 +1116,77 @@ export function drawMap() {
     shown = key;
   }
   markTrace();
-  if (moving) focusMap(moving); // the tile under the hand, and its lines, stay lit while everything is drawn again
+  if (moving && going.size < 2) focusMap(moving); // the tile under the hand, and its lines, stay lit while everything is drawn again
+}
+
+/** Whether a press was meant for something else than opening or letting go: keys that pick are held. */
+const pressesOther = (event: MouseEvent) => event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+
+/** Shift held, a press that is dragged over the map draws a frame, and the tiles it touches are picked as well as what
+ *  was picked before. Escape gives it up. The corner where it began stays where it is on the map while the wheel zooms. */
+function sweep(event: PointerEvent) {
+  if (event.button !== 0 || !event.shiftKey || menuPress(event)) return;
+  const host = el<HTMLElement>("map");
+  const at = (x: number, y: number) => { const box = host.getBoundingClientRect(); return d3.zoomTransform(host).invert([x - box.left, y - box.top]); };
+  const [x0, y0] = at(event.clientX, event.clientY);
+  const before = state.picked;
+  let frame: HTMLElement | null = null;
+  let touched = "";
+  const move = (now: PointerEvent) => {
+    if (!frame) {
+      if (Math.hypot(now.clientX - event.clientX, now.clientY - event.clientY) < 5) return;
+      frame = h("div");
+      frame.id = "sweep";
+      host.append(frame);
+      host.setPointerCapture(event.pointerId); // (the tiles are made anew while it goes on; the map is not)
+      hidePeek();
+      act.hover(null);
+    }
+    const [x1, y1] = at(now.clientX, now.clientY);
+    const part = partOf(x0, y0, x1, y1);
+    const view = d3.zoomTransform(host);
+    frame.style.left = view.applyX(part.left) + "px";
+    frame.style.top = view.applyY(part.top) + "px";
+    frame.style.width = (part.right - part.left) * view.k + "px";
+    frame.style.height = (part.bottom - part.top) * view.k + "px";
+    const under = [...placed].filter(([id, spot]) => state.on.has(id) && meets(part, { left: spot.x, top: spot.y, right: spot.x + W, bottom: spot.y + H })).map(([id]) => id);
+    if (under.join() === touched) return;
+    touched = under.join();
+    setPicked(pickMore(before, under));
+  };
+  const key = (now: KeyboardEvent) => {
+    if (now.key !== "Escape" || !frame) return;
+    now.preventDefault();
+    now.stopImmediatePropagation();
+    setPicked(before);
+    // (the button is still down: when it is let go, end sees to it that this is no press on what lies there)
+    frame.remove();
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("keydown", key, true);
+  };
+  const end = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("keydown", key, true);
+    if (!frame) return;
+    frame.remove();
+    state.calm = Date.now() + 1500;
+    // the press that ends the frame is not also one on what lies under it
+    const eat = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault(); };
+    window.addEventListener("click", eat, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener("click", eat, true), 0);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  window.addEventListener("keydown", key, true);
 }
 
 /** A press on a tile that may turn into moving it: it does once the pointer has gone a little way. The tile follows
- *  the pointer, its lines with it, and stays where it is let go. */
+ *  the pointer, its lines with it, and stays where it is let go. One of several picked takes the others along. */
 function grab(event: PointerEvent, id: string, spot: Spot) {
-  if (event.button !== 0 || lone(id)) return;
+  if (event.button !== 0 || event.shiftKey || menuPress(event) || fixed(id)) return;
   const host = el<HTMLElement>("map");
   const x0 = event.clientX;
   const y0 = event.clientY;
@@ -1121,6 +1196,7 @@ function grab(event: PointerEvent, id: string, spot: Spot) {
   // The view goes with what is pushed, so that the tile stays under the hand and its neighbours stay where they were.
   const off = shiftOf(id);
   const home = { x: spot.x - off.x, y: spot.y - off.y };
+  const homes = new Map(along(id).map((one) => { const its = placed.get(one) ?? spot; return [one, { x: its.x - off.x, y: its.y - off.y }] as const; }));
   const pushed = { x: 0, y: 0 };
   const whole = inView(); // the whole picture could be seen when the tile was taken up
   const follow = () => {
@@ -1138,11 +1214,14 @@ function grab(event: PointerEvent, id: string, spot: Spot) {
     if (!moving) {
       if (Math.hypot(dx, dy) < 5) return;
       moving = id;
+      going = new Set(homes.keys());
       hidePeek();
       document.body.classList.add("moving");
     }
     const k = d3.zoomTransform(host).k;
-    pins.set(id, { x: Math.round((home.x + dx / k) / SNAP) * SNAP, y: Math.round((home.y + dy / k) / SNAP) * SNAP });
+    // the tile under the hand stands on the grid; the others keep how they stand to it
+    const by = { x: Math.round((home.x + dx / k) / SNAP) * SNAP - home.x, y: Math.round((home.y + dy / k) / SNAP) * SNAP - home.y };
+    for (const [one, its] of homes) pins.set(one, { x: its.x + by.x, y: its.y + by.y });
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawMap(); follow(); });
   };
   const up = () => {
@@ -1155,7 +1234,7 @@ function grab(event: PointerEvent, id: string, spot: Spot) {
     state.calm = movedAt + 1500; // the pointer rests on the tile it has just put down: no card pops up for that
     document.body.classList.remove("moving");
     cancelAnimationFrame(frame);
-    settle(id);
+    settle([...homes.keys()]);
     keepPins();
     drawMap();
     follow();

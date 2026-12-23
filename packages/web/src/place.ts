@@ -267,6 +267,22 @@ export function zoneOrder(zones: Zone[], flows: Flow[]): Zone[] {
   return zones.map((zone, at) => ({ zone, at })).filter(({ zone }) => zone.sessions.length).sort((a, b) => (gave.get(b.zone.id) ?? 0) - (gave.get(a.zone.id) ?? 0) || a.at - b.at).map(({ zone }) => zone);
 }
 
+/** How far these tiles are to be moved, all alike, so that none of them lies on one of the others: the least there is,
+ *  in steps of so many units. Nowhere when they lie on none, or when there is no room within reach. */
+export function clearOf(tiles: Spot[], others: Spot[], step: number, reach = 30): Spot {
+  const hits = (dx: number, dy: number) => tiles.some((one) => others.some((at) => one.x + dx < at.x + W + 10 && at.x < one.x + dx + W + 10 && one.y + dy < at.y + H + 10 && at.y < one.y + dy + H + 10));
+  if (!hits(0, 0)) return { x: 0, y: 0 };
+  let best: Spot = { x: 0, y: 0 };
+  let least = Infinity;
+  for (let dx = -reach; dx <= reach; dx += 1) {
+    for (let dy = -reach; dy <= reach; dy += 1) {
+      const far = Math.hypot(dx, dy);
+      if (far < least && !hits(dx * step, dy * step)) { best = { x: dx * step, y: dy * step }; least = far; }
+    }
+  }
+  return best;
+}
+
 /** The zones set out by a plan. pins: where tiles were put by hand, each a place within its own zone. apart: as for layout. */
 export function placeZones(zones: Zone[], flows: Flow[], shares: Share[], plan: Plan, pins: Map<string, Spot> = new Map(), laid?: Map<string, Map<string, Spot>>, apart: Map<string, Apart> = new Map()): Placed {
   const byId = new Map(zones.map((zone) => [zone.id, zone]));
