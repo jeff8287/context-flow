@@ -698,7 +698,7 @@ details.gone[open] > summary { border-bottom: 1px dashed var(--edge-strong); }
 .composer-option[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .composer-option > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-menu-status { padding: 6px 8px; color: var(--muted); font-size: 12px; }
-.untaken { display: grid; gap: 6px; }
+.untaken { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .untaken[hidden] { display: none; }
 .follow-up { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border: 1px solid var(--edge); border-radius: 8px; color: var(--muted); font-size: 12px; }
 .follow-up details { min-width: 0; flex: 1; }
