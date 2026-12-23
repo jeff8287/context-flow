@@ -245,6 +245,7 @@ export function startComparisonPane(): boolean {
   link = connected;
   shareBasket(connected.basket);
   state.drafts = connected.drafts;
+  state.untaken = connected.untaken;
   act.openChat = (id, item, span, atTop) => connected.open({ id, item, span, atTop });
   act.openEdge = (id) => connected.open({ id, tab: "context" });
   act.openElsewhere = (project, id, item, span) => connected.openElsewhere(project, { id, item, span });

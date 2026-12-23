@@ -244,6 +244,10 @@ if (sub === "agent" && cmd === "send") {
   console.log(JSON.stringify({ ok: true, result: { requestId: "req-123", sessionId: arg1, acceptedText: arg2.slice("--text=".length) } }));
   process.exit(0);
 }
+if (sub === "agent" && cmd === "wait" && process.env.CF_TEST_ORCA_BUSY) {
+  console.log(JSON.stringify({ ok: true, result: { status: "timed_out" } }));
+  process.exit(2);
+}
 if (sub === "agent" && cmd === "wait" && arg1 === "req-123") {
   const db = new DatabaseSync(join(process.env.CONTEXT_FLOW_ORCA_HOME, "agent-session-domain.db"));
   db.prepare("INSERT INTO journal_items(session_id, epoch, item_id, ordinal, sequence, hidden, kind, message_role, prompt, assistant_prose, payload_json) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, 1, ?)").run(
@@ -292,10 +296,17 @@ process.exit(1);
     });
 
     assert.equal(turn.events[0]?.t, "prompt");
-    assert.ok(events.some((e) => e.t === "step" && e.kind === "tool"));
+    assert.ok(events.some((e) => e.t === "step" && e.kind === "orca"));
     assert.ok(events.some((e) => e.t === "text" && e.d === "Orca 채팅에서 보낸 답장입니다."));
     assert.deepEqual(events.at(-1), { t: "done", ok: true });
+
+    // Orca is still at it when the wait is over: that is no failure, and nothing is said to have been answered
+    process.env.CF_TEST_ORCA_BUSY = "1";
+    const long = startTurn(session, "오래 걸리는 일");
+    await new Promise<void>((resolve) => { long.listen((e) => { if (e.t === "done") resolve(); }); });
+    assert.deepEqual(long.events.filter((e) => e.t !== "prompt").map((e) => (e.t === "step" ? e.kind : e.t === "done" ? e.ok : e.t)), ["orca", "tool", true]);
   } finally {
+    delete process.env.CF_TEST_ORCA_BUSY;
     if (prevHome === undefined) delete process.env.CONTEXT_FLOW_ORCA_HOME;
     else process.env.CONTEXT_FLOW_ORCA_HOME = prevHome;
     if (prevOrca === undefined) delete process.env.CONTEXT_FLOW_ORCA;

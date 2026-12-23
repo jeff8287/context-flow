@@ -490,6 +490,7 @@ export function connectApart(source: Window, pane: ComparisonPane, dock: (slot: 
   return {
     basket: { get: () => state.basket, set: (pieces) => { state.basket = pieces; }, keep: keepBasket },
     drafts: state.drafts,
+    untaken: state.untaken,
     otherSession: () => null,
     focus: () => { if (here()) raise(one); },
     minimize: () => {

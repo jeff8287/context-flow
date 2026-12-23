@@ -1,7 +1,7 @@
 // What the screen says became of what was said: on the card that follows one thing said to several, on a card for each
 // session, in the list, and at the foot of the talk. The stand-ins fail when they are asked to (demo/agent.ts).
 import assert from "node:assert/strict";
-import { HOLDING, SAID, eventually, idOf, onScreen, projectId, row, titleOf, type Screen } from "./screen.ts";
+import { HOLDING, SAID, eventually, idOf, onScreen, project, projectId, row, titleOf, type Screen } from "./screen.ts";
 
 const BOX = "#ask textarea";
 const REASON = "데모 에이전트의 한도에 닿았습니다";
@@ -154,4 +154,103 @@ onScreen("the button for what needs the person goes to each session that failed"
   }
   for (const name of ["docs", "ci"]) assert.ok(been.includes(titleOf(name)), "it went to " + been.join(", "));
   assert.equal(new Set(been).size, 3);
+});
+
+onScreen("a failure in a project that was taken off the map stands in the list all the same", async (screen) => {
+  await screen.open("seat-api");
+  // (after it is opened it reads the other projects ahead, once: this one is on the map then)
+  await eventually(async () => assert.deepEqual(await screen.ask(`["seat-web", "seat-ops"].map((name) => [...document.querySelectorAll("#list .ph")].some((one) => one.querySelector(".ph-name").textContent === name && /\\d/.test(one.querySelector(".ph-count")?.textContent ?? "")))`), [true, true]));
+  await elsewhere(screen, "docs", "한참 생각하고 바로 실패해 주세요");
+  await screen.showOnly("seat-web");
+  const mine = () => screen.says(project("seat-api") + " .row-bang");
+  assert.equal(await mine(), ""); // (the list knows nothing of its sessions)
+  await eventually(async () => assert.match(await screen.newestCard(), /보낸 말에 답하지 못했습니다/));
+  await eventually(async () => assert.equal(await mine(), "2")); // (the other one waits to be allowed something)
+});
+
+onScreen("a talk that a trace is drawn over is not looked at: what fails in it is told of, and stays marked until the trace is closed", async (screen) => {
+  await screen.open("seat-api");
+  await screen.openTalk("docs");
+  await elsewhere(screen, "docs", "한참 생각하고 도중에 실패해 주세요");
+  await screen.menuOf(SAID);
+  await screen.choose("이 말이 오간 길 보기");
+  await eventually(async () => assert.equal(await screen.says("#chat .chat-title h2"), "조각이 지나온 길"));
+  await eventually(async () => assert.match(await screen.newestCard(), /보낸 말에 답하지 못했습니다/));
+  await wait(500);
+  assert.match(await stateIn(screen, "docs"), /답하지 못함/);
+  await screen.press("#chat .chat-head .icon[title='따라가기 끝내기']");
+  await eventually(async () => assert.equal(await screen.says("#chat .talk .turn-error"), REASON));
+  await eventually(async () => assert.doesNotMatch(await stateIn(screen, "docs"), /답하지 못함/));
+});
+
+const COMPOSER = "#chat .composer textarea";
+const LEFT = "#chat .composer .untaken .follow-up";
+
+onScreen("words the session did not take stand over the box while something else is written, until they are put in it", async (screen) => {
+  await screen.open("seat-api");
+  await screen.openTalk("docs");
+  await screen.write(COMPOSER, "한참 생각하고 바로 실패해 주세요");
+  await screen.key("Enter", HOLDING.pick);
+  await screen.write(COMPOSER, "그 사이에 쓴 말");
+  await eventually(async () => assert.match(await screen.says(LEFT), /^보내지 못한 말 한참 생각하고 바로 실패해 주세요/));
+  assert.equal(await box(screen), "그 사이에 쓴 말");
+  await screen.key("Enter", HOLDING.pick);
+  await eventually(async () => assert.equal(await box(screen), ""));
+  // also when the talk was shut meanwhile
+  await screen.openTalk("ci");
+  await screen.openTalk("docs");
+  assert.match(await screen.says(LEFT), /^보내지 못한 말/);
+  assert.equal(await box(screen), "", "it is not put in the box by itself, where the next press would send it");
+  await screen.press(LEFT + " button", { saying: "입력칸에 넣기" });
+  assert.equal(await box(screen), "한참 생각하고 바로 실패해 주세요");
+  assert.equal(await screen.isThere(LEFT), false);
+});
+
+onScreen("words the session did not take are found in the window its talk was moved to meanwhile", async (screen) => {
+  await screen.open("seat-api");
+  await screen.openTalk("docs");
+  await screen.write(COMPOSER, "한참 생각하고 바로 실패해 주세요");
+  await screen.key("Enter", HOLDING.pick);
+  await screen.fromMenuOfRow("docs", "따로 뜨는 창으로 열기");
+  await eventually(async () => assert.equal(await screen.ask(`document.querySelector(".win-apart iframe")?.contentDocument?.querySelector("${COMPOSER}")?.value ?? null`), "한참 생각하고 바로 실패해 주세요"));
+});
+
+onScreen("the card shut before all of it was over comes back with what was not taken; two that are shut leave both their words", async (screen) => {
+  await screen.open("seat-api");
+  await sayTo(screen, "한참 생각하고 바로 실패해 주세요", "docs", "ci");
+  await eventually(async () => assert.match((await line(screen)()) ?? "", /답하는 중 2/));
+  await screen.press("#toasts .batch-shut");
+  assert.deepEqual(await screen.batches(), []);
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 답하지 못함 2"));
+  assert.ok(!(await screen.cards()).some((card) => card.includes("보낸 말에 답하지 못했습니다")), "the card says it, and no other one does");
+  await sayTo(screen, "이것도 바로 실패해 주세요", "tests", "cause");
+  await eventually(async () => assert.deepEqual((await screen.batches()).map((one) => one.says), Array(2).fill("세션 2개에 보낸 말 · 답하지 못함 2")));
+  for (let card = 0; card < 2; card += 1) await screen.press("#toasts .batch-shut");
+  await screen.pick("docs", "ci");
+  await screen.fromMenuOfRow("docs", "같은 말 보내기");
+  const kept = await screen.ask<string>(`document.querySelector("${BOX}").value`);
+  assert.ok(kept.includes("한참 생각하고") && kept.includes("이것도 바로"), kept);
+});
+
+onScreen("a reservation that failed is sent again in its place, also after the server was not reached; its row says the words it has now", async (screen) => {
+  await screen.open("seat-api");
+  await elsewhere(screen, "docs", "한참 생각해 주세요");
+  await eventually(async () => assert.match(await stateIn(screen, "docs"), /작업 중/));
+  await sayTo(screen, "바로 실패해 주세요", "docs", "ci");
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 보내지 못함 1 · 답하지 못함 1"));
+  await screen.openTalk("docs");
+  await eventually(async () => assert.match(await screen.says("#chat .composer .reserved"), /예약 전송 실패/));
+  await screen.breakOff("/api/follow-up/again");
+  await screen.breakOff("/api/send");
+  const again = async (words: string) => {
+    await screen.press("#toasts .toast-act", { saying: "다시" });
+    await screen.write(BOX, words);
+    await screen.key("Enter", HOLDING.pick);
+  };
+  await again("고친 말로 바로 실패해 주세요");
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 보내지 못함 2"));
+  await screen.mend();
+  await again("또 고친 말로 바로 실패해 주세요");
+  await eventually(async () => assert.equal(await line(screen)(), "세션 2개에 보낸 말 · 보내지 못함 1 · 답하지 못함 1"));
+  await eventually(async () => assert.match(await screen.says("#chat .composer .reserved"), /또 고친 말로/));
 });

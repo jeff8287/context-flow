@@ -75,14 +75,19 @@ test("what is reserved while a turn is at work hides nothing of that turn", () =
   const log = sentLog(() => {});
   const turn = made("t1");
   log.goes(who("a"), turn);
-  log.waits(who("a"), "r1");
+  log.waits(who("a"), "r1", Date.now() - 1000);
   turn.emit({ t: "ask", id: "1", title: "", detail: "" });
   assert.deepEqual(told(log.now())?.map((one) => one.slice(1, 3)), [["r1", "waiting"], ["t1", "asks"]]);
   turn.emit({ t: "done", ok: false, error: "한도" });
   assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen, log.one("r1")?.state], ["failed", undefined, "waiting"]);
-  // then the reservation goes: that one failed is no longer what the person has to look at, but it is still known
+  // then the reservation goes, by itself, after a new start of the server or not: that the turn failed the person did
+  // not know when they said it
+  log.waits(who("a"), "r1", log.one("r1")!.said);
   log.goes(who("a"), made("t2"), "r1");
-  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen, log.one("r1")?.state], ["failed", true, "running"]);
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen, log.one("r1")?.state], ["failed", undefined, "running"]);
+  // what they say now takes the place of it, though it is still known
+  log.goes(who("a"), made("t3"));
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen], ["failed", true]);
 });
 
 test("a failure is marked until it is seen, and told of a while longer; words that are kept stay marked", () => {
@@ -113,6 +118,27 @@ test("a reservation goes by one id from the wait to the end, and its words are k
   assert.equal(log.one("r1")?.unsaid, undefined);
   log.ends("r1", "예약을 취소했습니다");
   assert.deepEqual(told(log.now()), [["a", "r1", "stopped", "예약을 취소했습니다", false, true]]);
+  assert.equal(log.one("r1")?.from, undefined); // (no turn of the session ended with that)
+});
+
+test("what Orca took is not broken off with the wait for it, by the person or by the server's end; an answer that was heard is", () => {
+  const log = sentLog(() => {});
+  const begun = (id: string, ...events: TurnEvent[]) => {
+    const turn = made(id);
+    log.goes(who(id), turn);
+    events.forEach((event) => turn.emit(event));
+    return turn;
+  };
+  const took: TurnEvent = { t: "step", kind: "orca", label: "" };
+  const waiting = begun("waiting", took);
+  begun("own", { t: "step", kind: "tool", label: "" });
+  assert.deepEqual(log.under().map((one) => one.id), ["own"]);
+  log.stops(waiting);
+  waiting.emit({ t: "done", ok: false, error: "멈췄습니다" });
+  begun("answered", took, { t: "text", d: "x" }, { t: "done", ok: true });
+  begun("handed", took, { t: "done", ok: true });
+  begun("lost", took, { t: "done", ok: false, error: "끊김" });
+  assert.deepEqual(["waiting", "answered", "handed", "lost"].map((id) => [log.one(id)?.state, log.one(id)?.unsaid]), [["given", undefined], ["done", undefined], ["given", undefined], ["failed", undefined]]);
 });
 
 /** With a folder of this tool's own that is empty to begin with. */

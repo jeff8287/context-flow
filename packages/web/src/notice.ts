@@ -4,6 +4,7 @@
 // is in no record, or looks there like a turn that ended. Nothing of the page in here, so that it can be tried without one.
 import type { ItemHead, Sent, Session, Snapshot } from "../../core/src/model.ts";
 import { sessionOwner } from "../../core/src/session-colours.ts";
+import { goneOn } from "../../core/src/util.ts";
 
 /** done: the session ended a turn and waits for what is said next. approval: it waits to be allowed something.
  *  input: it waits for an answer to a question it put. same-file: it is changing a file that another session is
@@ -67,9 +68,9 @@ export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overla
   // that did what was asked: of the first noticesOfSent tells, of the second the person knows. The record may look as if
   // it went on for minutes more. It says nothing of a turn begun since, in whichever program.
   const said = after.sent?.sent ?? [];
-  const asked = new Map<string, number>();
-  for (const item of after.items) if (item.kind === "prompt") asked.set(item.sessionId, Math.max(item.at, asked.get(item.sessionId) ?? 0));
-  const broken = new Set(said.filter((one) => (one.state === "failed" || one.state === "stopped") && one.from !== undefined && (asked.get(one.session) ?? 0) <= one.at).map((one) => one.session));
+  const nothing = said.filter((one) => (one.state === "failed" || one.state === "stopped") && one.from !== undefined);
+  const since = goneOn(nothing, after.items);
+  const broken = new Set(nothing.filter((one) => !since.has(one)).map((one) => one.session));
   // the thing said from here that the turn which ended was begun with, when it was one (not one Orca took: when its turn
   // ends is told by the record alone)
   const begun = (id: string) => said.findLast((one) => one.session === id && one.from !== undefined && (one.state === "running" || one.state === "asks" || (one.state === "done" && one.at >= before.madeAt - 10_000)))?.id;

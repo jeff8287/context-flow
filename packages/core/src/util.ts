@@ -1,5 +1,5 @@
 // Small helpers with nothing of Node in them: the screen uses them too.
-import type { Client, ForkingClient, StartingClient, TalkingClient } from "./model.ts";
+import type { Client, ForkingClient, ItemHead, StartingClient, TalkingClient } from "./model.ts";
 
 /** Whether this tool can carry on a session of the client: send it what is said next, in a turn of its own.
  *  Not one of the Gemini app: its conversations are held by the app's own process, and the command that says
@@ -109,4 +109,19 @@ export function oneAtATime<T>(make: (key: string) => Promise<T>): (key: string) 
     line.next ??= line.now.then(() => start(key), () => start(key));
     return line.next;
   };
+}
+
+/** How long after a turn came to nothing its client may still be writing down what it had of it. */
+const LEFTOVERS = 10_000;
+/** Of the turns that came to nothing (at: when), those whose session has gone on since, in whichever program: something
+ *  was typed in it after that, or it has said or changed something a while after. (A command, or a wake-up by a task of
+ *  its own, is no request in the record: only what came of it tells.) */
+export function goneOn<One extends { session: string; at: number }>(ended: One[], items: Pick<ItemHead, "kind" | "sessionId" | "at">[]): Set<One> {
+  const of = new Map<string, One[]>();
+  for (const one of ended) of.set(one.session, [...(of.get(one.session) ?? []), one]);
+  const out = new Set<One>();
+  if (of.size) for (const item of items) {
+    for (const one of of.get(item.sessionId) ?? []) if (item.at > one.at + (item.kind === "prompt" ? 0 : LEFTOVERS)) out.add(one);
+  }
+  return out;
 }

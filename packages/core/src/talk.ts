@@ -682,6 +682,7 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
   const bin = orcaProgram();
   let active: ReturnType<typeof spawn> | null = null;
   let ended = false;
+  let taken = false; // Orca has the words
   const finish = (ok: boolean, error?: string, maybe = false) => {
     if (ended) return;
     ended = true;
@@ -739,12 +740,14 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
     try { sendJson = JSON.parse(sendOut); } catch { /* plain text error */ }
     if (sendCode !== 0 || sendJson?.ok === false) {
       const msg = sendJson?.error?.message ?? (sendErr.trim() || sendOut.trim() || "Orca 채팅에 보내지 못했습니다 (종료 " + String(sendCode ?? "?") + ")");
-      return finish(false, msg, sendJson?.error?.data?.effectsApplied !== false);
+      const surely = sendJson?.error?.data?.effectsApplied === false;
+      return finish(false, msg + (surely ? "" : " · 이미 들어갔을 수도 있으니 다시 보내기 전에 Orca에서 이 채팅을 확인해 주세요"), !surely);
     }
     const reqId = sendJson?.result?.requestId ?? sendJson?.requestId;
     if (!reqId) return readCliReplyAndFinish(where.id!);
 
-    emit({ t: "step", kind: "tool", label: "Orca 채팅에서 응답 기다리는 중…" });
+    taken = true;
+    emit({ t: "step", kind: "orca", label: "채팅에 보냈습니다. 응답을 기다리는 중…" });
     collect(["agent", "wait", String(reqId), "--timeout", "600", "--json"], (waitCode, waitOut, waitErr) => {
       let waitJson: any = null;
       try { waitJson = JSON.parse(waitOut); } catch { /* ignore */ }
@@ -753,7 +756,9 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
         return readCliReplyAndFinish(where.id!);
       }
       if (waitCode === 2 || status === "timed_out") {
-        return finish(false, "Orca 채팅 응답 대기 시간이 초과되었습니다. Orca 앱에서 진행 중인지 확인하세요.");
+        // Orca is still at it: the turn goes on there, and the records tell the rest.
+        emit({ t: "step", kind: "tool", label: "10분이 지나 기다리기를 마쳤습니다. 나머지는 Orca에서 이어집니다" });
+        return finish(true);
       }
       const msg = waitJson?.error?.message ?? (waitErr.trim() || waitOut.trim() || "Orca 채팅 응답을 받지 못했습니다");
       finish(false, msg);
@@ -765,7 +770,7 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
     stop: () => {
       if (ended) return;
       try { active?.kill("SIGTERM"); } catch { /* already gone */ }
-      finish(false, "응답 대기를 멈췄습니다");
+      finish(false, taken ? "응답 기다리기만 멈췄습니다. Orca에서는 이어서 일하고 있을 수 있습니다" : "보내기를 멈췄습니다. 이미 Orca에 들어갔을 수 있으니 Orca에서 확인해 주세요", !taken);
     },
   };
 }

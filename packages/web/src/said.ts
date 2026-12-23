@@ -10,6 +10,10 @@ export interface One {
   id?: string;
   /** Why the server would not take it. */
   refused?: string;
+  /** Its reservation that could not be sent, which is sent again instead of the words by themselves. */
+  reserved?: Sent;
+  /** That reservation is there no more: it went, or was taken back. */
+  none?: true;
   /** When it refused; of a reservation that is sent again, since when what is heard is of this sending. */
   at?: number;
   /** What was last heard of it, and from which start of the server. */
@@ -37,6 +41,9 @@ const SAYS: Record<Sent["state"], Standing> = {
 /** Take what the server says now for one of them. now: null when the server says nothing of the kind. */
 export function hear(one: One, now: SentNow | null): void {
   if (!now) return;
+  // (that it was refused may be no more than an answer that never came: what became of the reservation says)
+  const goes = one.refused && one.reserved ? now.sent.find((other) => other.id === one.reserved!.id && other.at > one.reserved!.at && other.state !== "failed" && other.state !== "stopped") : undefined;
+  if (goes) Object.assign(one, { id: goes.id, refused: undefined, at: goes.at });
   if (one.id) {
     const last = now.sent.find((other) => other.id === one.id && other.at >= (one.at ?? 0));
     if (last) Object.assign(one, { last, server: now.server, lost: undefined });
@@ -55,7 +62,7 @@ export function standing(one: One, told: boolean): Standing {
   const failed = (word: string, why: string | undefined, again: boolean): Standing => (one.past
     ? { word, why: [why, PAST].filter(Boolean).join(" · "), tone: "", over: true }
     : { word, ...(why ? { why } : {}), tone: "bad", over: true, ...(again ? { again: true } : {}) });
-  if (one.refused) return failed("보내지 못함", one.refused, true);
+  if (one.refused) return failed("보내지 못함", one.refused, !one.none);
   if (!one.id) return { word: "보내는 중", tone: "go" };
   if (!one.last) return told ? { word: "보냄", tone: "go" } : { word: "보냄", tone: "good", over: true };
   const { state: at, error, unsaid, reserved } = one.last;

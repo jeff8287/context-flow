@@ -3,6 +3,7 @@
 import type { Piece, Project, Snapshot } from "../../core/src/model.ts";
 import type { Spec } from "./drag.ts";
 import type { Held, Span } from "./state.ts";
+import type { AllUntaken } from "./untaken.ts";
 
 export type ChatTab = "talk" | "terminal" | "context";
 export type ComparisonTarget = { id: string; tab?: ChatTab; item?: string; span?: Span; atTop?: boolean };
@@ -33,6 +34,7 @@ export interface ComparisonPane {
 export interface ComparisonLink {
   basket: SharedBasket;
   drafts: Map<string, string>;
+  untaken: AllUntaken;
   otherSession(): string | null;
   focus(): void;
   minimize(): void;
