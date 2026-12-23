@@ -189,10 +189,12 @@ const LEFT = "#chat .composer .untaken .follow-up";
 onScreen("words the session did not take stand over the box while something else is written, until they are put in it", async (screen) => {
   await screen.open("seat-api");
   await screen.openTalk("docs");
-  await screen.write(COMPOSER, "한참 생각하고 바로 실패해 주세요");
+  const words = "한참 생각하고 바로 실패해 주세요. 오류 응답 절에는 재시도하는 예시도 하나 넣어 주세요";
+  await screen.write(COMPOSER, words);
   await screen.key("Enter", HOLDING.pick);
   await screen.write(COMPOSER, "그 사이에 쓴 말");
   await eventually(async () => assert.match(await screen.says(LEFT), /^보내지 못한 말 한참 생각하고 바로 실패해 주세요/));
+  assert.ok(await screen.ask(`(() => { const room = document.querySelector("#chat .composer").getBoundingClientRect(); return [...document.querySelectorAll("${LEFT} button")].every((one) => one.getBoundingClientRect().right <= room.right); })()`), "its buttons are in sight, however long the words are");
   assert.equal(await box(screen), "그 사이에 쓴 말");
   await screen.key("Enter", HOLDING.pick);
   await eventually(async () => assert.equal(await box(screen), ""));
@@ -202,7 +204,7 @@ onScreen("words the session did not take stand over the box while something else
   assert.match(await screen.says(LEFT), /^보내지 못한 말/);
   assert.equal(await box(screen), "", "it is not put in the box by itself, where the next press would send it");
   await screen.press(LEFT + " button", { saying: "입력칸에 넣기" });
-  assert.equal(await box(screen), "한참 생각하고 바로 실패해 주세요");
+  assert.equal(await box(screen), words);
   assert.equal(await screen.isThere(LEFT), false);
 });
 
