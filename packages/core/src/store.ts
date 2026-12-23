@@ -12,6 +12,8 @@
 //                                   the one put there last first
 //   hidden.json                     the projects taken off the screen's list that are not this tool's to drop (the Codex
 //                                   sidebar's, or ones found from the folders): their ids, to be shown apart and put back
+//   marks.json                      what the person marked sessions with on the screen, by session id: a name of their
+//                                   own, that it is kept at the top of the list, that it is left out of it (marks.ts)
 //   worktrees.json                  the linked git worktrees sessions worked in, each with the repository it is of, as
 //                                   first seen, and its branch as last seen: a session that worked in one is of the
 //                                   repository's project also after the worktree was deleted (worktrees.ts)
@@ -23,7 +25,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
-import type { Conclusion, Piece, Place, Transfer } from "./model.ts";
+import type { Client, Conclusion, Piece, Place, Transfer } from "./model.ts";
 import { HOME } from "./home.ts";
 
 const home = () => process.env.CONTEXT_FLOW_HOME ?? join(HOME, ".context-flow");
@@ -132,6 +134,51 @@ export function hideProject(id: string, hidden: boolean): void {
   const part = join(home(), ".hidden.part"); // written whole or not at all
   writeFileSync(part, JSON.stringify(hidden ? [...rest, id] : rest) + "\n");
   renameSync(part, join(home(), "hidden.json"));
+}
+
+/** What a session is marked with. name: what the person calls it. pinned, hidden: since when it is kept at the top of
+ *  the list, or left out of it. was: of a hidden one, since when it was pinned before it was hidden. last: of a pinned one, what it was when it was pinned, to be told of before its
+ *  project is read. */
+export interface Mark { name?: string; pinned?: number; hidden?: number; was?: number; last?: { project: string; client: Client; title: string; at: number } }
+
+/** The marks, by session id. */
+export function readMarks(): Record<string, Mark> {
+  try {
+    const kept = JSON.parse(readFileSync(join(home(), "marks.json"), "utf8"));
+    if (!kept || typeof kept !== "object" || Array.isArray(kept)) return {};
+    return Object.fromEntries(Object.entries(kept as Record<string, Mark>).filter(([, one]) => one && typeof one === "object"));
+  } catch {
+    return {}; // nothing was ever marked
+  }
+}
+
+/** The marks as they are about to be changed and written whole again. A file that is there and holds no marks that can
+ *  be read is put aside first (marks.json.bad-<time>), so that what is written does not take its place for good: a
+ *  name the person gave stands nowhere else. One that cannot be opened at all is not written over. */
+export function marksToChange(): Record<string, Mark> {
+  const at = join(home(), "marks.json");
+  let words: string;
+  try {
+    words = readFileSync(at, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error("표시를 적어 둔 파일을 읽지 못해 바꾸지 않았습니다: " + (error as Error).message);
+  }
+  let whole = false;
+  try {
+    const kept = JSON.parse(words);
+    whole = Boolean(kept) && typeof kept === "object" && !Array.isArray(kept);
+  } catch { /* cut short, or changed by hand */ }
+  if (whole) return readMarks();
+  renameSync(at, at + ".bad-" + Date.now());
+  return {};
+}
+
+export function writeMarks(marks: Record<string, Mark>): void {
+  mkdirSync(home(), { recursive: true });
+  const part = join(home(), ".marks.part"); // written whole or not at all
+  writeFileSync(part, JSON.stringify(marks) + "\n");
+  renameSync(part, join(home(), "marks.json"));
 }
 
 /** A linked worktree a session worked in: its folder, the main work tree of the repository it is of, its name in that

@@ -217,7 +217,7 @@ function walk(story: Story, from: number): void {
   /** Whether dropping there is dropping on the bare map (which begins a new session). */
   function onBareMap(x: number, y: number): boolean {
     const top = document.elementsFromPoint(x, y).find((node) => node.id !== "carry-veil" && !node.closest("#carry, #carry-hint, #tour-layer, #tour-card"));
-    return Boolean(top?.closest("#stage") && !top.closest(".tile, .pill, .float, #peek, #toasts"));
+    return Boolean(top?.closest("#stage") && !top.closest(".tile, .pill, .float, #peek, #pick-bar, #toasts"));
   }
   function bareSpot(): Box | null {
     const stage = el<HTMLElement>("stage").getBoundingClientRect();

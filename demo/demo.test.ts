@@ -988,3 +988,61 @@ test("a talk comes with how many steps each turn took, which are given for the t
     rmSync(ORCA, { recursive: true, force: true });
   }
 });
+
+test("a session is marked for every screen: named, kept at the top whether or not its project is read, left out; its record stays as it is", { skip }, async () => {
+  useDemoHomes();
+  await make();
+  const server = serve(0, join(ROOT, "packages", "web", "dist"));
+  const at = "http://127.0.0.1:" + (await server.ready);
+  const get = async (path: string) => (await fetch(at + path)).json();
+  const post = async (path: string, body: unknown) => { const got = await fetch(at + path, { method: "POST", headers: { "content-type": "application/json", origin: at }, body: JSON.stringify(body) }); return { status: got.status, body: await got.json() }; };
+  const { cause, slow } = SESSIONS;
+  const titled = async (project: string, id: string) => (await get("/api/snapshot?project=" + project)).sessions.find((one: { id: string }) => one.id === id);
+  try {
+    const record = rolloutPath(cause.id);
+    const before = readFileSync(record, "utf8");
+    const was = (await titled(PROJECTS.api.id, cause.id)).title;
+    assert.deepEqual((await get("/api/projects")).pins, []);
+    for (const [body, status] of [[{ sessions: [], pin: true }, 400], [{ sessions: [cause.id] }, 400], [{ sessions: ["no-such-session"], pin: true }, 404], [{ sessions: ["no-such-session"], pin: false }, 404]] as const) {
+      assert.equal((await post("/api/sessions/mark", body)).status, status, JSON.stringify(body));
+    }
+    // one of each of two projects at once
+    const both = await post("/api/sessions/mark", { sessions: [cause.id, slow.id], pin: true });
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.deepEqual(both.body.pins.map((one: { id: string; projectId: string }) => [one.id, one.projectId]).sort(), [[cause.id, PROJECTS.api.id], [slow.id, PROJECTS.web.id]].sort());
+    await post("/api/sessions/mark", { sessions: [cause.id], name: "중복 예약의 뿌리" });
+    const named = await titled(PROJECTS.api.id, cause.id);
+    assert.deepEqual([named.title, named.given, typeof named.pinned], ["중복 예약의 뿌리", was, "number"]);
+    assert.equal((await get("/api/sessions?project=" + PROJECTS.api.id)).sessions.find((one: { id: string }) => one.id === cause.id).title, "중복 예약의 뿌리");
+    assert.equal((await get("/api/projects")).pins.find((one: { id: string }) => one.id === cause.id).title, "중복 예약의 뿌리");
+    // another screen that is open is told what was marked, also of a session of a project that is not on its map
+    const screen = (await fetch(at + "/api/events?project=" + PROJECTS.web.id)).body!.getReader();
+    await screen.read(); // the greeting
+    let heard = "";
+    // left out of the list it is at the top of it no more, and is told of still
+    await post("/api/sessions/mark", { sessions: [cause.id], hide: true });
+    const hidden = await titled(PROJECTS.api.id, cause.id);
+    assert.deepEqual([hidden.hidden, hidden.pinned], [true, undefined]);
+    assert.deepEqual((await get("/api/projects")).pins.map((one: { id: string }) => one.id), [slow.id]);
+    const late = setTimeout(() => void screen.cancel(), 3000);
+    while (!heard.includes('"t":"marked"')) {
+      const got = await screen.read();
+      if (got.done) break;
+      heard += Buffer.from(got.value).toString("utf8");
+    }
+    clearTimeout(late);
+    await screen.cancel();
+    const told = JSON.parse(heard.split("\n").find((line) => line.includes('"t":"marked"'))!.slice("data:".length));
+    assert.deepEqual([told.sessions.map((one: { id: string; hidden?: boolean }) => [one.id, one.hidden]), told.pins.length], [[[cause.id, true]], 1]);
+    // what is exported has the name, and nothing of how the list is kept
+    const exported = await (await fetch(at + "/api/export?project=" + PROJECTS.api.id + "&as=json")).json();
+    const there = exported.snapshot.sessions.find((one: { id: string }) => one.id === cause.id);
+    assert.deepEqual([there.title, there.given, there.pinned, there.hidden], ["중복 예약의 뿌리", undefined, undefined, undefined]);
+    // all taken back: nothing is kept, and the client's record was never written to
+    await post("/api/sessions/mark", { sessions: [cause.id, slow.id], name: "", pin: false, hide: false });
+    assert.deepEqual([(await titled(PROJECTS.api.id, cause.id)).title, JSON.parse(readFileSync(join(FLOW, "marks.json"), "utf8"))], [was, {}]);
+    assert.equal(readFileSync(record, "utf8"), before);
+  } finally {
+    await server.close();
+  }
+});

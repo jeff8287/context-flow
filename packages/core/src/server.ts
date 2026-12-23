@@ -33,6 +33,7 @@ import { createPtyManager } from "./pty.ts";
 import { acceptWebSocket, type WebSocketConn } from "./ws.ts";
 import { buildSnapshot, findProjects, nearestProject, type Built } from "./snapshot.ts";
 import { contextOf, findSession } from "./context.ts";
+import { calledMap, mark, marked, markedMap, namedSteps, pins, unread } from "./marks.ts";
 import { standalonePage } from "./standalone.ts";
 import { apiToken, appendTransfers, dropPending, hideProject, keepFolder, keepSummary, type KeptFolder, queuePieces, readBasket, readConclusions, readHidden, readSummary, saveUploads, takePending, tidyStore, uploadedFile, writeBasket, writeConclusions, type Pending } from "./store.ts";
 import { tracePiece } from "./trace.ts";
@@ -234,6 +235,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   }, 1000);
   looking.unref();
   const changed = () => { for (const screen of screens) nudge(screen); };
+  /** When sessions were last marked, rising with each time: a screen that hears of two in the wrong order can tell. */
+  let marksAt = 0;
   const activeTurn = (session: string) => [...turns.values()].find((turn) => turn.sessionId === session && !turn.done);
   /** A turn this server runs changes what its session is doing, and the server knows it before any record says so. */
   const follow = (turn: Turn) => {
@@ -276,6 +279,13 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
   // A session can be on several maps that were read (its project alone, and beside another). The one read last knows
   // the most, so that is the one asked about a session or an item.
   const newestFirst = () => [...built.values()].sort((one, other) => other.snapshot.madeAt - one.snapshot.madeAt);
+  /** A session as it was read last, of whichever project. */
+  const lastRead = (id: string): Session | undefined => {
+    for (const made of newestFirst()) {
+      const found = made.snapshot.sessions.find((one) => one.id === id);
+      if (found) return found;
+    }
+  };
 
   /** Both immediate and reserved messages take the same path to the client, including pieces waiting for its hook. */
   const deliver = (session: Session, message: Outbound) => {
@@ -606,6 +616,36 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const apart = new Set(readHidden());
           for (const project of projects) if (project.kept && apart.has(project.id)) hideProject(project.id, false);
           return send(200, { projects: listed(projects), from });
+        }
+        if (url.pathname === "/api/sessions/mark") {
+          // What the person marks sessions with: a name of their own, kept at the top of the list, left out of it. Only
+          // this tool's own note of it: no record is touched.
+          const ids = Array.isArray(asked.sessions) ? [...new Set(asked.sessions.filter((one): one is string => typeof one === "string"))] : [];
+          if (!ids.length || ids.length > 500) return send(400, { error: "표시할 세션을 골라 주세요" });
+          const change = {
+            ...(typeof asked.name === "string" ? { name: asked.name } : {}),
+            ...(typeof asked.pin === "boolean" ? { pin: asked.pin } : {}),
+            ...(typeof asked.hide === "boolean" ? { hide: asked.hide } : {}),
+          };
+          if (!Object.keys(change).length) return send(400, { error: "무엇을 바꿀지 없습니다" });
+          const found: SessionHead[] = [];
+          for (const id of ids) {
+            const known = lastRead(id) ?? (await findSession(id, read, newestFirst()))?.session;
+            // (one whose record is gone is still told of by its mark: that can be changed and taken away, and it does not
+            // stand in the way of the others)
+            const gone = known?.id === id ? undefined : unread(id);
+            const session = gone ? (gone.projectId || !(change.pin || change.hide) ? gone : undefined) : known?.id === id ? known : undefined;
+            if (!session) return send(404, { error: "그런 세션을 찾지 못했습니다" });
+            found.push(session);
+          }
+          mark(found, change, Date.now());
+          marksAt = Math.max(marksAt + 1, Date.now());
+          const now = { at: marksAt, sessions: marked(found).map(({ id, title, given, pinned, hidden }) => ({ id, title, given, pinned, hidden })), pins: pins(lastRead) };
+          // every screen that is open says it, not only the one it was done in: of the sessions of its map, which it reads
+          // again (what else on it says their names comes with that), and at once of those that only its list has
+          for (const screen of screens) screen.tell({ t: "marked", ...now });
+          changed();
+          return send(200, now);
         }
         if (url.pathname === "/api/fork") {
           // A new request goes to a fork made before a request being edited, or after a selected answer.
@@ -939,21 +979,21 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const { projects, from } = readProjects();
         const place = (client: Client, path: string) => ({ client, path: path.startsWith(HOME + "/") ? "~" + path.slice(HOME.length) : path, there: existsSync(path) });
         const looked = projects.length ? undefined : [place("codex", codexHome()), place("claude", claudeHome()), place("gemini", geminiHome()), place("antigravity", antigravityHome()), place("agy", agyHome()), place("orca", orcaChatDb())];
-        return send(200, { projects: listed(projects), activity: projectActivity(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
+        return send(200, { projects: listed(projects), pins: pins(lastRead), activity: projectActivity(projects), from, clients: Object.fromEntries(STARTING.map((client) => [client, canStart(client)])), looked });
       }
       if (url.pathname === "/api/claude/status") return send(200, await claudeStatus(url.searchParams.get("fresh") === "1"));
       if (url.pathname === "/api/snapshot") {
         const made = await read(url.searchParams.get("project") ?? "");
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
-        return send(200, made.snapshot);
+        return send(200, markedMap(made.snapshot));
       }
       if (url.pathname === "/api/sessions") {
         // The sessions of a project by name and state alone, without what they said or what ties them: for the screen's
         // list, where a project that is not on the map is looked into without its whole map being sent.
         const made = await read(url.searchParams.get("project") ?? "");
         if (!made) return send(404, { error: "그런 프로젝트가 없습니다" });
-        const head = ({ id, client, projectId, title, activity, needs, updatedAt, orca }: Session): SessionHead => ({ id, client, projectId, title, activity, updatedAt, ...(needs ? { needs } : {}), ...(orca ? { orca } : {}) });
-        return send(200, { madeAt: made.snapshot.madeAt, sessions: made.snapshot.sessions.filter((one) => mainSession(one) && !emptySession(one)).map(head) });
+        const head = ({ id, client, projectId, title, activity, needs, updatedAt, orca, cwd }: Session): SessionHead => ({ id, client, projectId, title, activity, updatedAt, cwd, ...(needs ? { needs } : {}), ...(orca ? { orca } : {}) });
+        return send(200, { madeAt: made.snapshot.madeAt, sessions: marked(made.snapshot.sessions.filter((one) => mainSession(one) && !emptySession(one)).map(head)) });
       }
       if (url.pathname === "/api/context") {
         // One session's context, for another program. The screen asks it (the browser says the request is its own
@@ -1070,7 +1110,8 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
         const ids = (url.searchParams.get("sessions") ?? "").split(",").filter(Boolean);
         // spots: where tiles were put by hand, as the screen has them: id:x:y, with commas between
         const spots = (url.searchParams.get("spots") ?? "").split(",").map((one) => one.split(":")).filter((one) => one.length === 3 && one[0] && Number.isFinite(Number(one[1])) && Number.isFinite(Number(one[2]))).map((one): Spot => [one[0], Number(one[1]), Number(one[2])]);
-        let bundle = makeBundle(made.snapshot, made.bodies, { sessions: ids.length ? ids : undefined, theme: url.searchParams.get("theme") === "dark" ? "dark" : "light", spots });
+        // (a session goes out by the name the person calls it, as the map they export has it; how their list is kept does not)
+        let bundle = makeBundle(calledMap(made.snapshot), made.bodies, { sessions: ids.length ? ids : undefined, theme: url.searchParams.get("theme") === "dark" ? "dark" : "light", spots });
         // mask=1: the name of the person whose machine this is (as the home folder and the login have it) is covered
         // wherever it stands, and so are the words asked for besides
         if (url.searchParams.get("mask") === "1") bundle = maskBundle(bundle, [basename(HOME), userInfo().username, ...(url.searchParams.get("words") ?? "").split(",")]).bundle;
@@ -1102,7 +1143,7 @@ export function serve(port: number, webDir: string, checkout?: string): Served {
           const one = id ? made.left.get(id) : undefined;
           if (one) left[one.id] = { kind: one.kind, at: one.at };
         }
-        return send(200, { steps, left });
+        return send(200, { steps: namedSteps(steps), left });
       }
       if (url.pathname === "/api/doing") {
         // What a session at work somewhere else is doing now, for the talk that has it open: the steps of its turn, as

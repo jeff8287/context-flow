@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Project } from "../../core/src/model.ts";
-import { arrange, findable, fits, hasAll, ordered, plain, shownFirst, wordsOf, type Listed } from "../src/tree.ts";
+import { arrange, calledBy, findable, fits, hasAll, ordered, plain, shownFirst, wordsOf, type Listed } from "../src/tree.ts";
 
 const session = (id: string, activity: Listed["activity"], updatedAt: number, needs?: Listed["needs"]): Listed => ({ id, client: "codex", projectId: "p", title: id, activity, updatedAt, ...(needs ? { needs } : {}) });
 const project = (id: string, more: Partial<Project> = {}): Project => ({ id, name: id, roots: ["/Users/someone/work/" + id], ...more });
@@ -60,4 +60,10 @@ test("a project is found by its name or folder, and several words are each looke
   assert.deepEqual(wordsOf("  API   문서 "), ["api", "문서"]);
   assert.ok(hasAll(plain("API 문서 갱신 seat-api"), wordsOf("seat 문서")));
   assert.ok(!hasAll(plain("API 문서 갱신"), wordsOf("seat 문서")));
+});
+
+test("a session the person gave a name of their own is found by that name and by the client's", () => {
+  const session = { id: "a", client: "codex", projectId: "p", title: "야간 청소", given: "만료된 예약 정리 배치", activity: "idle", updatedAt: 1 } as Listed;
+  assert.deepEqual(["야간", "만료된", "좌석"].map((word) => calledBy(session, plain(word))), [true, true, false]);
+  assert.ok(!calledBy({ ...session, given: undefined }, plain("만료된")));
 });

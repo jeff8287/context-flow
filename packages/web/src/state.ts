@@ -1,15 +1,17 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
-import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Place, Project, SameRequest, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 import type { SharedBasket } from "./comparison-bridge.ts";
 import type { Spec } from "./drag.ts";
+import { NONE, type Picked } from "./pick.ts";
 
 import { receivedBands, type ReceivedBand } from "./received.ts";
 import { atOnceOf, type AtOnce } from "./notice.ts";
 import { CLIENT, KIND, LINK } from "./words.ts";
 
 export { CLIENT, KIND, LINK };
+export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** What each client calls what carries this tool's hook. */
 export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인", orca: "훅" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
@@ -79,6 +81,11 @@ export const state = {
   on: new Set<string>(),
   /** The session whose talk is open. */
   open: null as string | null,
+  /** The sessions picked with ⌘ or Shift held, for the next thing chosen to be done to (picks.ts). */
+  picked: NONE as Picked,
+  /** The sessions kept at the top of the list, of whatever project. null: the server does not keep marks yet (it is
+   *  older than the screen). */
+  pins: null as Pin[] | null,
   query: "",
   /** Where the words being looked for were said, and for which words that was asked. */
   hits: [] as Hit[],
@@ -139,8 +146,12 @@ export const act = {
   openEdge: (_from: string, _to: string | null) => {},
   /** Follow a piece both ways and show the way; text: the piece, or the beginning of it, to head the way with. */
   openTrace: (_piece: Piece, _text: string) => {},
-  /** Open the pane in which a new session is begun, with the pieces now attached. */
-  openNew: () => {},
+  /** Open the pane in which a new session is begun, with the pieces now attached; cwd: in this folder. */
+  openNew: (_cwd?: string) => {},
+  /** Say something in a card over the map, which goes by itself. action: what can be done about it. */
+  tell: (_title: string, _line: string, _action?: { label: string; run: () => void }) => {},
+  /** What is picked has changed. */
+  picked: () => {},
   /** Open a session of another project: that project is put on the map beside what is there (so that what went
    *  between them is a line), and the session's talk opened; at an item of it; with a stretch of that item marked. */
   openElsewhere: (_project: string, _session: string, _item?: string, _span?: Span) => {},
@@ -330,6 +341,8 @@ export const ICON = {
   link: '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 8a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 8 2.5l-.8.8M8 6a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 6 11.5l.8-.8"/></svg>',
   file: '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M3.5 1.8h4.2l2.8 2.8v7.6h-7z"/><path d="M7.7 1.8v2.8h2.8"/></svg>',
   io: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6.5 6.5L10 3l3.5 3.5"/><path d="M4 11.5v3A1.5 1.5 0 0 0 5.5 16h9a1.5 1.5 0 0 0 1.5-1.5v-3"/></svg>',
+  pin: '<svg viewBox="0 0 14 14" fill="currentColor"><path d="M8.9 1.2 12.8 5.1l-.9.9-.7-.1-2.3 2.3.1 2-1 1L5.2 8.4 2 11.9l-.4-.4L5 8.2 2.2 5.4l1-1 2 .1 2.3-2.3L7.4 1.5z" transform="translate(.4 .6)"/></svg>',
+  more: '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg>',
   plus: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 5v10M5 10h10"/></svg>',
   minus: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 10h10"/></svg>',
   tidy: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="3.5" width="5" height="5" rx="1.3"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.3"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.3"/><rect x="11.5" y="11.5" width="5" height="5" rx="1.3"/></svg>',
@@ -364,7 +377,9 @@ export async function post<T>(path: string, payload: unknown): Promise<T> {
 }
 
 export { top, empty };
-export const tops = () => state.snap!.sessions.filter((session) => top(session) && !empty(session));
+/** The sessions of the map's projects that are listed: not the ones the person left out of the list. */
+export const tops = () => everyTop().filter((session) => !session.hidden);
+export const everyTop = () => state.snap!.sessions.filter((session) => top(session) && !empty(session));
 /** The session a subagent or side talk hangs off, however deep. */
 export const owner = (id: string) => sessionOwner(state.sessions, id);
 

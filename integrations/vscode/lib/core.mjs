@@ -165,13 +165,18 @@ export function matchTerminals(sessions = [], terminals = []) {
     const theirs = live.filter((one) => !found.has(one.id) && one.client === term.client && samePath(one.cwd, term.cwd));
     if (theirs.length) give(theirs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0], term);
   }
-  for (const session of latestFirst) {
-    if (found.has(session.id)) continue;
-    const title = String(session.title ?? "").toLowerCase().slice(0, 18);
-    const term = title.length >= 4
-      ? free((one) => nameOf(one).includes(title) && (!one.client || one.client === session.client) && (!one.cwd || !session.cwd || underPath(one.cwd, session.cwd)))
-      : undefined;
-    if (term) give(session, term);
+  // By what the client calls the session (given: the person has a name of their own for it on the screen, and title is
+  // that one), and only then by that name, which a terminal opened from here has: a name made up for one session does
+  // not take the terminal of another that is really called so.
+  for (const called of [(one) => one.given ?? one.title, (one) => (one.given ? one.title : "")]) {
+    for (const session of latestFirst) {
+      if (found.has(session.id)) continue;
+      const title = String(called(session) ?? "").toLowerCase().slice(0, 18);
+      const term = title.length >= 4
+        ? free((one) => nameOf(one).includes(title) && (!one.client || one.client === session.client) && (!one.cwd || !session.cwd || underPath(one.cwd, session.cwd)))
+        : undefined;
+      if (term) give(session, term);
+    }
   }
   for (const session of latestFirst) {
     if (found.has(session.id)) continue;

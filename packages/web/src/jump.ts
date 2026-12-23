@@ -4,7 +4,8 @@
 import type { Bundle } from "../../core/src/bundle.ts";
 import type { Folder, Folders } from "../../core/src/folders.ts";
 import type { Project } from "../../core/src/model.ts";
-import { act, ago, call, el, h, ICON, projectOf, projName, state, tops } from "./state.ts";
+import { act, ago, call, el, everyTop, h, ICON, MAC, projectOf, projName, state, tops } from "./state.ts";
+import { closeMenu } from "./menu.ts";
 import { findable, hasAll, mine, ordered, plain, wordsOf, type Listed } from "./tree.ts";
 
 /** What the box asks of the screen around it (main.ts). */
@@ -33,7 +34,6 @@ export interface Jump {
  *  beside what is there). stay: the box stays open after it (it only changed what is typed). */
 interface Entry { node: HTMLElement; run(beside: boolean): void; stay?: boolean }
 
-export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The keys that open the box, as they are said on a button. */
 export const JUMP_KEYS = MAC ? "⌘K" : "Ctrl K";
 
@@ -91,7 +91,7 @@ const head = (label: string) => list().append(h("div", "jump-sec", label));
 function addProject(one: Project) {
   const on = !state.bundle && deps.chosen().includes(one.id);
   const read = on ? tops().filter((session) => (projectOf(session.id)?.id ?? one.id) === one.id) : deps.others().get(one.id)?.sessions;
-  const need = read?.filter(mine).length ?? 0;
+  const need = read?.filter((session) => !session.hidden && mine(session)).length ?? 0; // (as the list counts them)
   const tail: (HTMLElement | string)[] = [];
   if (need) tail.push(h("span", "row-bang", String(need)));
   const worked = state.projectActivity[one.id];
@@ -104,9 +104,10 @@ function addProject(one: Project) {
 }
 
 interface Known { session: Listed; project: Project | undefined; here: boolean }
-/** Every session the box knows of: the ones of the map, and the ones read of the projects that are not on it. */
+/** Every session the box knows of: the ones of the map, the ones read of the projects that are not on it, and the ones
+ *  kept at the top of the list. The ones left out of the list are among them: they are found by what is typed. */
 function known(): Known[] {
-  const here: Known[] = state.snap ? tops().map((session) => ({ session, project: projectOf(session.id), here: true })) : [];
+  const here: Known[] = state.snap ? everyTop().map((session) => ({ session, project: projectOf(session.id), here: true })) : [];
   if (state.bundle) return here; // an exported record is all there is while it is read
   const on = deps.chosen();
   const there: Known[] = [];
@@ -114,14 +115,20 @@ function known(): Known[] {
     const project = on.includes(id) ? undefined : state.projects.find((one) => one.id === id && !one.hidden);
     if (project) for (const session of got.sessions) there.push({ session, project, here: false });
   }
+  const read = new Set([...here, ...there].map((one) => one.session.id));
+  for (const pin of state.pins ?? []) {
+    const project = read.has(pin.id) || on.includes(pin.projectId) ? undefined : state.projects.find((one) => one.id === pin.projectId);
+    if (project) there.push({ session: pin, project, here: false });
+  }
   return [...here, ...there];
 }
 function addSession({ session, project, here }: Known, now: number) {
   const tail: (HTMLElement | string)[] = [];
+  if (session.hidden) tail.push("숨긴 세션");
   if (project) tail.push(h("span", "jump-of", projName(project)));
   if (session.activity === "running") tail.push(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"));
   tail.push(session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : ago(session.updatedAt, now));
-  add("session", h("span", "sw " + session.client), session.title, "", tail, () => (here || !project ? act.openChat(session.id) : act.openElsewhere(project.id, session.id)));
+  add("session", h("span", "sw " + session.client), session.title, session.given ?? "", tail, () => (here || !project ? act.openChat(session.id) : act.openElsewhere(project.id, session.id)));
 }
 
 /** The folders that may be put on the list, for a path typed: the folders in the folder it names that begin with
@@ -170,7 +177,8 @@ function fill() {
   if (/^[~/]/.test(typed) && !state.bundle) return void fillFolders(typed);
   const now = state.snap?.madeAt ?? Date.now();
   const words = wordsOf(typed);
-  const sessions = known();
+  const every = known();
+  const sessions = every.filter((one) => !one.session.hidden);
   const on = state.bundle ? [] : deps.chosen();
   const worked = (one: Project) => state.projectActivity[one.id] ?? 0;
   // the projects: the ones on the map first, as they were put there; then the one worked in last first
@@ -180,10 +188,13 @@ function fill() {
     const waits = ordered(sessions.filter((one) => mine(one.session)).map((one) => one.session)).slice(0, 6);
     if (waits.length) head("내 차례 · 허용이나 답을 기다립니다");
     for (const session of waits) addSession(sessions.find((one) => one.session === session)!, now);
+    const top = sessions.filter((one) => one.session.pinned && !mine(one.session)).sort((a, b) => a.session.pinned! - b.session.pinned!).slice(0, 6);
+    if (top.length) head("고정한 세션");
+    for (const one of top) addSession(one, now);
     const first = byUse(projects.filter((one) => !one.hidden)).slice(0, 8);
     if (first.length) head("프로젝트");
     for (const one of first) addProject(one);
-    const last = sessions.filter((one) => !mine(one.session) && one.session.activity !== "archived").sort((a, b) => b.session.updatedAt - a.session.updatedAt).slice(0, 6);
+    const last = sessions.filter((one) => !mine(one.session) && !one.session.pinned && one.session.activity !== "archived").sort((a, b) => b.session.updatedAt - a.session.updatedAt).slice(0, 6);
     if (last.length) head("최근 세션");
     for (const one of last) addSession(one, now);
     if (!state.bundle && !state.alone) {
@@ -197,7 +208,7 @@ function fill() {
     const found = byUse(projects.filter((one) => hasAll(findable(one), words))).slice(0, 8);
     if (found.length) head("프로젝트");
     for (const one of found) addProject(one);
-    const said = sessions.filter((one) => hasAll(plain(one.session.title + "\n" + (one.project?.name ?? "")), words));
+    const said = every.filter((one) => hasAll(plain(one.session.title + "\n" + (one.session.given ?? "") + "\n" + (one.project?.name ?? "")), words));
     const order = new Map(ordered(said.map((one) => one.session)).map((session, at) => [session, at]));
     const shown = said.sort((a, b) => order.get(a.session)! - order.get(b.session)!).slice(0, 12);
     if (shown.length) head("세션" + (said.length > shown.length ? " · " + said.length + "개 중 " + shown.length + "개" : ""));
@@ -223,6 +234,7 @@ function addBundles() {
 
 /** Open the box; typed: what it has in it to begin with. */
 export function openJump(typed = "") {
+  closeMenu(false);
   if (!jumping()) before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   veil().hidden = false;
   box().value = typed;

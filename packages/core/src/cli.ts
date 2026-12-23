@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { makeBundle, maskBundle } from "./bundle.ts";
 import { contextOf, findSession } from "./context.ts";
 import { HOME } from "./home.ts";
+import { calledMap } from "./marks.ts";
 import { askOrca } from "./orca.ts";
 import { serve } from "./server.ts";
 import { installService, plistPath, restartService, serviceStatus, uninstallService } from "./service.ts";
@@ -101,7 +102,7 @@ if (command === "scan") {
     console.error("세션을 하나로 정하지 못했습니다: " + unclear.join(", "));
     process.exit(1);
   }
-  const whole = makeBundle(snapshot, bodies, { sessions: named.length ? ids.map((found) => found[0].id) : undefined });
+  const whole = makeBundle(calledMap(snapshot), bodies, { sessions: named.length ? ids.map((found) => found[0].id) : undefined });
   const masked = rest.includes("--mask") || flag("--mask-words") ? maskBundle(whole, [...(rest.includes("--mask") ? [basename(HOME), userInfo().username] : []), ...(flag("--mask-words") ?? "").split(",")]) : null;
   const bundle = masked?.bundle ?? whole;
   const here = dirname(fileURLToPath(import.meta.url));

@@ -356,6 +356,7 @@ export function drawWinDock() {
     const isVisible = isCurrent && (onRight ? !state.comparison?.besideMinimized : !state.minimized);
     const item = h("div", "dock-item" + (isVisible ? " on" : isCurrent ? " min" : ""));
     item.title = `${session.title} (${CLIENT[session.client]})` + (hasLiveTerminal(id) || hasComparisonTerminal(id) ? " · 터미널 실행 중" : "") + ` · Alt+${idx + 1}`;
+    item.dataset.session = owner(id)?.id ?? id;
     const btn = h("button", "dock-go");
     btn.type = "button";
     btn.append(h("span", "sw " + session.client));

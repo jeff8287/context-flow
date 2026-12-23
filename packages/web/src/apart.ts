@@ -295,6 +295,9 @@ function spread() {
   markSpread();
 }
 
+/** Stand the windows side by side, if they do not yet. */
+export function spreadAparts() { if (!spreadOn && aparts.length > 1) spread(); }
+
 /** What a window's session is of, for the tip of its name: the head has room for the name alone. */
 function about(session: Session): string {
   const of = many() ? projectOf(session.id) : undefined;
@@ -343,6 +346,7 @@ export function openApart(id: string, target: ComparisonTarget = { id }): boolea
     button(ICONS.main, "큰 창으로 옮기기", () => { closeApart(id); act.openChat(id); }),
     button(ICON.close, "창 닫기", () => closeApart(id)),
   );
+  head.dataset.session = id;
   head.onpointerdown = (event) => drag(one, event, false);
   head.ondblclick = (event) => { if (!(event.target as Element).closest("button")) spread(); };
   head.onclick = (event) => { if (!(event.target as Element).closest("button")) box.classList.remove("rolled"); }; // (rolled up from inside with Esc)

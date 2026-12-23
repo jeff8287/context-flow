@@ -6,6 +6,7 @@
 // what lies under the pointer is asked for directly. While a piece is carried a veil lies over the page, so that
 // nothing under it answers the pointer.
 import type { ComparisonCarry } from "./comparison-bridge.ts";
+import { menuPress } from "./menu.ts";
 import { colorOf, el, h, owner, state, top, type Held } from "./state.ts";
 
 /** A piece as it is carried: where it was cut from and what it says. It is kept in the basket only when it lands. */
@@ -45,7 +46,7 @@ function landing(x: number, y: number, specs: Spec[], floating: boolean): { drop
     }
     const pane = node.closest<HTMLElement>("#chat");
     if (pane) return state.open ? session(state.open, pane) : state.fresh ? { drop: { fresh: true }, node: pane } : null;
-    if (node.closest(".float, #peek, #drawer, #side, .pill")) return null;
+    if (node.closest(".float, #peek, #drawer, #side, #pick-bar, .pill")) return null;
     const stage = node.closest<HTMLElement>("#stage");
     return stage ? { drop: { fresh: true }, node: stage } : null;
   }
@@ -136,7 +137,7 @@ export function startCarry(specs: Spec[]): ComparisonCarry {
 /** A press that may turn into a carry: it does once the pointer has moved a little. what: the pieces, asked for when
  *  the carry begins. tap: the press ended where it began. */
 export function press(event: MouseEvent, what: () => Spec[], tap?: () => void) {
-  if (event.button !== 0 || state.bundle) return; // nothing is sent from an exported record
+  if (event.button !== 0 || menuPress(event) || state.bundle) return; // nothing is sent from an exported record
   const x0 = event.clientX;
   const y0 = event.clientY;
   let run: ReturnType<typeof begin> | null = null;

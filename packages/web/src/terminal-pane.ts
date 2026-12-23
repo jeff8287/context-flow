@@ -72,7 +72,7 @@ const XTERM_THEME = {
   brightWhite: "#F0F6FC",
 };
 
-function resumePreview(session: Session): { cli: string | null; full: string } {
+export function resumePreview(session: Pick<Session, "id" | "client" | "cwd">): { cli: string | null; full: string } {
   const qCwd = shellQuote(session.cwd);
   if (session.client === "claude") {
     const cli = "claude --resume " + shellQuote(session.id);
