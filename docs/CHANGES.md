@@ -109,6 +109,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 - **Codex 데스크톱 앱이 열어 둔 스레드**에는 여전히 이 화면에서 바로 보낼 수 없습니다(걸어 두기를 씁니다). 그런 스레드에서 세션을 갈라 내는 것, 곧 고쳐 보내기는 됩니다.
 - 플러그인이 0.1.2가 됐습니다. Codex와 Claude Code에서 하는 일은 그대로라 다시 설치하지 않아도 됩니다. Gemini CLI와 Gemini 앱에는 새로 설치합니다([USAGE.md](USAGE.md) 4절).
 - **Codex에서는 훅을 다시 승인해야 할 수 있습니다.** Codex는 승인한 뒤 바뀐 플러그인 훅(0.1.2로 오른 것 포함)을 부르지 않는데, 화면은 승인 기록만 보고 준비됐다고 보였습니다. 이제 서버가 Codex에 훅 상태(`hooks/list`)를 물어 '훅을 승인해야 실립니다'로 알립니다. 터미널의 `/hooks`로 다시 승인합니다([#92](https://github.com/jeff8287/context-flow/pull/92)).
+- **업데이트하거나 창을 새로 고칠 때마다 지도에 올려 둔 세션이 처음 상태로 돌아가던 것을 고쳤습니다.** 골라 둔 세션도 그대로 남습니다. 이 고침이 든 판으로 갱신하는 그 한 번은 전의 화면이 적어 둔 것이 없어서 처음 상태로 열립니다([#174](https://github.com/jeff8287/context-flow/pull/174)).
 - 서비스가 떠 있는 채로 `npm run service -- install`을 다시 돌리면 실패하던 것을 고쳤습니다([#7](https://github.com/jeff8287/context-flow/pull/7)).
 
 ## 개발

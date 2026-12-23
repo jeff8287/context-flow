@@ -13,7 +13,8 @@ import { isApart, openApart, showApart, syncAparts } from "./apart.ts";
 import { closeJump, jumpChanged, jumping, openJump, wireJump } from "./jump.ts";
 import { asking, closeAsk } from "./ask.ts";
 import { drawPickBar, wireMenus, type Marked } from "./menus.ts";
-import { clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
+import { addPicked, clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
+import { readShown, shownAgain, type Shown } from "./shown.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
 import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
@@ -765,6 +766,7 @@ function render() {
   drawOthers(); // the sessions of the drawer, listed over the talk while it is open
   drawMap(); // last: it fits itself to the room the sidebar, the drawer and the talk leave
   drawPickBar();
+  keepShown();
 }
 
 function hover(id: string | null) {
@@ -1015,6 +1017,26 @@ async function addFolder(path: string) {
 const remember = () => { try { localStorage.setItem("cf-last", chosen.join(",")); } catch { /* storage may be shut off */ } };
 const remembered = () => { try { return localStorage.getItem("cf-last") ?? ""; } catch { return ""; } };
 
+/** What this window shows, kept with it for when its page is loaded again (shown.ts). An exported record opens as it
+ *  was exported, and the tour goes its own way: neither is kept. */
+const SHOWN = "cf-shown";
+let keptLast = "";
+function keepShown() {
+  if (!state.snap || state.bundle || state.alone || touring()) return;
+  const now = JSON.stringify({ projects: projectsOn().map((one) => one.id), on: [...state.on], picked: [...state.picked.ids] } satisfies Shown);
+  if (now === keptLast) return;
+  keptLast = now;
+  try { sessionStorage.setItem(SHOWN, now); } catch { /* storage may be shut off: the page then opens as a new one does */ }
+}
+/** What the window showed before its page was loaded again, until the first map is read. null: it was opened anew, or
+ *  sent here by an address. */
+let cameBack: Shown | null = null;
+function takeUpShown() {
+  const [how] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  if (state.alone || touring() || how?.type === "navigate") return;
+  try { cameBack = readShown(sessionStorage.getItem(SHOWN)); } catch { /* as above */ }
+}
+
 /** Show these projects and nothing else, as when the screen is opened on them. */
 async function show(ids: string[]) {
   closeJump(false);
@@ -1190,7 +1212,10 @@ async function readMap(id: string, how: "fresh" | "again" | "widen", added?: str
     el<HTMLElement>("chat").hidden = true;
     // an exported record opens the way it was when it was exported, the same for everyone who opens it
     const set = (state.bundle?.view.on ?? []).filter((one) => state.sessions.has(one));
-    for (const one of set.length ? set : defaults()) state.on.add(one);
+    const fresh = set.length ? set : defaults();
+    for (const one of cameBack ? shownAgain(cameBack, fresh, (id) => projectOf(id)?.id) : fresh) state.on.add(one);
+    if (cameBack) addPicked(cameBack.picked.filter((one) => state.sessions.has(one)));
+    cameBack = null;
   }
   render();
   if (state.trace?.shown) drawTrace();
@@ -1682,7 +1707,7 @@ function wireUpdate() {
   mask.onchange = keepMask;
   words.onchange = keepMask;
   act.tell = (title, line, action) => card(title, line, action ? { action } : {});
-  act.picked = drawPickBar;
+  act.picked = () => { drawPickBar(); keepShown(); };
   el<HTMLElement>("export-html").onclick = () => exportAs("html");
   el<HTMLElement>("export-json").onclick = () => exportAs("json");
   const file = el<HTMLInputElement>("bundle-file");
@@ -1739,6 +1764,7 @@ function wireUpdate() {
   const address = new URLSearchParams(location.search);
   let sessionAsked = state.alone ? null : address.get("session");
   const askActive = !state.alone && !touring() && (address.get("projects") === "active" || address.get("hub") === "1");
+  takeUpShown();
   const open = async () => {
     const { projects, pins, activity, from, clients, looked } = await call<{ projects: Project[]; pins?: Pin[]; activity?: Record<string, number>; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
@@ -1756,7 +1782,7 @@ function wireUpdate() {
       }
       sessionAsked = null;
     }
-    const wanted = address.get("project") ?? opening?.project.id ?? remembered();
+    const wanted = address.get("project") ?? opening?.project.id ?? (cameBack?.projects.join(",") || remembered());
     const named = (name: string) => projects.find((one) => one.id === name || one.name === name || one.roots.includes(name));
     const whole = named(wanted);
     const asked = whole ? [whole] : [...new Set(wanted.split(",").map((part) => named(part.trim())).filter((one): one is Project => Boolean(one)))];
