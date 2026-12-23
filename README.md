@@ -112,6 +112,16 @@ npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니
 | [integrations/orca/README.md](integrations/orca/README.md) | Orca 사이드바 2D 그래프 · 웹 허브 연동 플러그인 |
 | [integrations/vscode/README.md](integrations/vscode/README.md) | VS Code · Cursor 사이드바 트리 + 2D 분할 그래프 확장 |
 
+## 다른 회사의 이름과 표시
+
+화면에서 세션 이름 옆의 작은 표시는 그 세션이 어느 클라이언트의 것인지 가리키는 데에만 씁니다.
+
+- Claude(Anthropic), Codex(OpenAI), Gemini(Google)의 표시는 [Simple Icons](https://simpleicons.org)에 있는 그림을 가져왔습니다. 그림을 모아 둔 곳이 CC0일 뿐, 표시 자체는 각 회사의 상표입니다.
+- Orca의 표시는 Orca 앱(MIT 라이선스)에 있는 것을 가져왔습니다.
+- Antigravity와 agy CLI는 그 서비스의 표시가 아니라 이 도구가 정한 세모 도형으로 그립니다.
+
+이 프로젝트는 위 회사들과 제휴하거나 보증·후원을 받는 관계가 아니고, 각 회사의 허락을 받아 표시를 쓰는 것도 아닙니다. 이름과 표시의 권리는 모두 해당 회사에 있습니다. 권리자가 요청하면 그 표시를 도형으로 바꿉니다([#168](https://github.com/jeff8287/context-flow/issues/168)).
+
 ## 지금 상태
 
 연구용 시제품입니다. macOS에서 Codex(데스크톱 앱, CLI)와 Claude Code로 확인했습니다. Linux는 컨테이너에서 설치, 시험, 데모까지 확인했습니다. 사용자 평가는 아직 하지 않았고, 붙여넣기 찾기의 정확도도 재지 않았습니다. 확인한 것과 하지 못한 것은 [docs/WHY.md의 6절](docs/WHY.md#6-한계와-확인하지-못한-것)에 적었습니다.
