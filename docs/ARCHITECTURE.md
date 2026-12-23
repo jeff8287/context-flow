@@ -408,4 +408,5 @@ npm run test:browser
 | `demo/browser/picking.test.ts` | 지도와 목록에서 여러 세션 고르기. ⌘·Shift·⌥을 누른 채 누르기, Shift로 틀 그리기, 손이 조금 미끄러졌을 때 |
 | `demo/browser/menus.test.ts` | 세션·선·프로젝트·대화의 말·빈 지도의 오른쪽 단추 메뉴, 지도에 남기기와 되돌리기, 나란히 보기 |
 | `demo/browser/sending.test.ts` | 같은 말 보내기와 조각 걸기. 답이 늦거나 오지 않을 때, 다시 보낼 때 |
+| `demo/browser/telling.test.ts` | 보낸 말이 어떻게 되었는지 알리는 것. 여러 세션에 보낸 말의 카드, 답하지 못한 턴, 예약한 말의 실패와 취소, 서버가 다시 켜진 뒤 |
 | `demo/browser/marks.test.ts` | 고정, 별명, 숨기기와 되돌리기, 다른 화면에서 한 표시가 보이는 것 |

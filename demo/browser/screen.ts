@@ -231,9 +231,16 @@ function lookAt(page: Page, origin: string) {
   const pinned = () => names("#list .pins .row");
   /** The cards over the map, newest first: each as its title, its line, and what its button says in brackets. */
   const cards = () => ask<string[]>(`[...document.querySelectorAll("#toasts .toast")].map((one) => {
-    const act = one.querySelector(".toast-act");
+    const act = one.querySelector(".toast-act:not([hidden])");
     return one.querySelector("b").textContent + " · " + one.querySelector("span").textContent + (act ? " [" + act.textContent + "]" : "");
   })`);
+  /** The cards that follow one thing said to several, newest first: each as its line, then each session with how it
+   *  stands, as they are listed. */
+  const batches = () => ask<{ says: string; rows: string[]; act: string }[]>(`[...document.querySelectorAll("#toasts .toast.batch")].map((one) => ({
+    says: [...one.querySelectorAll(".batch-head > *")].map((part) => part.textContent).join(" · "),
+    rows: one.querySelector(".batch-list").hidden ? [] : [...one.querySelectorAll(".batch-list li")].map((line) => line.innerText.replace(/\\s*\\n\\s*/g, " · ").trim()),
+    act: one.querySelector(".toast-act:not([hidden])")?.textContent ?? "",
+  }))`);
   const newestCard = async () => (await cards())[0] ?? "";
   const clearCards = () => ask(`document.getElementById("toasts").replaceChildren()`);
   /** The menu that is open: what it is of, and what can be chosen, with why one cannot be. Null when none is. */
@@ -348,7 +355,7 @@ function lookAt(page: Page, origin: string) {
 
   return {
     page, ask, open, spot, rest, hover, press, carry, letGo, drag, key, write,
-    says, isThere, names, onMap, pickedTiles, pickedRows, pinned, cards, newestCard, clearCards, menu, emptyGround,
+    says, isThere, names, onMap, pickedTiles, pickedRows, pinned, cards, batches, newestCard, clearCards, menu, emptyGround,
     menuOf, choose, bringOut, fromMenuOfRow, fromMenuOfProject, pick, undo, openTalk, showOnly,
     api, markElsewhere, snapshot, waitingFor, asked, hold, breakOff, mend,
   };

@@ -47,10 +47,10 @@ onScreen("words that got to nobody are said to have failed, session by session, 
   await screen.write(BOX, "다시 볼 말");
   await screen.breakOff("/api/send");
   await send(screen);
-  await eventually(async () => assert.match(await screen.newestCard(), /^세션 2개에는 보내지 못했습니다/));
-  const said = await screen.newestCard();
-  assert.ok(said.includes(titleOf("tests")) && said.includes(titleOf("docs")), said);
-  assert.ok(!(await screen.cards()).some((card) => card.includes("개에 보냈습니다")), "nothing is said to have gone");
+  await eventually(async () => assert.equal((await screen.batches())[0]?.says, "세션 2개에 보낸 말 · 보내지 못함 2"));
+  const [said] = await screen.batches();
+  assert.deepEqual(said.rows.sort(), ["docs", "tests"].map((name) => titleOf(name) + " · 보내지 못함 · 서버에 닿지 않습니다").sort());
+  await screen.press("#toasts .batch-shut"); // (shut with words that got to nobody, it leaves them for the next time)
   await screen.mend();
   await sayTheSame(screen, "tests");
   assert.equal(await inTheBox(screen), "다시 볼 말");
@@ -65,7 +65,7 @@ onScreen("words still on their way get to the sessions they were written for whe
   await send(screen);
   await screen.showOnly("seat-web");
   await late.letGo();
-  await eventually(async () => assert.ok((await screen.cards()).some((card) => card.startsWith("세션 3개에 보냈습니다")), (await screen.cards()).join("\n")));
+  await eventually(async () => assert.equal((await screen.batches())[0]?.says, "세션 3개에 보낸 말 · 끝남 3"));
   const sent = (await screen.asked("/api/send")).map((body) => JSON.parse(body) as { session: string; project: string });
   assert.deepEqual(sent.map((one) => [one.session, one.project]).sort(), ["cause", "tests", "docs"].map((name) => [idOf(name), projectId("seat-api")]).sort());
   for (const name of ["cause", "tests", "docs"]) {
@@ -84,12 +84,12 @@ onScreen("words sent again after they failed leave alone what was begun since", 
   await screen.write(BOX, "둘째 초안");
   await screen.key("Escape");
   await late.breakOff();
-  await eventually(async () => assert.match(await screen.newestCard(), /^세션 2개에는 보내지 못했습니다/));
+  await eventually(async () => assert.equal((await screen.batches())[0]?.says, "세션 2개에 보낸 말 · 보내지 못함 2"));
   await screen.mend();
   await screen.press("#toasts .toast-act", { saying: "다시 보내기" });
   assert.equal(await inTheBox(screen), "첫째 말");
   await send(screen);
-  await eventually(async () => assert.ok((await screen.cards()).some((card) => card.startsWith("세션 2개에 보냈습니다")), (await screen.cards()).join("\n")));
+  await eventually(async () => assert.deepEqual((await screen.batches()).map((one) => one.says), ["세션 2개에 보낸 말 · 끝남 2"])); // (it took the place of the first)
   await sayTheSame(screen, "docs");
   assert.equal(await inTheBox(screen), "둘째 초안");
 });
