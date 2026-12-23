@@ -6,6 +6,7 @@
 import type { Session, Snapshot } from "../../core/src/model.ts";
 import { COMPARISON_QUERY, type ComparisonLink, type ComparisonPane, type ComparisonTarget } from "./comparison-bridge.ts";
 import { startCarry } from "./drag.ts";
+import { onScreen, type Place, type Standing, type Talks } from "./shown.ts";
 import { act, branchWords, CLIENT, colorOf, el, h, ICON, keepBasket, many, owner, projectOf, projName, state, stateWord } from "./state.ts";
 import { mine } from "./tree.ts";
 import { touring } from "./tour.ts";
@@ -33,6 +34,10 @@ function keepSize(box: HTMLElement) {
   } catch { /* the size then lasts for this window only */ }
 }
 
+/** A place as a window's style says it, and read back from there. */
+const styled = (at: Place) => ({ left: at.x + "px", top: at.y + "px", width: at.w + "px", height: at.h + "px" });
+const placeOf = (style: { left: string; top: string; width: string; height: string }): Place => ({ x: parseFloat(style.left), y: parseFloat(style.top), w: parseFloat(style.width), h: parseFloat(style.height) });
+
 /** What a session is at, in a word, for the head of its window. Nothing to say of one that rests. */
 const wordOf = (session: Session) => (session.activity === "running" || session.failed ? stateWord(session) : "");
 
@@ -43,7 +48,7 @@ interface Apart {
   mark: HTMLElement;
   word: HTMLElement;
   /** Where it stood and how large it was before the windows were stood side by side (spread), to go back to. */
-  before?: { left: string; top: string; width: string; height: string };
+  before?: ReturnType<typeof styled>;
   /** The button of its head that stands the windows side by side. */
   side: HTMLButtonElement;
   /** Put or sized by hand: it stays where the hand left it, whatever is done with the others. */
@@ -302,22 +307,8 @@ function about(session: Session): string {
   return [session.title, [of ? projName(of) : "", session.orca ? "Orca 작업 ‘" + session.orca.name + "’" : "", session.worktree ? branchWords(session.worktree) : "", CLIENT[session.client], session.model ?? ""].filter(Boolean).join(" · ")].join("\n");
 }
 
-/** Open a session in a window of its own, or bring the one it has to the front. The page's own talk lets go of it:
- *  a session is spoken to in one place. false: no window could be opened for it. */
-export function openApart(id: string, target: ComparisonTarget = { id }): boolean {
-  if (!state.sessions.has(id) || !canApart()) return false;
-  const there = aparts.find((one) => one.id === id);
-  if (there) {
-    showApart(target);
-    return true;
-  }
-  if (aparts.length >= MOST_APART) return false;
-  if (state.comparison && (state.comparison.pinned === id || state.comparison.beside === id)) return false; // it is one of the two side by side
-  const view = state.open === id && !state.comparison ? { tab: state.tab } : undefined;
-  if (state.open === id) act.closeChat();
-  state.docked = state.docked.filter((docked) => docked !== id);
-  state.on.add(owner(id)?.id ?? id);
-
+/** Put a window up for a session, over the others. */
+function stand(id: string, pending: ComparisonTarget, at: Place): Apart {
   const box = h("section", "win-apart");
   box.dataset.apart = id;
   box.setAttribute("aria-label", "따로 뜨는 세션 창");
@@ -334,7 +325,7 @@ export function openApart(id: string, target: ComparisonTarget = { id }): boolea
   frame.src = url.href;
   const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
   const side = button(ICONS.side, "창을 지도 높이로 나란히 펴기 (머리를 두 번 눌러도 됩니다)", spread);
-  const one: Apart = { id, box, name, mark, word, frame, line, side, pending: { ...target, ...(view && !target.tab && !target.item ? { tab: view.tab === "terminal" ? "talk" : view.tab } : {}) } };
+  const one: Apart = { id, box, name, mark, word, frame, line, side, pending };
   head.append(
     mark,
     name,
@@ -354,12 +345,7 @@ export function openApart(id: string, target: ComparisonTarget = { id }): boolea
   grip.onpointerdown = (event) => drag(one, event, true);
   box.append(head, frame, grip);
   box.addEventListener("pointerdown", () => raise(one), true);
-  const size = sizeNow();
-  const at = placeFor(id, size);
-  box.style.left = at.x + "px";
-  box.style.top = at.y + "px";
-  box.style.width = size.w + "px";
-  box.style.height = size.h + "px";
+  Object.assign(box.style, styled(at));
   if (!lines) {
     lines = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     lines.id = "win-lines";
@@ -369,6 +355,28 @@ export function openApart(id: string, target: ComparisonTarget = { id }): boolea
   el<HTMLElement>("app").append(box);
   aparts.push(one);
   raise(one);
+  return one;
+}
+
+/** Open a session in a window of its own, or bring the one it has to the front. The page's own talk lets go of it:
+ *  a session is spoken to in one place. false: no window could be opened for it. */
+export function openApart(id: string, target: ComparisonTarget = { id }): boolean {
+  if (!state.sessions.has(id) || !canApart()) return false;
+  const there = aparts.find((one) => one.id === id);
+  if (there) {
+    showApart(target);
+    return true;
+  }
+  if (aparts.length >= MOST_APART) return false;
+  if (state.comparison && (state.comparison.pinned === id || state.comparison.beside === id)) return false; // it is one of the two side by side
+  const view = state.open === id && !state.comparison ? { tab: state.tab } : undefined;
+  if (state.open === id) act.closeChat();
+  state.docked = state.docked.filter((docked) => docked !== id);
+  state.on.add(owner(id)?.id ?? id);
+
+  const size = sizeNow();
+  const at = placeFor(id, size);
+  const one = stand(id, { ...target, ...(view && !target.tab && !target.item ? { tab: view.tab === "terminal" ? "talk" : view.tab } : {}) }, { ...at, ...size });
   // With no free place for it the windows are stood side by side, so that none lies under another: unless one was
   // put somewhere by hand, which says the person arranges them. One opened while they stand so joins them.
   if (spreadOn || (at.over >= 0.25 && aparts.length > 1 && !aparts.some((each) => each.byHand))) {
@@ -380,6 +388,45 @@ export function openApart(id: string, target: ComparisonTarget = { id }): boolea
   act.render();
   if (!ticking) ticking = requestAnimationFrame(tie);
   return true;
+}
+
+/** The windows as they stand, for a page loaded again to stand them so (shown.ts). */
+export function standing(): Pick<Talks, "aparts" | "under" | "spread"> {
+  const height = (box: HTMLElement) => Number(box.style.zIndex);
+  const chat = el<HTMLElement>("chat");
+  const order = [...aparts].sort((one, other) => height(one.box) - height(other.box));
+  return {
+    aparts: order.map((one): Standing => ({
+      id: one.id,
+      side: (one.pane?.view()?.tab ?? one.pending?.tab) === "context" ? "context" : "talk",
+      at: placeOf(one.box.style),
+      ...(one.before ? { before: placeOf(one.before) } : {}),
+      byHand: Boolean(one.byHand),
+      rolled: one.box.classList.contains("rolled"),
+    })),
+    under: order.filter((one) => height(one.box) < height(chat)).length,
+    spread: spreadOn,
+  };
+}
+
+/** Stand the windows again as they stood before the page was loaded again, once the page's own talk is open. On a
+ *  screen smaller than it was they are brought within reach. */
+export function standAgain(was: Pick<Talks, "aparts" | "under" | "spread">) {
+  if (!was.aparts.length || !canApart()) return;
+  const screen = { w: window.innerWidth, h: window.innerHeight };
+  const within = (at: Place) => onScreen(at, screen, { w: SIZE.minW, h: SIZE.minH });
+  was.aparts.slice(0, MOST_APART).forEach((each, at) => {
+    if (at && at === was.under) lift(el<HTMLElement>("chat"));
+    const one = stand(each.id, { id: each.id, tab: each.side }, within(each.at));
+    one.before = each.before && styled(within(each.before));
+    one.byHand = each.byHand;
+    one.box.classList.toggle("tall", Boolean(one.before));
+    one.box.classList.toggle("rolled", each.rolled);
+  });
+  if (was.under >= aparts.length) lift(el<HTMLElement>("chat"));
+  spreadOn = was.spread;
+  markSpread();
+  if (!ticking) ticking = requestAnimationFrame(tie);
 }
 
 /** Show something in a session's own window, when it has one. false: it has none. */

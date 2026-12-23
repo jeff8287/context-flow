@@ -5,6 +5,7 @@ import { canApart, openApart, syncAparts } from "./apart.ts";
 import { act, CLIENT, el, h, ICON, many, owner, projName, state } from "./state.ts";
 import { mine } from "./tree.ts";
 import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
+import type { Place } from "./shown.ts";
 import { touring } from "./tour.ts";
 import { dockSlot } from "./comparison-bridge.ts";
 import { stopDictation } from "./dictate.ts";
@@ -27,7 +28,7 @@ const WIN_ICON = {
   terminal: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8.5 10l-4 3.5M10.5 13.5h5"/></svg>',
 };
 
-interface Box { x: number; y: number; w: number; h: number }
+type Box = Place;
 let box: Box | null = null;
 let wired = false;
 
@@ -79,6 +80,10 @@ function applyBox() {
   pane.style.width = box.w + "px";
   pane.style.height = box.h + "px";
 }
+
+/** Where the talk floats over the map, for a page loaded again to put it there (shown.ts). null: it has not yet. */
+export const chatPlace = (): Place | null => box;
+export function putChat(at: Place | null) { box = at; } // (kept to the screen when it is applied)
 
 function ensureResizeHandles() {
   const pane = el<HTMLElement>("chat");

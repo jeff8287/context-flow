@@ -5,6 +5,7 @@ import { drawChat, refreshComparisonControls } from "./chat.ts";
 import { COMPARISON_QUERY, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
 import { connectApart } from "./apart.ts";
 import { startCarry, type Spec } from "./drag.ts";
+import type { Talks } from "./shown.ts";
 import { act, el, h, ICON, keepBasket, onBasketEdited, projName, state, top } from "./state.ts";
 import { touring } from "./tour.ts";
 
@@ -235,6 +236,19 @@ export function toggleComparison() {
   act.render();
   if (state.open) void drawChat(state.open, undefined, true);
   if (state.comparison) select?.focus();
+}
+
+/** Two sessions side by side again, as they were before the page was loaded again; the left one is open. */
+export function compareAgain(was: NonNullable<Talks["beside"]>) {
+  if (!state.open) return;
+  state.comparison = { pinned: state.open, beside: was.id, besideMinimized: was.folded, focus: "pinned" };
+  if (was.id) pending = { id: was.id, tab: was.side };
+  syncComparison();
+}
+/** The right one of the two, to be kept for that. null: nothing stands side by side. */
+export function besideNow(): Talks["beside"] {
+  const pair = state.comparison;
+  return pair && { id: pair.beside, side: (companion?.view()?.tab ?? pending?.tab) === "context" ? "context" : "talk", folded: pair.besideMinimized };
 }
 
 export function initComparison(dock: (slot: number) => void) {
