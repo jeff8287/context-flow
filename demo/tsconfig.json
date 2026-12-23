@@ -1,4 +1,4 @@
 {
   "extends": "../packages/core/tsconfig.json",
-  "include": ["*.ts"]
+  "include": ["*.ts", "browser/*.ts"]
 }

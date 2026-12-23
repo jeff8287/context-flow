@@ -114,7 +114,7 @@ npm run service -- restart   # 서비스로 띄워 두었을 때. 아니면 npm 
 
 ## 개발
 
-- PR마다 타입 검사, 시험, 빌드가 돕니다([#7](https://github.com/jeff8287/context-flow/pull/7)). 시험은 60개이고 모두 지어낸 기록으로 돕니다.
+- PR마다 타입 검사, 시험, 빌드가 돕니다([#7](https://github.com/jeff8287/context-flow/pull/7)). 시험은 모두 지어낸 기록으로 돕니다.
 - 데모의 그림을 `npm run demo:shots`로 다시 찍습니다. DEMO.md의 단계를 헤드리스 Chrome으로 차례대로 눌러 가며 찍으므로, 그림이 지금 화면과 같고 따라 하기의 단계가 실제로 되는지도 함께 확인됩니다. 이 명령으로 단계 그림을 모두 지금 화면으로 다시 찍었습니다. 데모의 Codex 대역이 화면의 서버가 스레드 목록을 읽는 순간과 겹치면 승인 뒤에 끝나 버리던 것도 고쳤습니다([#36](https://github.com/jeff8287/context-flow/pull/36)).
 - Linux 컨테이너처럼 root로 도는 곳에서 `demo:shots`가 Chromium을 띄우지 못하던 것을 고쳤습니다. Chrome이 뜨지 않으면 Chrome이 남긴 말을 함께 알려 주고 뒷정리를 합니다([#39](https://github.com/jeff8287/context-flow/pull/39)).
 - 사용자 평가의 설계와 화면을 더했습니다. `npm run study`가 지어낸 기록 둘(갈라진 세션이 많은 것, 나란히 띄운 것)로 지도 조건과 목록 조건의 화면, 기록에서 뽑은 다섯 질문과 정답, 참가자 번호로 순서를 돌리며 답과 시간, 확신, NASA-TLX를 받는 진행 화면을 만들고, `npm run study:analyze`가 조건을 짝지어 견줍니다([EVALUATION.md](EVALUATION.md), [#132](https://github.com/jeff8287/context-flow/issues/132)).

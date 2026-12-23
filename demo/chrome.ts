@@ -54,6 +54,9 @@ export async function launch(chrome: string, size: { width: number; height: numb
   const dir = mkdtempSync(join(tmpdir(), "context-flow-chrome-"));
   // port 0: Chrome takes a free one, and says which in a file in its folder
   const flags = ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + dir, "--no-first-run", "--no-default-browser-check", "--window-size=" + size.width + "," + size.height, "--hide-scrollbars"];
+  // Chrome gives a window nobody looks at little of the computer's time, and several started together (the browser
+  // tests) then stand still for seconds: these are to be treated as if they were looked at
+  flags.push("--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows");
   // Chrome will not run as root with its sandbox, and root is what a container runs as; a container's /dev/shm is too
   // small for Chrome as well
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
@@ -64,13 +67,25 @@ export async function launch(chrome: string, size: { width: number; height: numb
   child.stderr.on("data", (chunk) => { said = (said + chunk).slice(-4000); });
   let ended = false;
   child.on("exit", () => { ended = true; });
+  // (its processes go a moment after it, and may still be writing there; a folder left among the temporary ones is in
+  // nobody's way)
+  const clear = () => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } catch { /* left */ }
+  };
+  const orphaned = () => { child.kill("SIGKILL"); clear(); };
+  process.on("exit", orphaned); // whoever started it may be stopped before it can close it
   const quit = async () => {
+    process.off("exit", orphaned);
     child.kill();
-    await sleep(400);
-    rmSync(dir, { recursive: true, force: true });
+    for (let tries = 0; tries < 50 && !ended; tries += 1) await sleep(100);
+    if (!ended) child.kill("SIGKILL");
+    clear();
   };
   let address = "";
-  for (let tries = 0; tries < 100 && !address && !ended; tries += 1) {
+  // (a computer that starts it for the first time, or is busy, takes many seconds)
+  for (let tries = 0; tries < 400 && !address && !ended; tries += 1) {
     await sleep(150);
     try {
       const port = Number(readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]);

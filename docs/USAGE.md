@@ -605,12 +605,15 @@ npm run service -- uninstall    # 내리고 그 파일을 지웁니다
 ## 9. 개발
 
 ```sh
-npm run check     # 타입 검사 (코어, 화면, 데모)
-npm test          # 시험 60개. 모두 지어낸 기록으로 돕니다
-npm run build     # 화면 빌드
-npm run demo:shots   # docs/img의 데모 그림을 지금 화면으로 다시 찍기
+npm run check          # 타입 검사 (코어, 화면, 데모)
+npm test               # 시험. 모두 지어낸 기록으로 돌고 브라우저는 쓰지 않습니다
+npm run build          # 화면 빌드
+npm run test:browser   # 화면을 빌드하고 헤드리스 Chrome으로 눌러 보는 시험
+npm run demo:shots     # docs/img의 데모 그림을 지금 화면으로 다시 찍기
 ```
 
-`demo:shots`는 데모를 자기 기록 폴더(맥은 `/Users/Shared/context-flow-shots`, 그 밖에는 `/var/tmp/context-flow-shots`)로 띄우고, 헤드리스 Chrome으로 [DEMO.md](DEMO.md)의 단계를 차례대로 눌러 가며 그림 48장을 `docs/img`에 씁니다. 2~3분 걸립니다. Chrome이나 Chromium이 있어야 하고, 흔히 있는 자리에 없으면 `CONTEXT_FLOW_CHROME=<실행 파일 경로>`로 알려 줍니다. 어느 단계가 문서대로 나오지 않으면 멈추고, 멈춘 곳의 화면을 임시 폴더에 남깁니다. 그래서 화면을 고친 뒤 이 명령이 끝까지 돌면 데모 따라 하기가 여전히 문서대로 된다는 뜻이기도 합니다. 설치를 묻는 브라우저의 창(`28-install.png`)과 서버가 꺼진 화면(`29-server-off.png`)은 헤드리스 브라우저에 뜨지 않아 손으로 찍습니다. Linux에서는 Chromium과 한글 글꼴이 있어야 합니다(Debian·Ubuntu에서는 `chromium`, `fonts-noto-cjk` 꾸러미). root로 돌면(컨테이너) Chrome을 샌드박스 없이 띄웁니다.
+`test:browser`는 데모를 헤드리스 Chrome에 띄우고 사람처럼 누르고 끌고 치면서 오른쪽 단추 메뉴, 여러 세션 고르기, 같은 말 보내기, 고정·별명·숨기기와 되돌리기를 확인합니다. 1분이 걸리지 않습니다. 화면이 오류를 내도 실패로 치고, 실패하면 멈춘 곳의 화면을 임시 폴더에 남깁니다. Chrome이 없으면 건너뛰지 않고 실패합니다. PR을 올리면 GitHub에서도 `check`, `test`, `build`와 함께 `test:browser`와 `demo:shots`가 돕니다.
+
+`demo:shots`는 데모를 자기 기록 폴더(맥은 `/Users/Shared/context-flow-shots`, 그 밖에는 `/var/tmp/context-flow-shots`)로 띄우고, 헤드리스 Chrome으로 [DEMO.md](DEMO.md)의 단계를 차례대로 눌러 가며 `docs/img`에 그림을 씁니다. 2~3분 걸립니다. Chrome이나 Chromium이 있어야 하고, 흔히 있는 자리에 없으면 `CONTEXT_FLOW_CHROME=<실행 파일 경로>`로 알려 줍니다. 어느 단계가 문서대로 나오지 않으면 멈추고, 멈춘 곳의 화면을 임시 폴더에 남깁니다. 화면이 오류를 냈으면 그림은 끝까지 찍되 실패로 끝납니다. 그래서 화면을 고친 뒤 이 명령이 끝까지 돌면 데모 따라 하기가 여전히 문서대로 된다는 뜻이기도 합니다. 설치를 묻는 브라우저의 창(`28-install.png`)과 서버가 꺼진 화면(`29-server-off.png`)은 헤드리스 브라우저에 뜨지 않아 손으로 찍습니다. Linux에서는 Chromium과 한글 글꼴이 있어야 합니다(Debian·Ubuntu에서는 `chromium`, `fonts-noto-cjk` 꾸러미). root로 돌면(컨테이너) Chrome을 샌드박스 없이 띄웁니다.
 
 화면을 고치면서 볼 때는 `packages/web`에서 `npx vite`를 돌리고, 서버는 따로 `npm run serve`로 띄웁니다. 코드가 어디에 있는지는 [ARCHITECTURE.md](ARCHITECTURE.md)에 있습니다.
