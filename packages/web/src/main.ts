@@ -4,23 +4,23 @@ import { readBundle, type Bundle } from "../../core/src/bundle.ts";
 import type { Client, ItemKind, Piece, Pin, Project, SentNow, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
 import { hearBatches, inBatch } from "./batch.ts";
 import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, lookAtFailure, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
-import { comparisonView, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
+import { besideNow, comparisonView, compareAgain, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
 import { startComparisonPane } from "./comparison-pane.ts";
 import { focusTerminal } from "./terminal-pane.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
 import { noticeLine, noticesOf, noticesOfSent, type Notice } from "./notice.ts";
-import { isApart, openApart, showApart, syncAparts } from "./apart.ts";
+import { isApart, openApart, showApart, standAgain, standing, syncAparts } from "./apart.ts";
 import { closeJump, jumpChanged, jumping, openJump, wireJump } from "./jump.ts";
 import { asking, closeAsk } from "./ask.ts";
 import { drawPickBar, wireMenus, type Marked } from "./menus.ts";
 import { addPicked, clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
-import { readShown, shownAgain, type Shown } from "./shown.ts";
+import { readShown, shownAgain, talksLeft, type Shown, type Talks } from "./shown.ts";
 import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, failedWord, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
 import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
 import { hearUntaken } from "./untaken.ts";
-import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
+import { chatPlace, drawWinDock, effectiveMode, initWindow, minimizeChat, putChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
 import { STARTING, starts, under } from "../../core/src/util.ts";
 import "./style.css";
 
@@ -784,7 +784,8 @@ function hover(id: string | null) {
   focusMap(id);
 }
 
-function openChat(id: string, item?: string, span?: Span, atTop = false) {
+/** folded: its pane is left folded away, as it was when the page was loaded again: it is read, and not looked at. */
+function openChat(id: string, item?: string, span?: Span, atTop = false, folded = false) {
   if (!state.sessions.has(id)) return;
   if (state.focus !== (owner(id)?.id ?? id)) state.focus = null; // the session looked at alone is looked at no more
   state.on.add(owner(id)?.id ?? id); // a subagent's own talk can be opened (a paste may come out of it), but on the map it is its owner's tile
@@ -811,6 +812,10 @@ function openChat(id: string, item?: string, span?: Span, atTop = false) {
   state.minimized = false;
   focusComparison("pinned");
   touchDock(id);
+  if (folded) {
+    state.minimized = true; // before it is drawn: what failed in a talk nobody sees stays to be told of
+    syncWindowMode();
+  }
   el<HTMLElement>("chat").hidden = false; // before the map is drawn, so that the map fits the room the talk leaves it
   render();
   void drawChat(id, item, false, span, atTop).then(() => {
@@ -1032,18 +1037,47 @@ const SHOWN = "cf-shown";
 let keptLast = "";
 function keepShown() {
   if (!state.snap || state.bundle || state.alone || touring()) return;
-  const now = JSON.stringify({ projects: projectsOn().map((one) => one.id), on: [...state.on], picked: [...state.picked.ids] } satisfies Shown);
+  const talks: Talks = {
+    open: state.open,
+    side: state.tab === "context" ? "context" : "talk",
+    folded: state.minimized,
+    focus: state.focus,
+    at: chatPlace(),
+    beside: besideNow(),
+    docked: state.docked,
+    ...standing(),
+  };
+  const now = JSON.stringify({ projects: projectsOn().map((one) => one.id), on: [...state.on], picked: [...state.picked.ids], talks } satisfies Shown);
   if (now === keptLast) return;
   keptLast = now;
   try { sessionStorage.setItem(SHOWN, now); } catch { /* storage may be shut off: the page then opens as a new one does */ }
 }
 /** What the window showed before its page was loaded again, until the first map is read. null: it was opened anew, or
  *  sent here by an address. */
-let cameBack: Shown | null = null;
+let cameBack = null as Shown | null;
 function takeUpShown() {
   const [how] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
   if (state.alone || touring() || how?.type === "navigate") return;
   try { cameBack = readShown(sessionStorage.getItem(SHOWN)); } catch { /* as above */ }
+}
+/** Open the talks again that were open, as they stood. What is on the map is as it was already: a talk may be open of
+ *  a session that was taken off it. */
+function openAgain(kept: Talks) {
+  const was = talksLeft(kept, (id) => state.sessions.has(id));
+  const on = new Set(state.on);
+  state.docked = was.docked;
+  putChat(was.at);
+  if (was.open) {
+    state.open = was.open;
+    state.tab = was.side;
+    state.focus = was.focus;
+    openChat(was.open, undefined, undefined, false, was.folded);
+    if (was.beside) compareAgain(was.beside);
+    syncWindowMode();
+  }
+  standAgain(was);
+  state.on = on;
+  render();
 }
 
 /** Show these projects and nothing else, as when the screen is opened on them. */
@@ -1845,6 +1879,8 @@ function wireUpdate() {
   let sessionAsked = state.alone ? null : address.get("session");
   const askActive = !state.alone && !touring() && (address.get("projects") === "active" || address.get("hub") === "1");
   takeUpShown();
+  if (cameBack?.talks) sessionAsked = null; // (what the window showed since it was sent to that session comes before it)
+  window.addEventListener("pagehide", keepShown); // as it is left: where a window was put, or folded, draws nothing
   const open = async () => {
     const { projects, pins, activity, from, clients, looked } = await call<{ projects: Project[]; pins?: Pin[]; activity?: Record<string, number>; from?: "sidebar" | "folders"; clients?: Record<StartingClient, boolean>; looked?: Looked[] }>("/api/projects");
     state.projects = projects;
@@ -1889,8 +1925,10 @@ function wireUpdate() {
     }
     showNone(null);
     chosen = first.map((one) => one.id);
+    const talks = cameBack?.talks;
     await load(chosen.join(","));
     remember();
+    if (talks) openAgain(talks);
     if (opening && state.sessions.has(opening.id)) {
       const top = owner(opening.id)?.id ?? opening.id;
       if (address.get("focus") === "1") {

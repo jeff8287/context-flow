@@ -1660,6 +1660,21 @@ const unclipped = new Set<string>();
  *  again, so that a reader far down one of them is not left in a shorter text. */
 const wholes = new Map<string, Item>();
 
+/** A talk read while it is out of sight, folded away or behind another side of its session, has no view to stand in:
+ *  it stands where a talk just opened does once it has one. (A page inside a window does this by itself, for every
+ *  talk it held: comparison-pane.ts.) */
+let unseen: ResizeObserver | undefined;
+function standOnceSeen(body: HTMLElement) {
+  unseen?.disconnect();
+  const watch = new ResizeObserver(() => {
+    if (!body.clientHeight) return;
+    watch.disconnect();
+    standTalk(body);
+  });
+  unseen = watch;
+  watch.observe(body);
+}
+
 /** Where a talk stands when it is opened with nothing in it asked for: at its last request, when that and what
  *  followed are more than the view holds, so that what was asked is read before the answer; else at its end. A
  *  session at work is shown at its end, where its work comes in. */
@@ -2029,6 +2044,7 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
   }
   (CSS as unknown as { highlights?: Map<string, unknown> }).highlights?.delete("piece");
   if (target) {
+    unseen?.disconnect();
     target.scrollIntoView({ block: atTop ? "start" : "center" });
     if (atTop) steered = body.scrollTop; // the white line is already where it was opened from
     else report(body); // a talk too short to be moved says where it is all the same
@@ -2043,8 +2059,10 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
       markSpan(target, span);
     }
   } else {
-    if (opening) standTalk(body);
-    else body.scrollTop = body.scrollHeight;
+    if (opening) {
+      standTalk(body);
+      if (!body.clientHeight && !state.embedded) standOnceSeen(body);
+    } else body.scrollTop = body.scrollHeight;
     report(body);
   }
   opening = false;
