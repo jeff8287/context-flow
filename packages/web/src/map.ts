@@ -999,7 +999,7 @@ export function drawMap() {
       // the last thing said to it from here came to nothing: nor does that pass by itself
       tile.classList.add("needs");
       tile.title = failedWord(session.failed) + ": " + session.failed.error;
-      status.append(h("i", "bang", "!"), h("span", "", stateWord(session)));
+      status.append(h("i", "bang", "!"), h("span", "", (session.activity === "running" ? "작업 중 · " : "") + failedWord(session.failed)));
     } else if (session.activity === "running") status.append(h("i", "pulse"), h("span", "", "작업 중" + (quiet >= 2 ? " · " + quiet + "분째 조용" : session.nowFile ? " · " + session.nowFile.split("/").pop() : "")));
     else if (session.activity === "waiting") status.append(h("i", "wait-dot"), h("span", "", "답 기다림"));
     else status.append(h("span", "", ago(session.updatedAt, now) + " 전"));

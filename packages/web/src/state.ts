@@ -1,7 +1,7 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
-import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Sent, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Sent, SentNow, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 import type { SharedBasket } from "./comparison-bridge.ts";
 import type { Spec } from "./drag.ts";
 import { NONE, type Picked } from "./pick.ts";
@@ -91,7 +91,7 @@ export const state = {
   pins: null as Pin[] | null,
   /** What became of the last thing said from here to each session, whatever project it is of. null: the server does not
    *  say (it is older than the screen). */
-  sent: null as Sent[] | null,
+  sent: null as SentNow | null,
   query: "",
   /** Where the words being looked for were said, and for which words that was asked. */
   hits: [] as Hit[],

@@ -1,8 +1,8 @@
 // How it stands with each of the sessions one thing was said to, worked out from what the server says became of it.
 // Nothing of the page in here, so that it can be tried without one; the card that shows it is batch.ts.
-import type { Sent, SessionHead } from "../../core/src/model.ts";
+import type { Sent, SentNow, SessionHead } from "../../core/src/model.ts";
 
-/** One it goes to. far: its project, when that is not on the map. */
+/** One it goes to. */
 export interface One {
   session: SessionHead;
   project: string;
@@ -10,8 +10,15 @@ export interface One {
   id?: string;
   /** Why the server would not take it. */
   refused?: string;
-  /** What was last heard of it. */
+  /** When it refused; of a reservation that is sent again, since when what is heard is of this sending. */
+  at?: number;
+  /** What was last heard of it, and from which start of the server. */
   last?: Sent;
+  server?: string;
+  /** The server was started again while the session was at it: how that ended is not known. */
+  lost?: true;
+  /** The person has said something else to the session since it came to nothing. */
+  past?: true;
 }
 export type Tone = "" | "go" | "ask" | "good" | "bad";
 /** How it stands with one of them. again: it can be said again. over: nothing more is to come. */
@@ -27,23 +34,33 @@ const SAYS: Record<Sent["state"], Standing> = {
   failed: { word: "답하지 못함", tone: "bad", over: true },
 };
 
-/** Take what the server says now for one of them. sent: null when the server says nothing of the kind. */
-export function hear(one: One, sent: Sent[] | null): void {
-  if (!one.id || !sent) return;
-  const now = sent.find((other) => other.session === one.session.id);
-  if (now?.id === one.id) one.last = now;
-  // it is told of no more. What had ended had ended; what waited was taken back; and of a turn that was under way only
-  // a server that was started again knows nothing
-  else if (one.last?.state === "waiting") one.last = { ...one.last, state: "stopped", error: "예약을 취소했습니다" };
-  else if (one.last && !SAYS[one.last.state].over) one.last = { ...one.last, state: "stopped", error: "서버가 다시 시작되어 결과를 모릅니다. 대화에서 확인해 주세요" };
+/** Take what the server says now for one of them. now: null when the server says nothing of the kind. */
+export function hear(one: One, now: SentNow | null): void {
+  if (!now) return;
+  if (one.id) {
+    const last = now.sent.find((other) => other.id === one.id && other.at >= (one.at ?? 0));
+    if (last) Object.assign(one, { last, server: now.server, lost: undefined });
+    // It is told of no more. That says nothing of what became of it: what had ended had ended, and what waited still
+    // does, until a server says otherwise. Only of a turn that was under way another server never will.
+    else if (one.server !== now.server && (one.last?.state === "running" || one.last?.state === "asks")) one.lost = true;
+  }
+  const since = one.refused ? one.at : one.last?.state === "failed" ? one.last.at : undefined;
+  if (since !== undefined && now.sent.some((other) => other.session === one.session.id && other.id !== one.id && other.said > since)) one.past = true;
+  else if (since === undefined) one.past = undefined; // (it was sent again, from here or from another screen)
 }
 
+const PAST = "그 뒤에 이 세션에 다른 말을 보냈습니다";
 export function standing(one: One, told: boolean): Standing {
-  if (one.refused) return { word: "보내지 못함", why: one.refused, tone: "bad", again: true, over: true };
+  if (one.lost) return { word: "알 수 없음", why: "서버가 다시 시작되어 어떻게 끝났는지 모릅니다. 대화에서 확인해 주세요", tone: "bad", over: true };
+  const failed = (word: string, why: string | undefined, again: boolean): Standing => (one.past
+    ? { word, why: [why, PAST].filter(Boolean).join(" · "), tone: "", over: true }
+    : { word, ...(why ? { why } : {}), tone: "bad", over: true, ...(again ? { again: true } : {}) });
+  if (one.refused) return failed("보내지 못함", one.refused, true);
   if (!one.id) return { word: "보내는 중", tone: "go" };
   if (!one.last) return told ? { word: "보냄", tone: "go" } : { word: "보냄", tone: "good", over: true };
   const { state: at, error, unsaid, reserved } = one.last;
-  return { ...SAYS[at], ...(at === "failed" && reserved ? { word: "보내지 못함" } : {}), ...(error ? { why: error } : {}), ...(at === "failed" && unsaid ? { again: true } : {}) };
+  if (at === "failed") return failed(reserved ? "보내지 못함" : SAYS.failed.word, error, Boolean(unsaid));
+  return { ...SAYS[at], ...(error ? { why: error } : {}) };
 }
 
 /** How many of them stand how, in a line. */

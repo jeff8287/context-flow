@@ -13,7 +13,9 @@
 //                                 Gemini app's conversation is spoken to only this way
 // Ask it to "고쳐" (fix, edit) something and it asks leave to add a line to NOTES.md in the session's folder.
 // Say "바로 실패" (fail at once) to Claude Code or Codex and the turn fails before a word is answered, as when a plan's
-// limit is reached; say "도중에 실패" (fail midway) and it fails after its first words.
+// limit is reached; say "도중에 실패" (fail midway) and it fails after its first words. Say "한참 생각" (think a good while)
+// to Codex and three seconds pass before its first word.
+// CONTEXT_FLOW_DEMO_LOGGED_OUT=<ms>: Claude Code is not signed in, and takes that long to say so.
 // The first-run tour (demo/tour.ts) names a file of answers set beforehand in CONTEXT_FLOW_DEMO_ANSWERS: a request
 // that has one of its words in it is given that answer instead.
 import { spawnSync } from "node:child_process";
@@ -577,6 +579,7 @@ function asCodex(): void {
     const added = hooked(thread.id, prompt, thread.cwd, recordOf(thread.id), "codex");
     // the record names a picture the way the real client's record does
     codexRecord(thread.id, turnId, codexAsked(turnId, prompt, added, pictures.map((one) => ({ type: "local_image", path: one.path }))));
+    if (/한참 생각/.test(typedOf(prompt))) await pause(3000);
     let edited: "done" | "refused" | null = null;
     if (wantsEdit(prompt)) {
       const change = edit(thread.cwd, prompt);
@@ -754,7 +757,11 @@ function say(name: string, prompt: string): void {
 }
 
 const [mode, ...rest] = process.argv.slice(2);
-if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") console.log(JSON.stringify({ loggedIn: true }));
+if (mode === "claude" && rest[0] === "auth" && rest[1] === "status") {
+  const out = process.env.CONTEXT_FLOW_DEMO_LOGGED_OUT;
+  if (out) await pause(Number(out));
+  console.log(JSON.stringify({ loggedIn: !out }));
+}
 else if (mode === "claude") asClaude(rest);
 else if (mode === "codex") asCodex();
 else if (mode === "agy" && rest[0] === "acp") asAcp(AGY_CLI);

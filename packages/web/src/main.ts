@@ -681,7 +681,8 @@ function exportAs(kind: "html" | "json") {
   el<HTMLElement>("io-menu").hidden = true;
 }
 
-let urgentCursor = 0;
+/** The sessions that need the person which the button took them to in this round of it. */
+const visited = new Set<string>();
 const isUrgentSession = (session: Session) => session.activity !== "archived" && (mine(session) || session.activity === "waiting");
 
 function drawHubBar() {
@@ -725,8 +726,10 @@ function drawHubBar() {
   needBtn.title = urgent.length ? "누를 때마다 답이나 허용을 기다리거나, 보낸 말이 실패한 다음 세션으로 바로 갑니다" : "지금 응답을 기다리는 세션이 없습니다";
   needBtn.onclick = () => {
     if (!urgent.length) return;
-    const target = urgent[urgentCursor % urgent.length];
-    urgentCursor = (urgentCursor + 1) % urgent.length;
+    // (by name, not by place: one that failed is out of the line once it was looked at)
+    if (urgent.every((session) => visited.has(session.id))) visited.clear();
+    const target = urgent.find((session) => !visited.has(session.id))!;
+    visited.add(target.id);
     state.on.add(owner(target.id)?.id ?? target.id);
     act.openChat(target.id);
     requestAnimationFrame(() => act.panToSession(target.id));
@@ -1264,9 +1267,10 @@ function listen() {
   sourceFor = project;
   const made = new EventSource("/api/events?project=" + encodeURIComponent(project));
   source = made;
+  let broke = false;
   made.onmessage = (message) => {
     if (source !== made) return;
-    let event: { t?: string; watching?: boolean; sent?: SentNow | SentNow["sent"] } & Partial<Marked>;
+    let event: { t?: string; watching?: boolean; server?: string; sent?: SentNow | SentNow["sent"] } & Partial<Marked>;
     try {
       event = JSON.parse(message.data);
     } catch {
@@ -1275,29 +1279,33 @@ function listen() {
     if (event.t === "hello") {
       state.live = Boolean(event.watching);
       if (event.sent && !Array.isArray(event.sent)) sentElsewhere(event.sent);
-    } else if (event.t === "sent" && event.at && Array.isArray(event.sent)) sentElsewhere({ at: event.at, sent: event.sent });
+      if (broke) soon(); // (what the records came to meanwhile nobody told)
+      broke = false;
+    } else if (event.t === "sent" && event.at && event.server && Array.isArray(event.sent)) sentElsewhere({ at: event.at, server: event.server, sent: event.sent });
     else if (event.t === "changed") soon();
     else if (event.t === "marked" && event.sessions && event.pins) markedElsewhere({ at: event.at, sessions: event.sessions, pins: event.pins });
   };
   // The server went away (the browser asks for it again by itself), or it knows nothing of this (asked again at the next reading).
-  made.onerror = () => { if (source === made) state.live = false; };
+  made.onerror = () => { if (source === made) { state.live = false; broke = true; } };
 }
 
 /** When what is known of what was said from here was so: what is heard late does not take the place of what is newer. */
 let sentAt = 0;
+/** Of these the person is to see that what was last said to them from here came to nothing. */
+const failures = () => (state.sent?.sent ?? []).filter((one) => one.state === "failed" && !one.seen);
 /** What the server says became of what was said from here: what is new in it that the person is to be told of. The first
  *  time nothing is: the rows and tiles say what stands. */
 function takeSent(got: SentNow): Notice[] {
   if (got.at <= sentAt) return [];
   const before = state.sent;
   sentAt = got.at;
-  state.sent = got.sent;
+  state.sent = got;
   hearBatches();
-  return before ? noticesOfSent(before, got.sent, (id) => state.sessions.has(id)) : [];
+  return before ? noticesOfSent(before.sent, got.sent, (id) => state.sessions.has(id)) : [];
 }
 /** Say on each of these whether the last thing said to it from here came to nothing. */
 function layFailed<T extends Listed>(sessions: T[]): T[] {
-  const failed = new Map((state.sent ?? []).filter((one) => one.state === "failed").map((one) => [one.session, one]));
+  const failed = new Map(failures().map((one) => [one.session, one]));
   for (const session of sessions) {
     const one = failed.get(session.id);
     if (one) session.failed = one;
@@ -1310,9 +1318,9 @@ function layFailed<T extends Listed>(sessions: T[]): T[] {
 function sentElsewhere(got: SentNow) {
   if (hands) return void window.setTimeout(() => sentElsewhere(got), 300);
   if (state.bundle) return; // (an exported record is read: it is taken with the next reading of the clients' own)
-  const was = JSON.stringify((state.sent ?? []).filter((one) => one.state === "failed"));
+  const was = JSON.stringify(failures());
   const news = takeSent(got);
-  if (JSON.stringify((state.sent ?? []).filter((one) => one.state === "failed")) !== was) {
+  if (JSON.stringify(failures()) !== was) {
     layFailed(state.snap?.sessions ?? []);
     for (const other of others.values()) layFailed(other.sessions);
     layFailed(state.pins ?? []);
@@ -1403,12 +1411,12 @@ function announce(list: Notice[]) {
   const gone = away();
   for (const notice of list) {
     if (state.sessions.get(notice.sessionId)?.hidden) continue; // it was left out of the list so as not to be told of
-    if (!gone && (state.open === notice.sessionId || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
+    if (!gone && ((state.open === notice.sessionId && !state.minimized) || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
     const far = notice.project;
     if (far && others.get(far)?.sessions.find((one) => one.id === notice.sessionId)?.hidden) continue;
     const open = () => (far && !state.sessions.has(notice.sessionId) ? act.openElsewhere(far, notice.sessionId) : act.openChat(notice.sessionId));
     // (what was said to several has a card of its own, which says how it ended with each)
-    const told = notice.kind !== "approval" && notice.kind !== "input" && notice.kind !== "same-file" && inBatch(notice.sessionId, notice.of);
+    const told = notice.kind !== "approval" && inBatch(notice.sessionId, notice.of);
     if (tells.page && !told) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
     if (!gone) continue;
     unseen += 1;

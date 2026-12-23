@@ -1,4 +1,4 @@
-import { attachComparisonPieces, closeChat, drawChat, refreshComparisonControls, standTalk } from "./chat.ts";
+import { attachComparisonPieces, closeChat, drawChat, refreshComparisonControls, standTalk, watchLooks } from "./chat.ts";
 import { COMPARISON_QUERY, dockSlot, type ComparisonLink, type ComparisonPane, type ComparisonTarget, type ComparisonViewState, type ComparisonWindow } from "./comparison-bridge.ts";
 import { stopDictation } from "./dictate.ts";
 import { setCarryBridge, type Spec } from "./drag.ts";
@@ -62,6 +62,7 @@ export function startComparisonPane(): boolean {
   if (asked.get("apart") === "1") document.documentElement.classList.add("apart-embedded");
   if (asked.get("theme") === "dark" || asked.get("theme") === "light") document.documentElement.dataset.theme = asked.get("theme")!; // before the first map comes
   state.embedded = true;
+  watchLooks();
   const chat = el<HTMLElement>("chat");
   chat.tabIndex = -1;
   const part = (name: "talk" | "ctx") => chat.querySelector<HTMLElement>(":scope > ." + name);

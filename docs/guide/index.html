@@ -203,11 +203,12 @@ npm run serve</code></pre></div>
 
 <h2 id="find">세션 찾기</h2>
 <h3 id="status">목록과 상태</h3>
-<p>가장 먼저 볼 것은 <strong>내 차례</strong>입니다. 허용이나 답을 기다리며 멈춘 세션만 남습니다.</p>
+<p>가장 먼저 볼 것은 <strong>내 차례</strong>입니다. 허용이나 답을 기다리며 멈춘 세션과, 보낸 말이 실패한 세션만 남습니다.</p>
 <div class="pair">
 <figure><button><img src="img/side.webp" width="528" height="1120" alt="세션 목록. 맨 위 세션에 허용 기다림이 붙어 있다"></button><figcaption>멈춘 세션이 맨 위에 옵니다</figcaption></figure>
 <div class="scroll"><table class="stack"><thead><tr><th>상태</th><th>뜻</th></tr></thead><tbody>
 <tr><td>허용 기다림, 입력 기다림</td><td>작업 도중 사람을 기다리느라 멈췄습니다. 지금 가 봐야 합니다.</td></tr>
+<tr><td>답하지 못함, 예약 실패</td><td>여기서 보낸 말이 실패했습니다. 대화를 열면 까닭이 있습니다.</td></tr>
 <tr><td>작업 중</td><td>에이전트가 일하고 있습니다. 2분 넘게 기록이 없으면 ‘N분째 조용’이 붙습니다.</td></tr>
 <tr><td>답 기다림</td><td>답을 내고 멈춘 지 하루가 안 됐습니다. 다음 말을 기다립니다.</td></tr>
 <tr><td>이전</td><td>하루 넘게 조용합니다. ‘이전 세션 N개’ 안에 접혀 있습니다.</td></tr>
@@ -401,7 +402,7 @@ gemini extensions install "$PWD/plugin"
 </ol>
 <figure class="mid"><button><img src="img/same.webp" width="976" height="808" alt="같은 말 보내기 창. 받는 세션 셋과 보낼 말, 세션 3개에 보내기 단추가 있다"></button><figcaption>둘은 바로 받고, 작업 중인 하나는 끝난 뒤에 받습니다</figcaption></figure>
 <p>세션마다 따로 일하므로 사용량도 세션 수만큼 듭니다. 보낸 말은 되돌릴 수 없고, 담아 둔 조각은 함께 가지 않습니다.</p>
-<p>보낸 뒤에는 지도 오른쪽 위 카드 한 장에 세션마다 어떻게 됐는지가 나옵니다. 실패한 세션이 있으면 까닭이 적히고, 카드의 <strong>다시 보내기…</strong>로 그 세션들에만 다시 보냅니다.</p>
+<p>보낸 뒤에는 지도 오른쪽 위 카드 한 장에 세션마다 어떻게 됐는지가 나옵니다. 실패한 세션이 있으면 까닭이 적히고, 카드의 <strong>다시 보내기…</strong>로 답하기 전에 실패한 세션에만 다시 보냅니다. 답하다가 끊긴 세션은 대화를 보고 정하세요.</p>
 
 <h2 id="always">늘 띄워 두기</h2>
 <h3 id="service">로그인할 때 자동으로 띄우기</h3>

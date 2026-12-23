@@ -18,7 +18,7 @@ import type { One } from "./said.ts";
 import { resumePreview } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
 import type { Listed } from "./tree.ts";
-import type { Pin, Project, Session } from "../../core/src/model.ts";
+import type { Pin, Project, Sent, Session } from "../../core/src/model.ts";
 import { forks, talks } from "../../core/src/util.ts";
 
 /** A session as the list knows it. far: the project it is of, when that one is not on the map. */
@@ -285,9 +285,9 @@ function deaf(session: Listed): string {
 }
 
 /** One that something is said to: the session, and the project it is of. Kept as it was when it was chosen: while it
- *  is being said to one after another, another project may be put on the map. instead: a reservation that could not be
- *  sent, whose place this takes. */
-interface To { session: Listed; project: string; instead?: string }
+ *  is being said to one after another, another project may be put on the map. reserved: its reservation that could
+ *  not be sent, which is sent again. */
+interface To { session: Listed; project: string; reserved?: Sent }
 const toOf = (id: string): To | undefined => {
   const found = around.find(id);
   return found && { session: found.session, project: found.far ?? state.snap!.project.id };
@@ -297,8 +297,9 @@ const toAll = (ids: string[]) => ids.map(toOf).filter((one): one is To => Boolea
 let unsaid = "";
 
 /** Write one thing and say it to all of these. Who gets it, and when, stands over the box; the button says to how
- *  many it goes. text: what is in the box to begin with (what did not get to some of them, to be said again). */
-function sayToAll(all: To[], text = unsaid) {
+ *  many it goes. text: what is in the box to begin with (what did not get to some of them, to be said again).
+ *  gone: called when it is sent. */
+function sayToAll(all: To[], text = unsaid, gone?: () => void) {
   const kept = text === unsaid; // (said again after it failed, it may stand beside something newer that was begun: that is left alone)
   const going = all.filter((one) => !deaf(one.session));
   const list = h("ul", "ask-list");
@@ -317,6 +318,7 @@ function sayToAll(all: To[], text = unsaid) {
     const words = box.value.trim();
     if (!words) return "보낼 말을 적어 주세요";
     if (kept) unsaid = "";
+    gone?.();
     void sendAll(going, words);
   });
   const able = () => { go.disabled = !going.length || !box.value.trim(); };
@@ -326,18 +328,22 @@ function sayToAll(all: To[], text = unsaid) {
 }
 
 async function sendAll(all: To[], text: string) {
-  const rows: One[] = all.map(({ session, project }) => ({ session, project }));
+  const rows: One[] = all.map(({ session, project, reserved }) => ({ session, project, ...(reserved ? { at: reserved.at + 1 } : {}) }));
   const batch = startBatch(text, rows, {
-    again: (to) => sayToAll(to.map((one) => ({ ...(toOf(one.session.id) ?? one), ...(one.last?.reserved ? { instead: one.last.id } : {}) })), text),
+    again: (to, gone) => sayToAll(to.map((one) => ({ ...(toOf(one.session.id) ?? one), ...(one.last?.reserved ? { reserved: one.last } : {}) })), text, gone),
     left: () => { unsaid ||= text; }, // (the words are not to go with the card)
   });
   for (const [at, to] of all.entries()) {
     try {
-      if (to.instead) await post("/api/follow-up/cancel", { session: to.session.id, id: to.instead });
-      rows[at].id = (await sayTo(to.session, to.project, text)).id;
+      if (to.reserved) {
+        // it waits again in its place, in the words it has now: they are kept all the while, should it fail again
+        const { ok } = await post<{ ok: boolean }>("/api/follow-up/again", { session: to.session.id, id: to.reserved.id, text });
+        if (!ok) throw new Error("이 예약은 그 사이에 보냈거나 취소했습니다. 대화를 확인해 주세요");
+        rows[at].id = to.reserved.id;
+      } else rows[at].id = (await sayTo(to.session, to.project, text)).id;
       saidElsewhere(to.session.id);
     } catch (error) {
-      rows[at].refused = (error as Error).message;
+      Object.assign(rows[at], { refused: (error as Error).message, at: Date.now() });
     }
     batch.drawn();
   }

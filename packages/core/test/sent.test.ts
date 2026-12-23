@@ -1,13 +1,14 @@
 // What became of what was said from here, as every screen is told of it; and the messages that wait for a turn to end,
 // kept on the disk so that they outlive the server that was to send them.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Sent, SentNow, TurnEvent } from "../src/model.ts";
 import { sentLog } from "../src/sent.ts";
-import { dropFollowUp, followUpElsewhere, keepFollowUp, takeFollowUps, touchFollowUp } from "../src/store.ts";
+import { dropFollowUp, followUpElsewhere, keepBroken, keepFollowUp, takeBroken, takeFollowUps, touchFollowUp } from "../src/store.ts";
 import type { Turn } from "../src/talk.ts";
 
 /** A turn whose events the test gives. */
@@ -31,10 +32,10 @@ test("a turn is told of as it goes: at work, asking, at work again, ended", asyn
   const states: (string | undefined)[] = [];
   log.goes(who("a"), turn);
   for (const event of [{ t: "text", d: "x" }, { t: "ask", id: "1", title: "", detail: "" }, { t: "ask", id: "2", title: "", detail: "" }, { t: "answered", id: "1", allow: true }, { t: "answered", id: "2", allow: false }, { t: "done", ok: true }] as TurnEvent[]) {
-    states.push(log.of("a")?.state);
+    states.push(log.one("t1")?.state);
     turn.emit(event);
   }
-  states.push(log.of("a")?.state);
+  states.push(log.one("t1")?.state);
   assert.deepEqual(states, ["running", "running", "asks", "asks", "asks", "running", "done"]);
   // all that changed at one time is told of once, and later tellings are newer
   await Promise.resolve();
@@ -52,44 +53,66 @@ test("one that fails says why, and whether it can be said again", () => {
     const turn = made("turn of " + id);
     log.goes(who(id), turn);
     events.forEach((event) => turn.emit(event));
-    return log.of(id)!;
+    return log.one("turn of " + id)!;
   };
-  assert.deepEqual([fail("once", [{ t: "done", ok: false, error: "한도" }]).unsaid, log.of("once")!.error], [true, "한도"]);
+  assert.deepEqual([fail("once", [{ t: "done", ok: false, error: "한도" }]).unsaid, log.one("turn of once")!.error], [true, "한도"]);
   assert.equal(fail("midway", [{ t: "text", d: "x" }, { t: "done", ok: false, error: "끊김" }]).unsaid, undefined);
   // Orca does not say whether it took the words: they are not offered to be said a second time
   assert.equal(fail("maybe", [{ t: "done", ok: false, error: "?", maybe: true }]).unsaid, undefined);
   assert.equal(fail("orca", [{ t: "step", kind: "orca", label: "" }, { t: "done", ok: true }]).state, "given");
 });
 
-test("a turn the person stops is no failure, and what is said next takes the place of what was", () => {
+test("a turn the person stops is no failure", () => {
   const log = sentLog(() => {});
   const first = made("t1");
   log.goes(who("a"), first);
   log.stops(first);
   first.emit({ t: "done", ok: false, error: "멈췄습니다" });
-  assert.equal(log.of("a")?.state, "stopped");
-  const second = made("t2");
-  log.goes(who("a"), second);
-  const third = made("t3");
-  log.goes(who("a"), third);
-  second.emit({ t: "done", ok: false, error: "늦은 소식" }); // of what was said before: nothing of what is now
-  assert.deepEqual([log.of("a")?.id, log.of("a")?.state], ["t3", "running"]);
-  assert.equal(log.drop("a", "t2"), false);
-  assert.equal(log.drop("a", "t3"), true);
-  assert.equal(log.of("a"), undefined);
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.error], ["stopped", undefined]);
+});
+
+test("what is reserved while a turn is at work hides nothing of that turn", () => {
+  const log = sentLog(() => {});
+  const turn = made("t1");
+  log.goes(who("a"), turn);
+  log.waits(who("a"), "r1");
+  turn.emit({ t: "ask", id: "1", title: "", detail: "" });
+  assert.deepEqual(told(log.now())?.map((one) => one.slice(1, 3)), [["r1", "waiting"], ["t1", "asks"]]);
+  turn.emit({ t: "done", ok: false, error: "한도" });
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen, log.one("r1")?.state], ["failed", undefined, "waiting"]);
+  // then the reservation goes: that one failed is no longer what the person has to look at, but it is still known
+  log.goes(who("a"), made("t2"), "r1");
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen, log.one("r1")?.state], ["failed", true, "running"]);
+});
+
+test("a failure is marked until it is seen, and told of a while longer; words that are kept stay marked", () => {
+  const log = sentLog(() => {});
+  const turn = made("t1");
+  log.goes(who("a"), turn);
+  assert.equal(log.seen("a", "t1"), false); // (it has not failed)
+  turn.emit({ t: "done", ok: false, error: "한도" });
+  assert.equal(log.seen("a", "another"), false);
+  assert.equal(log.seen("a", "t1"), true);
+  assert.equal(log.seen("a", "t1"), false);
+  assert.deepEqual([log.one("t1")?.state, log.one("t1")?.seen], ["failed", true]);
+  log.kept(who("b"), "r1", "없음");
+  assert.equal(log.seen("b", "r1"), false);
 });
 
 test("a reservation goes by one id from the wait to the end, and its words are kept when it could not be sent", () => {
   const log = sentLog(() => {});
-  log.waits(who("a"), "r1");
-  assert.equal(log.of("a")?.state, "waiting");
+  log.waits(who("a"), "r1", 1000);
+  assert.equal(log.one("r1")?.state, "waiting");
   const turn = made("t1");
   log.goes(who("a"), turn, "r1");
-  assert.deepEqual([log.of("a")?.id, log.of("a")?.state], ["r1", "running"]);
+  assert.deepEqual([log.one("r1")?.said, log.one("r1")?.state], [1000, "running"]);
   log.kept(who("a"), "r1", "세션을 찾지 못했습니다");
   assert.deepEqual(told(log.now()), [["a", "r1", "failed", "세션을 찾지 못했습니다", true, true]]);
+  assert.deepEqual([log.one("r1")?.said, typeof log.one("r1")?.from], [1000, "number"]); // (a turn was begun with it)
   log.kept(who("a"), "r1", "?", true);
-  assert.equal(log.of("a")?.unsaid, undefined);
+  assert.equal(log.one("r1")?.unsaid, undefined);
+  log.ends("r1", "예약을 취소했습니다");
+  assert.deepEqual(told(log.now()), [["a", "r1", "stopped", "예약을 취소했습니다", false, true]]);
 });
 
 /** With a folder of this tool's own that is empty to begin with. */
@@ -113,20 +136,32 @@ test("a message that waits is another server's only once the one that keeps it i
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(join(folder, "follow-ups")), ["s1.json"]);
   // its keeper is there
-  assert.deepEqual([takeFollowUps("two"), followUpElsewhere("s1", "two"), followUpElsewhere("s1", "one")], [[], true, false]);
+  assert.deepEqual([takeFollowUps("two"), followUpElsewhere("s1", "two")?.id, followUpElsewhere("s1", "one")], [[], "r1", null]);
   assert.equal(touchFollowUp("s1", "one"), true);
   // its keeper has not said so for a while
   const long = (Date.now() - 60_000) / 1000;
   utimesSync(path, long, long);
-  assert.equal(followUpElsewhere("s1", "two"), false);
+  assert.equal(followUpElsewhere("s1", "two"), null);
   const [taken] = takeFollowUps("two");
-  assert.deepEqual(taken.kept, { ...kept, keeper: "two" });
+  assert.deepEqual([taken.kept.keeper, taken.kept.id, taken.kept.message], ["two", "r1", kept.message]);
   assert.ok(Math.abs(taken.since / 1000 - long) < 1);
   // the first one comes back (its computer slept): it is no longer its own to send, or to clear away
   assert.equal(touchFollowUp("s1", "one"), false);
   dropFollowUp("s1", "one");
   assert.equal(existsSync(path), true);
   assert.deepEqual(takeFollowUps("two"), []);
+  // sent by the second one and cleared away, it is not the first one's again
+  const whole = readFileSync(path, "utf8");
+  rmSync(path);
+  assert.equal(touchFollowUp("s1", "one"), false);
+  // the process that kept it is there no more: nobody waits to be sure
+  const { pid } = spawnSync(process.execPath, ["-e", ""]);
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(whole), keeper: "crashed", at: pid }));
+  assert.equal(followUpElsewhere("s1", "one"), null);
+  // (said of another computer, that says nothing)
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(whole), keeper: "crashed", at: pid, of: "another computer" }));
+  assert.equal(followUpElsewhere("s1", "one")?.id, "r1");
+  writeFileSync(path, whole);
   // let go of, it is taken at once
   keepFollowUp({ ...taken.kept, keeper: "" });
   assert.equal(takeFollowUps("three").length, 1);
@@ -134,4 +169,18 @@ test("a message that waits is another server's only once the one that keeps it i
   assert.equal(existsSync(path), false);
   // no session's name leads out of the folder
   assert.throws(() => keepFollowUp({ session: "../x", keeper: "one" }));
+}));
+
+test("the turns a server broke off when it ended are told of once by the next one", () => own((folder) => {
+  assert.deepEqual(takeBroken(), []);
+  const log = sentLog(() => {});
+  log.goes(who("a"), made("t1"));
+  log.waits(who("b"), "r1");
+  keepBroken(log.under());
+  const next = sentLog(() => {});
+  for (const one of takeBroken()) next.broke(one);
+  assert.deepEqual(told(next.now())?.map((one) => one.slice(0, 3)), [["a", "t1", "failed"]]);
+  assert.match(next.one("t1")?.error ?? "", /다시 시작되어/);
+  assert.notEqual(next.now().server, log.now().server);
+  assert.deepEqual([takeBroken(), existsSync(join(folder, "broken-off.json"))], [[], false]);
 }));

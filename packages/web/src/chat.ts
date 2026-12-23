@@ -48,7 +48,10 @@ let live: { session: string; turn: string; source: EventSource } | null = null;
  *  the foot of its talk until something is said there again. */
 const troubles = new Map<string, { text: string; at: number }>();
 /** What was last sent from here, so that it can be put back in the box if the session did not take it. */
-let sent = { turn: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
+let sent = { turn: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[] };
+/** What went from here to each session last, for as long as it is not known that the session took it: its talk may be
+ *  closed when it turns out that it did not. */
+const untaken = new Map<string, { turn: string; text: string; pieces: string[] }>();
 const followUps = new Map<string, FollowUp>();
 const submitting = new Set<string>();
 const cancelling = new Set<string>();
@@ -1039,14 +1042,50 @@ export async function forkEnd(id: string): Promise<string | void> {
  *  until it is sent again or taken back.) */
 export function lookAtFailure(id: string) {
   const failed = state.sessions.get(id)?.failed;
-  if (!failed || failed.reserved || state.open !== id || state.minimized || state.tab !== "talk") return;
-  if (document.visibilityState !== "visible" || !(state.embedded || document.hasFocus())) return;
-  if (live?.session !== id && !troubles.has(id)) {
-    troubles.set(id, { text: failed.error ?? "끝내지 못했습니다", at: failed.at });
+  if (!failed || failed.reserved || state.open !== id || state.minimized || state.tab !== "talk" || !looksOn()) return;
+  // (followed here to its end, it was said as it came: a moment before the server told of it)
+  if (live?.session !== id && failed.at > (troubles.get(id)?.at ?? 0) + 2000) {
+    const text = failed.error ?? "끝내지 못했습니다";
+    troubles.set(id, { text, at: failed.at });
     const body = part("talk");
-    if (body && readTo === id && !body.querySelector(":scope > .turn-error, :scope > .turn-live > .turn-error")) body.append(h("div", "turn-error", failed.error ?? "끝내지 못했습니다"));
+    if (body && readTo === id) {
+      body.querySelectorAll(":scope > .turn-error, :scope > .turn-live > .turn-error").forEach((node) => node.remove());
+      body.append(h("div", "turn-error", text));
+    }
   }
+  const was = untaken.get(id);
+  if (failed.unsaid && was?.turn === failed.id && !giveBack(id, was)) return; // (something else is being written: they wait for the box)
   void post("/api/sent/seen", { session: id, id: failed.id }).catch(() => {}); // (it is told of again at the next look)
+}
+
+/** Whether the person can see this page's talk now: a pane of its own may be folded away, and is looked at with the page it is in. */
+function looksOn(): boolean {
+  if (document.visibilityState !== "visible") return false;
+  if (!state.embedded) return document.hasFocus();
+  try {
+    return Boolean(window.frameElement?.getClientRects().length) && window.parent.document.hasFocus();
+  } catch {
+    return document.hasFocus();
+  }
+}
+/** A pane was unfolded, or the page it is in is looked at again: what failed in its talk meanwhile is seen now. */
+export function watchLooks() {
+  const look = () => { if (state.open) lookAtFailure(state.open); };
+  new ResizeObserver(look).observe(document.documentElement);
+  window.parent.addEventListener("focus", look);
+  window.addEventListener("focus", look);
+}
+
+/** The session never took it: back into the box it goes, with its pieces, unless something else is being written there. */
+function giveBack(id: string, was: { text: string; pieces: string[] }): boolean {
+  const input = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (!input || state.open !== id || redo?.session === id || input.value || readDraft(id) || state.attached.size || picked.length) return false;
+  untaken.delete(id);
+  input.value = was.text;
+  input.dispatchEvent(new Event("input"));
+  for (const piece of was.pieces) if (state.basket.some((one) => one.id === piece)) state.attached.add(piece);
+  drawBasket();
+  return true;
 }
 
 /** Say something to a session, whether or not its talk is open: at once, or, while it is at work, once its turn has
@@ -1054,6 +1093,7 @@ export function lookAtFailure(id: string) {
 export async function sayTo(session: Pick<Session, "id" | "activity"> & { inOrca?: Session["inOrca"] }, project: string, text: string): Promise<{ id: string; later: boolean }> {
   const { id } = session;
   if (submitting.has(id)) throw new Error("앞서 보낸 말을 준비하는 중입니다");
+  troubles.delete(id);
   const here = state.sessions.get(id) ?? session;
   const payload = { project, session: id, text, pieces: [], ...(here.inOrca && !throughOrca(here) ? { via: "own" } : {}) };
   const later = async () => {
@@ -2598,7 +2638,8 @@ async function submitRedo(id: string) {
     const files = await wireFiles(taken);
     const boundary = going.after ? { after: going.item, title: going.after.title } : { item: going.item };
     const made = await post<{ turn: string; session: string }>("/api/fork", { project: state.snap!.project.id, session: id, ...boundary, text, pieces: along.map(wire), ...(files.length ? { files } : {}), ...(wantModel ? { model: wantModel } : {}), ...(session && effortNow(session.client, wantModel || session.model) ? { effort: effortNow(session.client, wantModel || session.model) } : {}) });
-    sent = { turn: made.turn, text, pieces: [], files: taken, taken: false };
+    sent = { turn: made.turn, text, pieces: [], files: taken };
+    untaken.set(made.session, { turn: made.turn, text, pieces: [] });
     for (const piece of along) state.on.add(home(piece.sessionId)); // so that the line to the fork is on the map
     if (redo === going) {
       dropRedo();
@@ -2876,7 +2917,7 @@ function follow(id: string, turn: string) {
   source.onmessage = (message) => {
     const event = JSON.parse(message.data) as TurnEvent;
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 160;
-    if (event.t !== "prompt" && event.t !== "done" && sent.turn === turn) sent.taken = true;
+    if (event.t !== "prompt" && (event.t !== "done" || event.ok) && untaken.get(id)?.turn === turn) untaken.delete(id);
     if (event.t === "prompt") {
       const mine = sentBubble(event.text, event.at);
       asked = { text: event.text, at: event.at ?? Date.now() };
@@ -2932,15 +2973,9 @@ function follow(id: string, turn: string) {
         const text = event.error ?? "끝내지 못했습니다";
         troubles.set(id, { text, at: Date.now() });
         box.append(h("div", "turn-error", text));
-        if (sent.turn === turn && !sent.taken && state.open === id && redo?.session !== id) {
-          // the session never took the message: back into the box it goes, with its pieces
-          const input = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
-          if (input && !input.value && !readDraft(id) && !state.attached.size && !picked.length) {
-            input.value = sent.text;
-            input.dispatchEvent(new Event("input"));
-            for (const piece of sent.pieces) if (state.basket.some((one) => one.id === piece)) state.attached.add(piece);
-            drawBasket();
-          }
+        const was = untaken.get(id);
+        if (was?.turn === turn && state.open === id && redo?.session !== id) {
+          giveBack(id, was);
           box.querySelector(".msg.user")?.remove();
         }
       }
@@ -3013,7 +3048,8 @@ async function submit(id: string) {
       followUps.set(id, followUp);
     } else {
       ({ turn } = await post<{ turn: string }>("/api/send", payload));
-      sent = { turn, text, pieces: along.map((piece) => piece.id), files: going, taken: false };
+      sent = { turn, text, pieces: along.map((piece) => piece.id), files: going };
+      untaken.set(id, { turn, text, pieces: sent.pieces });
     }
     const saved = readDraft(id);
     if (saved === draft) saveDraft(id, "");
@@ -3869,7 +3905,8 @@ async function startNew() {
     const made = await post<{ turn: string; session: string; cwd: string; project?: Project }>("/api/new", asked);
     box.value = "";
     picked = [];
-    sent = { turn: made.turn, text, pieces: [], files: going, taken: false };
+    sent = { turn: made.turn, text, pieces: [], files: going };
+    untaken.set(made.session, { turn: made.turn, text, pieces: [] });
     if (first) {
       // there is no map to put it on yet: its answer is shown here as it comes, and the map opens once its record is read
       starting = false;
