@@ -31,6 +31,8 @@
 
 ## 처음 써 보기: 둘러보기
 
+설치부터 조각 넘기기까지 화면 그림으로 따라 하는 [사용 설명](docs/guide/index.html)이 있습니다. GitHub에서는 코드로 보이므로, 저장소를 받은 뒤 `docs/guide/index.html`을 브라우저로 엽니다(macOS에서는 `open docs/guide/index.html`).
+
 Node.js 23.6 이상만 있으면 됩니다.
 
 ```sh
@@ -92,6 +94,7 @@ npm run serve          # http://127.0.0.1:8801, 이 컴퓨터에서만 열립니
 
 | 문서 | 내용 |
 |---|---|
+| [docs/guide/index.html](docs/guide/index.html) | 사용 설명. 설치, 화면 구성, 기능별 절차, 단축키, 문제 해결을 그림과 함께. 받은 뒤 브라우저로 엽니다 |
 | [docs/WHY.md](docs/WHY.md) | 어떤 질문에서 출발했고, 왜 이 방법을 택했고, 지도가 보여 주는 것을 어떻게 읽어야 하는지 |
 | [docs/TOUR.md](docs/TOUR.md) | 처음 열면 나오는 둘러보기. 무엇을 하고, 어떻게 돌고, 무엇이 어디에 남는지 |
 | [docs/DEMO.md](docs/DEMO.md) | 데모 따라 하기. 단계마다 무엇을 보고 왜 쓸모 있는지 |
