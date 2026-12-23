@@ -6,18 +6,21 @@
 // to install the app (28-install.png) and the page shown while the server is off (29-server-off.png).
 //   CONTEXT_FLOW_CHROME=<path>   the browser to drive, where it is not in one of the usual places
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { findChrome, launch, sleep } from "./chrome.ts";
 import type { Snapshot } from "../packages/core/src/model.ts";
 import { assignColours, colourHistory, paint } from "../packages/core/src/session-colours.ts";
 
 process.removeAllListeners("warning"); // node:sqlite still announces itself as experimental
-// Records of its own, beside the demo's, so that a demo running at the time is not disturbed. (Not in the system's
-// temporary folder: the tool takes files there for scratch notes, not shared work.)
-const home = join(dirname(fileURLToPath(import.meta.url)), "home-shots");
+// Records of its own, so that a demo running at the time is not disturbed. Outside the repository, in a folder every
+// computer has: the steps of a session show whole paths, and the pictures are public. (Not in the system's temporary
+// folder: the tool takes files there for scratch notes, not shared work.)
+const home = join(process.platform === "darwin" ? "/Users/Shared" : "/var/tmp", "context-flow-shots");
+// other people of this computer can write there too, and what is in the folder is erased before the first picture
+const left = lstatSync(home, { throwIfNoEntry: false });
+if (left && left.uid !== process.getuid?.()) quit("그림을 찍는 동안 쓸 폴더(" + home + ")를 다른 사용자가 이미 쓰고 있습니다. 그 폴더를 치운 뒤 다시 해 주세요.");
 process.env.CONTEXT_FLOW_DEMO_HOME = home; // read by world.ts when it is loaded, and by the stand-ins this starts
 const { unfit } = await import("./make.ts");
 const { stage } = await import("./stage.ts");
