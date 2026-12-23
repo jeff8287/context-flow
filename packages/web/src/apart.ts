@@ -6,7 +6,8 @@
 import type { Session, Snapshot } from "../../core/src/model.ts";
 import { COMPARISON_QUERY, type ComparisonLink, type ComparisonPane, type ComparisonTarget } from "./comparison-bridge.ts";
 import { startCarry } from "./drag.ts";
-import { act, branchWords, CLIENT, colorOf, el, h, ICON, keepBasket, many, owner, projectOf, projName, state } from "./state.ts";
+import { act, branchWords, CLIENT, colorOf, el, h, ICON, keepBasket, many, owner, projectOf, projName, state, stateWord } from "./state.ts";
+import { mine } from "./tree.ts";
 import { touring } from "./tour.ts";
 
 /** At most how many windows stand at once: each is a whole chat, with its own stream. */
@@ -33,10 +34,7 @@ function keepSize(box: HTMLElement) {
 }
 
 /** What a session is at, in a word, for the head of its window. Nothing to say of one that rests. */
-function stateWord(session: Session): string {
-  if (session.activity !== "running") return "";
-  return session.needs === "approval" ? "허용 기다림" : session.needs === "input" ? "입력 기다림" : "작업 중";
-}
+const wordOf = (session: Session) => (session.activity === "running" || session.failed ? stateWord(session) : "");
 
 interface Apart {
   id: string;
@@ -437,11 +435,11 @@ export function syncAparts() {
     one.box.style.setProperty("--c", colorOf(owner(one.id)?.id ?? one.id));
     one.line.style.stroke = colorOf(owner(one.id)?.id ?? one.id);
     one.box.classList.toggle("running", session.activity === "running");
-    one.box.classList.toggle("needs", session.activity === "running" && Boolean(session.needs));
+    one.box.classList.toggle("needs", mine(session));
     if (one.name.textContent !== session.title) one.name.textContent = session.title;
     one.name.title = about(session);
     one.mark.className = "client-mark " + session.client;
-    const word = stateWord(session);
+    const word = wordOf(session);
     if (one.word.textContent !== word) one.word.textContent = word;
     one.word.hidden = !word;
     one.frame.title = session.title;

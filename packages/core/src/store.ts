@@ -2,6 +2,9 @@
 //   transfers.jsonl                 the pieces that were sent from one session to another: one line a piece, only ever added to
 //   pending/<session id>/<id>.json  the pieces set to go with the next thing said to that session; the hook of the
 //                                   session's client (plugin/context-flow/hooks/along.mjs) takes them from here
+//   follow-ups/<session id>.json    the message that waits for that session's turn to end, or that could not be sent when
+//                                   it did: kept by the server that is to send it, and taken over by the next one when
+//                                   that server is gone. Readable by this user only
 //   node                            the node this tool runs on, for the hook to run on too
 //   basket.json                     the pieces picked on the screen and kept: one basket, whatever project or
 //                                   browser the screen is opened in
@@ -23,7 +26,7 @@
 //                                   the API without being the screen: made the first time it is asked for, readable by
 //                                   this user only
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import type { Client, Conclusion, Piece, Place, Transfer } from "./model.ts";
 import { HOME } from "./home.ts";
@@ -361,6 +364,73 @@ export function saveUploads(files: unknown, now = Date.now()): { dir: string | n
   return { dir, saved };
 }
 
+/** A message that waits for its session, as it is kept. keeper: the server that is to send it, "" when that one let it
+ *  go. What else it holds is the server's own (server.ts). */
+export interface KeptFollowUp { session: string; keeper: string }
+const followUp = (session: string) => join(home(), "follow-ups", session + ".json");
+/** A server that is there touches what it keeps every second or two: what lay longer than this is nobody's. */
+const NOBODYS = 20_000;
+
+function followUpOf(session: string): (KeptFollowUp & Record<string, unknown>) | null {
+  try {
+    const kept = JSON.parse(readFileSync(followUp(session), "utf8"));
+    return kept?.session === session && typeof kept.keeper === "string" ? kept : null;
+  } catch {
+    return null; // nothing waits for it
+  }
+}
+
+export function keepFollowUp(kept: KeptFollowUp): void {
+  if (!plain(kept.session)) throw new Error("이 세션에는 메시지를 예약할 수 없습니다");
+  const dir = join(home(), "follow-ups");
+  mkdirSync(dir, { recursive: true });
+  const part = join(dir, "." + kept.session + ".part"); // written whole or not at all: the only copy of what was said
+  writeFileSync(part, JSON.stringify(kept), { mode: 0o600 });
+  renameSync(part, followUp(kept.session));
+}
+
+export function dropFollowUp(session: string, keeper: string): void {
+  if (!plain(session) || followUpOf(session)?.keeper !== keeper) return;
+  try { unlinkSync(followUp(session)); } catch { /* gone already */ }
+}
+
+/** Say that its keeper is still there. False when another server took it over, this one having been held up too long. */
+export function touchFollowUp(session: string, keeper: string, now = Date.now()): boolean {
+  const kept = followUpOf(session);
+  if (!kept) return true; // it could not be written, or was cleared away: this server alone knows of it
+  if (kept.keeper !== keeper) return false;
+  try { utimesSync(followUp(session), now / 1000, now / 1000); } catch { /* it is only not said */ }
+  return true;
+}
+
+/** Whether another server that is there keeps a message for this session. */
+export function followUpElsewhere(session: string, keeper: string, now = Date.now()): boolean {
+  const kept = plain(session) ? followUpOf(session) : null;
+  if (!kept || kept.keeper === keeper || kept.keeper === "") return false;
+  try { return now - statSync(followUp(session)).mtimeMs < NOBODYS; } catch { return false; }
+}
+
+/** Take over the messages whose server is gone. since: when that server was last there. */
+export function takeFollowUps(keeper: string, now = Date.now()): { kept: KeptFollowUp & Record<string, unknown>; since: number }[] {
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(home(), "follow-ups")).filter((name) => name.endsWith(".json"));
+  } catch { /* nothing was ever kept */ }
+  const taken: { kept: KeptFollowUp & Record<string, unknown>; since: number }[] = [];
+  for (const name of names) {
+    const session = name.slice(0, -5);
+    const kept = plain(session) ? followUpOf(session) : null;
+    if (!kept || kept.keeper === keeper) continue;
+    try {
+      const since = statSync(followUp(session)).mtimeMs;
+      if (kept.keeper !== "" && now - since < NOBODYS) continue;
+      keepFollowUp({ ...kept, keeper });
+      taken.push({ kept: { ...kept, keeper }, since });
+    } catch { /* gone meanwhile, or not to be written: it is looked at again */ }
+  }
+  return taken;
+}
+
 /** Clear away what was left behind by something that stopped half way. The server does this when it starts, and
  *  now and then after.
  *  A piece that was taken and never let go (by a hook that died, or by a server that did, in the middle of handing
@@ -394,6 +464,7 @@ export function tidyStore(now = Date.now()): { back: number; gone: number } {
   }
   for (const name of list(join(home(), "pieces"))) if (name.endsWith(".txt") && age(join(home(), "pieces", name)) > 14 * 24 * 3600_000) drop(join(home(), "pieces", name));
   if (age(join(home(), ".basket.part")) > stale) drop(join(home(), ".basket.part"));
+  for (const name of list(join(home(), "follow-ups"))) if (name.startsWith(".") && name.endsWith(".part") && age(join(home(), "follow-ups", name)) > stale) drop(join(home(), "follow-ups", name));
   for (const name of list(join(home(), "summaries"))) if (name.startsWith(".") && name.endsWith(".part") && age(join(home(), "summaries", name)) > stale) drop(join(home(), "summaries", name));
   for (const name of list(join(home(), "uploads"))) {
     const dir = join(home(), "uploads", name);

@@ -44,8 +44,9 @@ let have: { id: string; count: number; updatedAt?: number; doing?: string } = { 
 let concluded = "";
 /** The turn this screen is following: one it sent, or one it found under way when the talk was opened. */
 let live: { session: string; turn: string; source: EventSource } | null = null;
-/** Why the last turn sent from here did not finish, kept on show until the next one is sent. */
-let trouble = { id: "", text: "" };
+/** Why the last thing said to a session from here came to nothing, by session, and when that was seen: kept on show at
+ *  the foot of its talk until something is said there again. */
+const troubles = new Map<string, { text: string; at: number }>();
 /** What was last sent from here, so that it can be put back in the box if the session did not take it. */
 let sent = { turn: "", text: "", pieces: [] as string[], files: [] as { file: File; url: string | null }[], taken: false };
 const followUps = new Map<string, FollowUp>();
@@ -1033,9 +1034,24 @@ export async function forkEnd(id: string): Promise<string | void> {
   pane().querySelector<HTMLButtonElement>(".chat-head .fork-end")?.click();
 }
 
+/** The person looks at the talk of a session to which the last thing said came to nothing: why is said at the foot of
+ *  it, and nothing else need tell of it any more. (Of a reservation that could not be sent the row over the box tells,
+ *  until it is sent again or taken back.) */
+export function lookAtFailure(id: string) {
+  const failed = state.sessions.get(id)?.failed;
+  if (!failed || failed.reserved || state.open !== id || state.minimized || state.tab !== "talk") return;
+  if (document.visibilityState !== "visible" || !(state.embedded || document.hasFocus())) return;
+  if (live?.session !== id && !troubles.has(id)) {
+    troubles.set(id, { text: failed.error ?? "끝내지 못했습니다", at: failed.at });
+    const body = part("talk");
+    if (body && readTo === id && !body.querySelector(":scope > .turn-error, :scope > .turn-live > .turn-error")) body.append(h("div", "turn-error", failed.error ?? "끝내지 못했습니다"));
+  }
+  void post("/api/sent/seen", { session: id, id: failed.id }).catch(() => {}); // (it is told of again at the next look)
+}
+
 /** Say something to a session, whether or not its talk is open: at once, or, while it is at work, once its turn has
- *  ended. turn: the turn that began, when it went at once. */
-export async function sayTo(session: Pick<Session, "id" | "activity"> & { inOrca?: Session["inOrca"] }, project: string, text: string): Promise<{ turn?: string }> {
+ *  ended. id: what the server tells of it by (the turn that began, or the reservation). */
+export async function sayTo(session: Pick<Session, "id" | "activity"> & { inOrca?: Session["inOrca"] }, project: string, text: string): Promise<{ id: string; later: boolean }> {
   const { id } = session;
   if (submitting.has(id)) throw new Error("앞서 보낸 말을 준비하는 중입니다");
   const here = state.sessions.get(id) ?? session;
@@ -1043,11 +1059,11 @@ export async function sayTo(session: Pick<Session, "id" | "activity"> & { inOrca
   const later = async () => {
     const { followUp } = await post<{ followUp: FollowUp }>("/api/follow-up", payload);
     followUps.set(id, followUp);
-    return {};
+    return { id: followUp.id, later: true };
   };
   if (live?.session === id || session.activity === "running") return later();
   try {
-    return { turn: (await post<{ turn: string }>("/api/send", payload)).turn };
+    return { id: (await post<{ turn: string }>("/api/send", payload)).turn, later: false };
   } catch (error) {
     // (it has begun to work since the records were last read)
     if (/다른 곳에서 작업 중|답하는 중/.test((error as Error).message)) return later();
@@ -1917,7 +1933,9 @@ function fill(body: HTMLElement, session: Session, items: Said[], all: boolean, 
     body.append(followed);
     dropSaid(body, followed);
   } else if (!items.length) body.append(h("div", "stamp none-yet", "아직 주고받은 말이 없습니다"));
-  if (trouble.id === session.id) body.append(h("div", "turn-error", trouble.text));
+  const trouble = troubles.get(session.id);
+  if (trouble && items.some((item) => item.kind === "prompt" && item.at > trouble.at)) troubles.delete(session.id); // it went on since, here or elsewhere
+  else if (trouble) body.append(h("div", "turn-error", trouble.text));
   let target = focus ? body.querySelector<HTMLElement>('[data-item="' + CSS.escape(focus) + '"]') : null;
   if (focus && !target) {
     // the item is in what was left behind: that is filled in first, and then looked through like the rest
@@ -2911,8 +2929,9 @@ function follow(id: string, turn: string) {
       source.close();
       wait.remove();
       if (!event.ok) {
-        trouble = { id, text: event.error ?? "끝내지 못했습니다" };
-        box.append(h("div", "turn-error", trouble.text));
+        const text = event.error ?? "끝내지 못했습니다";
+        troubles.set(id, { text, at: Date.now() });
+        box.append(h("div", "turn-error", text));
         if (sent.turn === turn && !sent.taken && state.open === id && redo?.session !== id) {
           // the session never took the message: back into the box it goes, with its pieces
           const input = pane().querySelector<HTMLTextAreaElement>(".composer textarea");
@@ -2966,7 +2985,7 @@ async function submit(id: string) {
   body?.querySelectorAll(":scope > .turn-error").forEach((node) => node.remove());
   let sending: HTMLElement | undefined;
   if (!reserve) {
-    trouble = { id: "", text: "" };
+    troubles.delete(id);
     // Show the prompt before the server has finished reading the records and starting the turn.
     sending = h("div", "turn-live");
     const mine = sentBubble(text);
@@ -3075,30 +3094,41 @@ function drawFollowUp(id: string, queued: FollowUp | undefined) {
   if (queued.text) details.append(h("div", "follow-up-text", queued.text));
   if (queued.error) details.append(h("p", "turn-error", queued.error));
   if (queued.status === "failed") details.open = true;
-  const cancel = h("button", "", "예약 취소");
-  cancel.type = "button";
-  cancel.hidden = queued.status === "sending";
-  cancel.onclick = async () => {
-    if (cancelling.has(id)) return;
-    cancelling.add(id);
-    checkingTurn.get(id)?.abort();
-    checkingTurn.delete(id);
-    cancel.disabled = true;
-    try {
-      const { ok } = await post<{ ok: boolean }>("/api/follow-up/cancel", { session: id, id: queued.id });
-      if (ok && followUps.get(id)?.id === queued.id) followUps.delete(id);
-    } catch (error) {
-      if (state.open === id) part("talk")?.append(h("div", "turn-error", "예약을 취소하지 못했습니다. " + (error as Error).message));
-    } finally {
-      cancelling.delete(id);
-      cancel.disabled = false;
-      if (state.open === id) {
-        tune();
-        void rejoin(id);
+  const press = (label: string, to: "cancel" | "again", wrong: string) => {
+    const made = h("button", "", label);
+    made.type = "button";
+    made.onclick = async () => {
+      if (cancelling.has(id)) return;
+      cancelling.add(id);
+      checkingTurn.get(id)?.abort();
+      checkingTurn.delete(id);
+      made.disabled = true;
+      try {
+        const { ok } = await post<{ ok: boolean }>("/api/follow-up/" + to, { session: id, id: queued.id });
+        if (ok && followUps.get(id)?.id === queued.id) {
+          if (to === "cancel") followUps.delete(id);
+          else followUps.set(id, { ...queued, status: "waiting", error: undefined });
+        }
+      } catch (error) {
+        if (state.open === id) part("talk")?.append(h("div", "turn-error", wrong + " " + (error as Error).message));
+      } finally {
+        cancelling.delete(id);
+        made.disabled = false;
+        if (state.open === id) {
+          tune();
+          void rejoin(id);
+        }
       }
-    }
+    };
+    return made;
   };
-  row.replaceChildren(details, cancel);
+  row.replaceChildren(details);
+  if (queued.status === "failed") {
+    const again = press("다시 보내기", "again", "다시 보내지 못했습니다.");
+    again.title = "적은 그대로 다시 보냅니다. 세션이 작업 중이면 그 턴이 끝난 뒤에 갑니다";
+    row.append(again);
+  }
+  if (queued.status !== "sending") row.append(press("예약 취소", "cancel", "예약을 취소하지 못했습니다."));
 }
 
 function composer(form: HTMLFormElement, id: string) {
@@ -4211,6 +4241,7 @@ export async function drawChat(id: string, focus?: string, quiet = false, span?:
   drawWaitbar(session);
   drawModels(session);
   tune();
+  lookAtFailure(id);
   if (state.tab === "context") drawContext(session);
   if (state.tab === "terminal") {
     const termBox = part("term-pane");

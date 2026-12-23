@@ -1,21 +1,22 @@
 // The screen, laid out like a chat app: the projects in a sidebar, each with its sessions under it, switched on and off
 // there; the ones that are on drawn on a map with what ties them; a session's talk opened from the list or the map.
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import type { Client, ItemKind, Piece, Pin, Project, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
-import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
+import type { Client, ItemKind, Piece, Pin, Project, SentNow, Session, SessionContext, Snapshot, StartingClient, TraceStep } from "../../core/src/model.ts";
+import { hearBatches, inBatch } from "./batch.ts";
+import { closeChat, drawChat, drawEdge, drawNew, drawOthers, drawTrace, lookAtFailure, othersAt, scrubTo, seen as sessionSeen } from "./chat.ts";
 import { comparisonView, endComparison, focusComparison, minimizeBeside, showBeside, syncComparison, toggleComparisonTerminal } from "./comparison.ts";
 import { startComparisonPane } from "./comparison-pane.ts";
 import { focusTerminal } from "./terminal-pane.ts";
 import { drawLanes, readAt as readLanes } from "./lanes.ts";
 import { drawMap, fitMap, focusMap, focusZone, panToSession, spotsOf, stepZoom, tidyMap } from "./map.ts";
-import { noticeLine, noticesOf, type Notice } from "./notice.ts";
+import { noticeLine, noticesOf, noticesOfSent, type Notice } from "./notice.ts";
 import { isApart, openApart, showApart, syncAparts } from "./apart.ts";
 import { closeJump, jumpChanged, jumping, openJump, wireJump } from "./jump.ts";
 import { asking, closeAsk } from "./ask.ts";
 import { drawPickBar, wireMenus, type Marked } from "./menus.ts";
 import { addPicked, clearPicked, keepPicked, markPicked, pressed } from "./picks.ts";
 import { readShown, shownAgain, type Shown } from "./shown.ts";
-import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
+import { act, ago, buildGraph, call, CLIENT, colorOf, el, empty, h, ICON, everyTop, failedWord, labelBasket, loadBasket, MAC, many, net, orcaWords, owner, post, projectOf, projectsOn, projName, state, syncBasket, top, tops, type Span } from "./state.ts";
 import { arrange, atWork, calledBy, findable, fits, mine, ordered, plain, shownFirst, type Kind, type Listed } from "./tree.ts";
 import { offerTour, settleTour, touring } from "./tour.ts";
 import { drawWinDock, effectiveMode, initWindow, minimizeChat, restoreChat, syncWindowMode, toggleWindowMode, touchDock } from "./window.ts";
@@ -123,7 +124,7 @@ function readOther(id: string, again = false): Promise<void> {
         rows = (await call<Snapshot>("/api/snapshot" + where)).sessions.filter((session) => top(session) && !empty(session));
         heads = false;
       }
-      other.sessions = rows;
+      other.sessions = layFailed(rows);
       other.at = Date.now();
       other.failed = undefined;
     } catch (error) {
@@ -169,7 +170,7 @@ async function lookAround() {
   const got = await call<{ projects: Project[]; pins?: Pin[]; activity?: Record<string, number> }>("/api/projects").catch(() => null);
   if (!got || state.bundle) return;
   state.projects = got.projects;
-  state.pins = got.pins ?? null;
+  state.pins = got.pins ? layFailed(got.pins) : null;
   state.projectActivity = got.activity ?? {};
   const now = Date.now();
   for (const [id, other] of others) {
@@ -227,6 +228,11 @@ function row(session: Listed, now: number, far?: Project, of?: Project): HTMLEle
   if (session.activity === "running") {
     meta.append(session.needs ? h("span", "row-bang", "!") : h("span", "row-live"), h("b", "row-state", session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : "작업 중"));
     if (session.needs) says += session.needs === "approval" ? " · 허용을 기다리는 중" : " · 답을 기다리는 중";
+  }
+  // (what it waits on the person for now comes before what came of what was said before)
+  if (session.failed && !(session.activity === "running" && session.needs)) {
+    meta.append(h("span", "row-bang bad", "!"), h("b", "row-state bad", failedWord(session.failed)));
+    says += " · " + failedWord(session.failed) + ": " + session.failed.error;
   } else if (session.activity === "waiting") meta.append(h("b", "row-state", "답 기다림"));
   const moved = ago(session.updatedAt, now);
   meta.append(h("span", "row-age", moved === "방금" ? moved : moved + " 전"));
@@ -263,7 +269,7 @@ function row(session: Listed, now: number, far?: Project, of?: Project): HTMLEle
 }
 
 const CHIPS: [Exclude<Kind, "all">, string, string][] = [
-  ["mine", "내 차례", "허용이나 답을 기다리는 세션만 봅니다"],
+  ["mine", "내 차례", "허용이나 답을 기다리는 세션과, 보낸 말이 실패한 세션만 봅니다"],
   ["work", "작업 중", "지금 작업 중인 세션만 봅니다"],
   ["waiting", "답 기다림", "다음 말을 기다리는 세션만 봅니다"],
 ];
@@ -316,7 +322,7 @@ function projectHead(one: Project, here: boolean, open: boolean, sessions: Liste
     const work = sessions.filter(atWork).length;
     if (need) {
       const bang = h("span", "row-bang", String(need));
-      bang.title = "허용이나 답을 기다리는 세션 " + need + "개";
+      bang.title = "허용이나 답을 기다리거나, 보낸 말이 실패한 세션 " + need + "개";
       fold.append(bang);
     }
     if (work) {
@@ -395,7 +401,7 @@ function hiddenBody(list: HTMLElement, one: Project, away: Listed[], now: number
   const need = away.filter(mine).length;
   if (need) {
     const bang = h("span", "row-bang", String(need));
-    bang.title = "숨긴 세션 가운데 허용이나 답을 기다리는 세션 " + need + "개";
+    bang.title = "숨긴 세션 가운데 허용이나 답을 기다리거나, 보낸 말이 실패한 세션 " + need + "개";
     fold.append(bang);
   } else if (away.some(atWork)) {
     const live = h("span", "row-live");
@@ -676,7 +682,7 @@ function exportAs(kind: "html" | "json") {
 }
 
 let urgentCursor = 0;
-const isUrgentSession = (session: Session) => session.activity !== "archived" && ((session.activity === "running" && Boolean(session.needs)) || session.activity === "waiting");
+const isUrgentSession = (session: Session) => session.activity !== "archived" && (mine(session) || session.activity === "waiting");
 
 function drawHubBar() {
   const bar = el<HTMLElement>("hub-bar");
@@ -685,8 +691,8 @@ function drawHubBar() {
     return;
   }
   const liveTops = tops().filter((session) => session.activity !== "archived");
-  const urgent = liveTops.filter(isUrgentSession).sort((a, b) => Number(Boolean(b.needs)) - Number(Boolean(a.needs)) || b.updatedAt - a.updatedAt);
-  const running = liveTops.filter((session) => session.activity === "running" && !session.needs);
+  const urgent = liveTops.filter(isUrgentSession).sort((a, b) => Number(mine(b)) - Number(mine(a)) || b.updatedAt - a.updatedAt);
+  const running = liveTops.filter(atWork);
   const active = state.bundle ? [] : activeProjects(state.projects, 4);
   const loaded = projectsOn();
   if (!many() && active.length < 2 && !urgent.length && !running.length) {
@@ -715,8 +721,8 @@ function drawHubBar() {
   const needBtn = h("button", "hub-chip hub-need" + (urgent.length ? " hot" : ""));
   needBtn.type = "button";
   needBtn.disabled = !urgent.length;
-  needBtn.append(h("i", "hub-dot" + (urgent.some((s) => Boolean(s.needs)) ? " alert" : "")), h("span", "", "응답 필요 " + urgent.length));
-  needBtn.title = urgent.length ? "누를 때마다 답이나 허용을 기다리는 다음 세션으로 바로 갑니다" : "지금 응답을 기다리는 세션이 없습니다";
+  needBtn.append(h("i", "hub-dot" + (urgent.some(mine) ? " alert" : "")), h("span", "", "응답 필요 " + urgent.length));
+  needBtn.title = urgent.length ? "누를 때마다 답이나 허용을 기다리거나, 보낸 말이 실패한 다음 세션으로 바로 갑니다" : "지금 응답을 기다리는 세션이 없습니다";
   needBtn.onclick = () => {
     if (!urgent.length) return;
     const target = urgent[urgentCursor % urgent.length];
@@ -737,8 +743,7 @@ function drawHubBar() {
     bar.append(h("span", "hub-sep"));
     const list = h("div", "hub-projects");
     for (const one of loaded) {
-      const mine = liveTops.filter((s) => s.projectId === one.id);
-      const u = mine.filter(isUrgentSession).length;
+      const u = liveTops.filter((s) => s.projectId === one.id && isUrgentSession(s)).length;
       const pill = h("button", "hub-proj" + (u ? " urgent" : ""));
       pill.type = "button";
       pill.append(h("span", "", projName(one)));
@@ -1189,6 +1194,8 @@ async function readMap(id: string, how: "fresh" | "again" | "widen", added?: str
   project = id;
   state.snap = snap;
   state.sessions = new Map(snap.sessions.map((session) => [session.id, session]));
+  if (snap.sent) news.push(...takeSent(snap.sent));
+  if (!state.bundle) layFailed(snap.sessions);
   state.graph = buildGraph(snap);
   keepPicked((one) => state.sessions.has(one) || (!state.bundle && Boolean(state.pins?.some((pin) => pin.id === one))) || (how !== "fresh" && [...others.values()].some((other) => other.sessions.some((session) => session.id === one))));
   // (a project on the map is read with the map: what the list read of it while it was off is let go)
@@ -1259,18 +1266,61 @@ function listen() {
   source = made;
   made.onmessage = (message) => {
     if (source !== made) return;
-    let event: { t?: string; watching?: boolean } & Partial<Marked>;
+    let event: { t?: string; watching?: boolean; sent?: SentNow | SentNow["sent"] } & Partial<Marked>;
     try {
       event = JSON.parse(message.data);
     } catch {
       return;
     }
-    if (event.t === "hello") state.live = Boolean(event.watching);
+    if (event.t === "hello") {
+      state.live = Boolean(event.watching);
+      if (event.sent && !Array.isArray(event.sent)) sentElsewhere(event.sent);
+    } else if (event.t === "sent" && event.at && Array.isArray(event.sent)) sentElsewhere({ at: event.at, sent: event.sent });
     else if (event.t === "changed") soon();
     else if (event.t === "marked" && event.sessions && event.pins) markedElsewhere({ at: event.at, sessions: event.sessions, pins: event.pins });
   };
   // The server went away (the browser asks for it again by itself), or it knows nothing of this (asked again at the next reading).
   made.onerror = () => { if (source === made) state.live = false; };
+}
+
+/** When what is known of what was said from here was so: what is heard late does not take the place of what is newer. */
+let sentAt = 0;
+/** What the server says became of what was said from here: what is new in it that the person is to be told of. The first
+ *  time nothing is: the rows and tiles say what stands. */
+function takeSent(got: SentNow): Notice[] {
+  if (got.at <= sentAt) return [];
+  const before = state.sent;
+  sentAt = got.at;
+  state.sent = got.sent;
+  hearBatches();
+  return before ? noticesOfSent(before, got.sent, (id) => state.sessions.has(id)) : [];
+}
+/** Say on each of these whether the last thing said to it from here came to nothing. */
+function layFailed<T extends Listed>(sessions: T[]): T[] {
+  const failed = new Map((state.sent ?? []).filter((one) => one.state === "failed").map((one) => [one.session, one]));
+  for (const session of sessions) {
+    const one = failed.get(session.id);
+    if (one) session.failed = one;
+    else delete session.failed;
+  }
+  return sessions;
+}
+/** Told of it between two readings: the list and the map say it at once. Not under the hand: while something is dragged
+ *  it waits. */
+function sentElsewhere(got: SentNow) {
+  if (hands) return void window.setTimeout(() => sentElsewhere(got), 300);
+  if (state.bundle) return; // (an exported record is read: it is taken with the next reading of the clients' own)
+  const was = JSON.stringify((state.sent ?? []).filter((one) => one.state === "failed"));
+  const news = takeSent(got);
+  if (JSON.stringify((state.sent ?? []).filter((one) => one.state === "failed")) !== was) {
+    layFailed(state.snap?.sessions ?? []);
+    for (const other of others.values()) layFailed(other.sessions);
+    layFailed(state.pins ?? []);
+    render();
+    jumpChanged();
+    if (state.open) lookAtFailure(state.open);
+  }
+  announce(news);
 }
 
 /** When what is known of the pinned ones, and of each session's marks, was so: what is heard late does not take the
@@ -1283,6 +1333,7 @@ function marked(got: Marked) {
   for (const id of now.keys()) markedAt.sessions.set(id, at);
   let news = false;
   if (at >= markedAt.pins) {
+    layFailed(got.pins);
     news = JSON.stringify(state.pins) !== JSON.stringify(got.pins);
     markedAt.pins = at;
     state.pins = got.pins;
@@ -1336,7 +1387,13 @@ function card(title: string, line: string, more: { tone?: string; color?: string
     made.onclick = () => { made.remove(); open(); };
   }
   box.prepend(made);
-  while (box.children.length > 4) box.lastElementChild?.remove();
+  // four at a time, besides the ones that follow what was said to several (batch.ts): the oldest goes first, and before
+  // the ones that wait on the person
+  for (;;) {
+    const cards = [...box.querySelectorAll<HTMLElement>(":scope > .toast:not(.batch)")];
+    if (cards.length <= 4) break;
+    (cards.findLast((one, at) => at > 0 && !one.matches(".approval, .input, .failed, .unsent")) ?? cards[cards.length - 1]).remove();
+  }
   if (away()) made.dataset.kept = "1"; // nobody is looking: it waits to be seen before its time begins
   else window.setTimeout(() => made.remove(), 12_000);
 }
@@ -1347,8 +1404,12 @@ function announce(list: Notice[]) {
   for (const notice of list) {
     if (state.sessions.get(notice.sessionId)?.hidden) continue; // it was left out of the list so as not to be told of
     if (!gone && (state.open === notice.sessionId || (state.comparison?.beside === notice.sessionId && !state.comparison.besideMinimized))) continue; // the person is looking at that very talk
-    const open = () => act.openChat(notice.sessionId);
-    if (tells.page) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
+    const far = notice.project;
+    if (far && others.get(far)?.sessions.find((one) => one.id === notice.sessionId)?.hidden) continue;
+    const open = () => (far && !state.sessions.has(notice.sessionId) ? act.openElsewhere(far, notice.sessionId) : act.openChat(notice.sessionId));
+    // (what was said to several has a card of its own, which says how it ended with each)
+    const told = notice.kind !== "approval" && notice.kind !== "input" && notice.kind !== "same-file" && inBatch(notice.sessionId, notice.of);
+    if (tells.page && !told) card(notice.title, noticeLine(notice), { tone: notice.kind, color: colorOf(notice.sessionId), open });
     if (!gone) continue;
     unseen += 1;
     if (!tells.system || !allowed()) continue;
@@ -1372,6 +1433,7 @@ function badge(count: number) {
 /** The person is looking again: the count in the title has done its work, and the cards kept for them begin their time. */
 function seen() {
   if (away()) return;
+  if (state.open) lookAtFailure(state.open);
   if (unseen) {
     unseen = 0;
     document.title = plainTitle;
@@ -1393,7 +1455,7 @@ function drawBell() {
   el<HTMLInputElement>("notify-system").checked = tells.system;
   const blocked = typeof Notification === "undefined" ? "이 브라우저에는 시스템 알림이 없습니다." : Notification.permission === "denied" ? "브라우저가 이 주소의 알림을 막고 있습니다. 주소창의 사이트 설정에서 허용해 주세요." : "";
   const why = el<HTMLElement>("notify-why");
-  why.textContent = tells.system && blocked ? blocked : "작업 중이던 세션이 끝나거나, 허용이나 답을 기다리기 시작하면 알립니다.";
+  why.textContent = tells.system && blocked ? blocked : "작업 중이던 세션이 끝나거나, 허용이나 답을 기다리기 시작하거나, 여기서 보낸 말이 실패하면 알립니다.";
   why.classList.toggle("warn", Boolean(tells.system && blocked));
 }
 

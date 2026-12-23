@@ -682,11 +682,11 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
   const bin = orcaProgram();
   let active: ReturnType<typeof spawn> | null = null;
   let ended = false;
-  const finish = (ok: boolean, error?: string) => {
+  const finish = (ok: boolean, error?: string, maybe = false) => {
     if (ended) return;
     ended = true;
     active = null;
-    emit({ t: "done", ok, ...(error ? { error } : {}) });
+    emit({ t: "done", ok, ...(error ? { error } : {}), ...(maybe ? { maybe } : {}) });
   };
   if (!bin || !where.id) {
     queueMicrotask(() => finish(false, !bin ? "Orca CLI(orca)를 찾지 못했습니다" : "Orca 세션 ID가 없습니다"));
@@ -739,7 +739,7 @@ function runOrca(where: Where, prompt: string, emit: Emit): Runner {
     try { sendJson = JSON.parse(sendOut); } catch { /* plain text error */ }
     if (sendCode !== 0 || sendJson?.ok === false) {
       const msg = sendJson?.error?.message ?? (sendErr.trim() || sendOut.trim() || "Orca 채팅에 보내지 못했습니다 (종료 " + String(sendCode ?? "?") + ")");
-      return finish(false, msg);
+      return finish(false, msg, sendJson?.error?.data?.effectsApplied !== false);
     }
     const reqId = sendJson?.result?.requestId ?? sendJson?.requestId;
     if (!reqId) return readCliReplyAndFinish(where.id!);
@@ -781,10 +781,10 @@ function runThroughOrca(chat: string, prompt: string, emit: Emit, itself: (emit:
   if (!bin) return itself(emit);
   let runner: Runner | null = null; // once the session is carried on without Orca
   let ended = false;
-  const finish = (ok: boolean, error?: string) => {
+  const finish = (ok: boolean, error?: string, maybe = false) => {
     if (ended) return;
     ended = true;
-    emit({ t: "done", ok, ...(error ? { error } : {}) });
+    emit({ t: "done", ok, ...(error ? { error } : {}), ...(maybe ? { maybe } : {}) });
   };
   const ask = (args: string[], wait: number) => new Promise<{ code: number | null; answer: any; words: string }>((resolve) => {
     const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], timeout: wait });
@@ -812,7 +812,7 @@ function runThroughOrca(chat: string, prompt: string, emit: Emit, itself: (emit:
     if (sent.code !== 0 || sent.answer?.ok === false) {
       // (Orca may have taken it all the same when it does not say that it did not: that is for the person to see there)
       const surely = sent.answer?.error?.data?.effectsApplied === false;
-      return finish(false, "Orca 채팅에 보내지 못했습니다." + (surely ? "" : " 이미 들어갔을 수도 있으니 다시 보내기 전에 Orca에서 이 채팅을 확인해 주세요.") + (sent.words ? " " + sent.words : ""));
+      return finish(false, "Orca 채팅에 보내지 못했습니다." + (surely ? "" : " 이미 들어갔을 수도 있으니 다시 보내기 전에 Orca에서 이 채팅을 확인해 주세요.") + (sent.words ? " " + sent.words : ""), !surely);
     }
     emit({ t: "step", kind: "orca", label: "채팅에 보냈습니다" });
     // over once Orca is at it: from then on the records tell the rest
@@ -823,7 +823,7 @@ function runThroughOrca(chat: string, prompt: string, emit: Emit, itself: (emit:
     answer: (id, allow) => runner?.answer(id, allow) ?? false,
     stop: () => {
       if (runner) return runner.stop();
-      finish(false, "보내기를 멈췄습니다. 이미 Orca에 들어갔을 수 있으니 Orca에서 확인해 주세요");
+      finish(false, "보내기를 멈췄습니다. 이미 Orca에 들어갔을 수 있으니 Orca에서 확인해 주세요", true);
     },
   };
 }

@@ -1,7 +1,7 @@
 // What every part of the screen shares: the snapshot, which sessions are on the map, and small helpers.
 import { answer, type Bundle } from "../../core/src/bundle.ts";
 import { assignColours, colourHistory, emptySession as empty, mainSession as top, paint, sessionOwner } from "../../core/src/session-colours.ts";
-import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
+import type { Client, HookState, ItemKind, Link, LinkKind, OrcaWorktree, Piece, Pin, Place, Project, SameRequest, Sent, Session, Snapshot, StartingClient, TraceStep, Waiting } from "../../core/src/model.ts";
 import type { SharedBasket } from "./comparison-bridge.ts";
 import type { Spec } from "./drag.ts";
 import { NONE, type Picked } from "./pick.ts";
@@ -15,8 +15,11 @@ export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(na
 /** What each client calls what carries this tool's hook. */
 export const HOOK_KIND = { codex: "플러그인", claude: "플러그인", gemini: "확장", antigravity: "플러그인", agy: "플러그인", orca: "훅" } as const;
 export const STATUS = { running: "작업 중", waiting: "답 기다림", idle: "쉬는 중", archived: "보관됨" } as const;
+/** What went wrong with the last thing said to a session from here, in a word: what was reserved could not be sent, or
+ *  what was sent was not answered. */
+export const failedWord = (failed: Sent) => (failed.reserved ? "예약 실패" : "답하지 못함");
 /** A session's state in a word: what it is at or, while it is at work, what it waits on the person for. */
-export const stateWord = (session: Session) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : STATUS[session.activity]);
+export const stateWord = (session: Pick<Session, "activity" | "needs" | "failed">) => (session.activity === "running" && session.needs ? (session.needs === "approval" ? "허용 기다림" : "입력 기다림") : session.failed ? failedWord(session.failed) : STATUS[session.activity]);
 /** For how many minutes a session at work has written nothing: a long command, or a wait nobody has noticed. */
 export const quietFor = (session: Session, now: number) => (session.activity === "running" ? Math.max(0, Math.floor((now - session.updatedAt) / 60_000)) : 0);
 export const MINUTE = 60_000;
@@ -86,6 +89,9 @@ export const state = {
   /** The sessions kept at the top of the list, of whatever project. null: the server does not keep marks yet (it is
    *  older than the screen). */
   pins: null as Pin[] | null,
+  /** What became of the last thing said from here to each session, whatever project it is of. null: the server does not
+   *  say (it is older than the screen). */
+  sent: null as Sent[] | null,
   query: "",
   /** Where the words being looked for were said, and for which words that was asked. */
   hits: [] as Hit[],

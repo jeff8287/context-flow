@@ -1,15 +1,18 @@
 // What is worth telling the person of, found by setting two readings of the records side by side: a session that was
 // at work and has stopped, a session that has come to wait for the person, and two sessions that have come to change
-// one file at once. Nothing of the page in here, so that it can be tried without one.
-import type { ItemHead, Session, Snapshot } from "../../core/src/model.ts";
+// one file at once. And by setting side by side what the server said twice of what was said from here: that it failed
+// is in no record, or looks there like a turn that ended. Nothing of the page in here, so that it can be tried without one.
+import type { ItemHead, Sent, Session, Snapshot } from "../../core/src/model.ts";
 import { sessionOwner } from "../../core/src/session-colours.ts";
 
 /** done: the session ended a turn and waits for what is said next. approval: it waits to be allowed something.
  *  input: it waits for an answer to a question it put. same-file: it is changing a file that another session is
- *  changing too (body: the file, and the other session). */
-export interface Notice { kind: "done" | "approval" | "input" | "same-file"; sessionId: string; title: string; body: string }
+ *  changing too (body: the file, and the other session). failed: what was said to it from here was not answered, or not
+ *  to the end. unsent: what was reserved for it could not be sent. (body of both: why.)
+ *  project: the one it is of, when that is not on the map. of: the thing said that it tells of (Sent), if it is of one. */
+export interface Notice { kind: "done" | "approval" | "input" | "same-file" | "failed" | "unsent"; sessionId: string; title: string; body: string; project?: string; of?: string }
 
-const SAYS = { done: "끝났습니다", approval: "허용을 기다립니다", input: "질문에 답하기를 기다립니다", "same-file": "같은 파일을 다른 세션도 고치고 있습니다" } as const;
+const SAYS = { done: "끝났습니다", approval: "허용을 기다립니다", input: "질문에 답하기를 기다립니다", "same-file": "같은 파일을 다른 세션도 고치고 있습니다", failed: "보낸 말에 답하지 못했습니다", unsent: "예약한 말을 보내지 못했습니다" } as const;
 
 /** What a notice says under the session's name. */
 export const noticeLine = (notice: Notice) => SAYS[notice.kind] + (notice.body ? " · " + notice.body : "");
@@ -41,10 +44,30 @@ export function atOnceOf(snap: Pick<Snapshot, "madeAt" | "sessions" | "overlaps"
   return out;
 }
 
+/** What has come of what was said from here since it was last heard of. Of a session on the map (here) the readings
+ *  themselves tell that it ended or waits, and only what failed is told of from this. What was not known of before (the
+ *  screen was just opened) is told of all the same when it has failed since. */
+export function noticesOfSent(before: Sent[], after: Sent[], here: (session: string) => boolean): Notice[] {
+  const was = new Map(before.map((one) => [one.session, one]));
+  const out: Notice[] = [];
+  for (const one of after) {
+    const then = was.get(one.session);
+    if (then?.id === one.id && then.state === one.state) continue;
+    const off = !here(one.session);
+    const kind = one.state === "failed" ? (one.reserved ? "unsent" : "failed") : off && one.state === "asks" ? "approval" : off && one.state === "done" ? "done" : null;
+    if (kind) out.push({ kind, sessionId: one.session, title: one.title, body: one.error ?? "", of: one.id, ...(off ? { project: one.project } : {}) });
+  }
+  return out;
+}
+
 /** What changed between two readings that the person would want to be told of. A session's subagents and side talks
  *  are its own business, and an archived session nobody waits for. */
-export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overlaps">, after: Pick<Snapshot, "madeAt" | "sessions" | "items" | "overlaps">): Notice[] {
+export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overlaps">, after: Pick<Snapshot, "madeAt" | "sessions" | "items" | "overlaps" | "sent">): Notice[] {
   const was = new Map(before.sessions.map((session) => [session.id, session]));
+  // A turn from here that failed, or that the person stopped, is over too, but it is not at an end to be told of as one
+  // that did what was asked: of the first noticesOfSent tells, of the second the person knows. (One that was stopped is
+  // still told of by the server a while: it says nothing of a turn that ended since.)
+  const broken = new Set((after.sent?.sent ?? []).filter((one) => one.state === "failed" || (one.state === "stopped" && one.at >= before.madeAt - 10_000)).map((one) => one.session));
   const lastAnswer = (id: string) => after.items.findLast((item: ItemHead) => item.sessionId === id && item.kind === "answer")?.label ?? "";
   const waits = (session: Session | undefined) => (session?.activity === "running" ? session.needs : undefined);
   const out: Notice[] = [];
@@ -61,7 +84,7 @@ export function noticesOf(before: Pick<Snapshot, "madeAt" | "sessions" | "overla
     // It is not at work. It ended a turn since the last reading if it was at work then, or has answered more since
     // (a short turn can begin and end between two readings); a session not seen before, if it was begun since.
     const ended = then ? then.activity === "running" || now.counts.answers > then.counts.answers : now.startedAt >= before.madeAt && now.counts.answers > 0;
-    if (ended) out.push({ kind: "done", sessionId: now.id, title: now.title, body: lastAnswer(now.id) });
+    if (ended && !broken.has(now.id)) out.push({ kind: "done", sessionId: now.id, title: now.title, body: lastAnswer(now.id) });
   }
   // Two sessions that have come to change a file at once: told once for each stretch of it, of the session that made
   // its last change, naming the file and the other session.

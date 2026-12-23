@@ -2,7 +2,7 @@
 // list, that it is left out of it. A mark is this tool's alone (store.ts keeps them in marks.json): no client's record
 // is touched, and the client goes on calling the session what it called it. They are laid over the sessions only where
 // a screen is answered; everything else reads the sessions as the records have them.
-import type { End, Pin, Place, Session, SessionHead, Snapshot, TraceStep } from "./model.ts";
+import type { End, Pin, Place, SentNow, Session, SessionHead, Snapshot, TraceStep } from "./model.ts";
 import { marksToChange, readMarks, writeMarks, type Mark } from "./store.ts";
 import { oneLine } from "./util.ts";
 
@@ -64,6 +64,12 @@ export function marked<T extends SessionHead>(sessions: T[]): T[] {
 export function called(sessions: Session[]): Session[] {
   const marks = readMarks();
   return sessions.map((session) => (marks[session.id]?.name ? { ...session, title: marks[session.id].name! } : session));
+}
+
+/** What became of what was said, with the sessions by the names the person gave them. */
+export function calledSent(now: SentNow): SentNow {
+  const marks = readMarks();
+  return { ...now, sent: now.sent.map((one) => (marks[one.session]?.name ? { ...one, title: marks[one.session].name! } : one)) };
 }
 
 /** The titles of sessions that stand elsewhere than on the sessions themselves: at the far end of what went between

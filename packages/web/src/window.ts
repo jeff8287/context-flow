@@ -3,6 +3,7 @@
 // right-docked mode during the guided tour, exported bundles, or narrow viewports.
 import { canApart, openApart, syncAparts } from "./apart.ts";
 import { act, CLIENT, el, h, ICON, many, owner, projName, state } from "./state.ts";
+import { mine } from "./tree.ts";
 import { disposeTerminalSession, focusTerminal, hasLiveTerminal } from "./terminal-pane.ts";
 import { touring } from "./tour.ts";
 import { dockSlot } from "./comparison-bridge.ts";
@@ -360,7 +361,7 @@ export function drawWinDock() {
     const btn = h("button", "dock-go");
     btn.type = "button";
     btn.append(h("span", "sw " + session.client));
-    if (session.activity === "running" && session.needs) btn.append(h("i", "dock-dot needs", "!"));
+    if (mine(session)) btn.append(h("i", "dock-dot needs", "!"));
     else if (session.activity === "waiting") btn.append(h("i", "dock-dot wait"));
     else if (session.activity === "running") btn.append(h("i", "dock-dot live"));
     const nameWrap = h("span", "dock-text");
